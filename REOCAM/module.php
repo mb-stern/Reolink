@@ -1452,7 +1452,7 @@ class Reolink extends IPSModuleStrict
 
     private function ProcessAllData($data)
     {
-        if (!isset($data['alarm']['type'])) return;
+        if (!is_string($data['alarm']['type'] ?? null)) return;
         $type = $data['alarm']['type'];
         $motionIdent = ['PEOPLE' => 'Person', 'ANIMAL' => 'Tier', 'VEHICLE' => 'Fahrzeug'][$type] ?? null;
         if ($motionIdent !== null) $this->MotionLightingCameraDetection($motionIdent);
@@ -1490,6 +1490,7 @@ class Reolink extends IPSModuleStrict
     private function SetMoveTimer(string $ident)
     {
         $timerName = $ident . "_Reset";
+        if (!@$this->GetIDForIdent($ident)) return;
         $this->dbg('POLLING', "Setze '$ident' auf true");
         $this->SetValue($ident, true);
         $this->SetTimerInterval($timerName, 5000);
@@ -1498,9 +1499,10 @@ class Reolink extends IPSModuleStrict
     public function ResetMoveTimer(string $ident): void
     {
         $timerName = $ident . "_Reset";
-        $this->dbg('POLLING', "Reset '$ident' → false");
-        $this->SetValue($ident, false);
         $this->SetTimerInterval($timerName, 0);
+        if (@$this->GetIDForIdent($ident)) {
+            $this->SetValue($ident, false);
+        }
     }
 
     private function CreateMoveVariables()
@@ -1833,30 +1835,20 @@ class Reolink extends IPSModuleStrict
             $this->SetTimerInterval("PollingTimer", 0);
             return;
         }
-        $username = urlencode($this->ReadPropertyString("Username"));
-        $password = urlencode($this->ReadPropertyString("Password"));
+        $response = $this->apiCall([[
+            'cmd' => 'GetAiState',
+            'action' => 0,
+            'param' => ['channel' => 0]
+        ]], 'POLLING');
+        $aiState = $response[0]['value'] ?? null;
+        if (!is_array($aiState)) return;
 
-        $url = $this->apiBase() . "/api.cgi?cmd=GetAiState&rs=&user=$username&password=$password";
-        $this->dbg('POLLING', 'Abruf', ['url' => $url]);
-
-        $response = @file_get_contents($url);
-        if (!$response) {
-            $this->dbg("POLLING", "Fehler beim Abrufen der Daten");
-            return;
+        foreach (['dog_cat', 'people', 'vehicle'] as $type) {
+            $state = $aiState[$type]['alarm_state'] ?? null;
+            if (in_array($state, [0, 1, '0', '1', false, true], true)) {
+                $this->PollingUpdateState($type, (int)$state);
+            }
         }
-
-        $this->dbg("POLLING", "Rohdaten", $this->redactDeep($response));
-
-        $data = json_decode($response, true);
-        if ($data === null || !isset($data[0]['value'])) {
-            $this->dbg("POLLING", "Ungueltige Daten", $response);
-            return;
-        }
-
-        $aiState = $data[0]['value'];
-        $this->PollingUpdateState("dog_cat", $aiState['dog_cat']['alarm_state'] ?? 0);
-        $this->PollingUpdateState("people",  $aiState['people']['alarm_state']  ?? 0);
-        $this->PollingUpdateState("vehicle", $aiState['vehicle']['alarm_state'] ?? 0);
     }
 
     private function PollingUpdateState(string $type, int $state)
@@ -1872,17 +1864,20 @@ class Reolink extends IPSModuleStrict
         $currentValue = (bool)GetValue($variableID);
         $newValue     = ($state == 1);
 
-        if ($currentValue !== $newValue) {
-            $this->SetValue($ident, $newValue);
-            $this->dbg('POLLING', "Setze '$ident'", ['value' => $newValue]);
-            $timerName = $ident . "_Reset";
-            if ($newValue) {
-                $this->SetTimerInterval($timerName, 5000);
-                $this->dbg("POLLING", "Snapshot trigger fuer '$ident'");
-                $this->CreateSnapshotAtPosition($ident, IPS_GetObject($variableID)['ObjectPosition'] + 1);
-            } else {
-                $this->SetTimerInterval($timerName, 0);
-            }
+        $timerName = $ident . "_Reset";
+        if ($newValue) {
+            // Bei andauernder Erkennung erst nach dem letzten positiven Poll zurücksetzen.
+            $seconds = max(5, 2 * $this->ReadPropertyInteger('PollingInterval') + 1);
+            $this->SetTimerInterval($timerName, $seconds * 1000);
+        } elseif ($currentValue) {
+            $this->SetTimerInterval($timerName, 0);
+        }
+        if ($currentValue === $newValue) return;
+
+        $this->SetValue($ident, $newValue);
+        $this->dbg('POLLING', "Setze '$ident'", ['value' => $newValue]);
+        if ($newValue && $this->ReadPropertyBoolean("ShowSnapshots")) {
+            $this->CreateSnapshotAtPosition($ident, IPS_GetObject($variableID)['ObjectPosition'] + 1);
         }
     }
 
@@ -2173,22 +2168,23 @@ class Reolink extends IPSModuleStrict
 
             curl_close($ch);
 
-            $this->dbg('TOKEN', 'RAW', $this->redactDeep($response));
 
             $responseData = json_decode($response, true);
             $token = $responseData[0]['value']['Token']['name'] ?? null;
-            if (!is_string($token) || $token === "") {
-                $this->dbg('TOKEN', 'Ungueltige Antwort (kein Token)', $responseData);
-                $this->LogMessage("Reolink/TOKEN: Fehler beim Abrufen des Tokens: ".$response, KL_ERROR);
+            if (($responseData[0]['code'] ?? null) !== 0 || !is_string($token) || $token === "") {
+                $code = (int)($responseData[0]['error']['rspCode'] ?? 0);
+                $this->LogMessage("Reolink/TOKEN: Ungültige Login-Antwort (rspCode=$code)", KL_ERROR);
                 $this->WriteAttributeInteger('LastTokenErrorTs', time());
                 return;
             }
 
 
             $this->WriteAttributeString("ApiToken", $token);
-            $this->WriteAttributeInteger("ApiTokenExpiresAt", time() + 3600 - 5);
+            $lease = filter_var($responseData[0]['value']['Token']['leaseTime'] ?? null, FILTER_VALIDATE_INT,
+                ['options' => ['min_range' => 1, 'max_range' => 2147483]]) ?: 3600;
+            $this->WriteAttributeInteger("ApiTokenExpiresAt", time() + $lease);
             $this->WriteAttributeInteger('LastTokenErrorTs', 0); // Fehler-Flag zurücksetzen
-            $this->SetTimerInterval("TokenRenewalTimer", 3000 * 1000);
+            $this->SetTimerInterval("TokenRenewalTimer", max(1, intdiv($lease * 5, 6)) * 1000);
             $this->dbg('TOKEN', 'Token gespeichert; Erneuerungstimer gesetzt');
         } finally {
             $this->WriteAttributeBoolean("TokenRefreshing", false);
@@ -2356,9 +2352,8 @@ class Reolink extends IPSModuleStrict
         }
         curl_close($ch);
 
-        $this->dbg($topic, "RAW", $this->redactDeep($raw));
-
         $data = json_decode($raw, true);
+        $this->dbg($topic, "Antwort", is_array($data) ? $data : 'Ungültiges JSON');
         return is_array($data) ? $data : null;
     }
 
@@ -2380,8 +2375,8 @@ class Reolink extends IPSModuleStrict
         $exp   = (int)$this->ReadAttributeInteger("ApiTokenExpiresAt");
         $now   = time();
 
-        // Token fehlt oder läuft in Kürze ab
-        if ($token === "" || $now >= ($exp - 30)) {
+        // Der Erneuerungstimer aktualisiert den Token vor Ablauf.
+        if ($token === "" || $now >= $exp) {
 
             // Login-Backoff: wenn der letzte Fehler < 60s her ist, NICHT erneut versuchen
             $lastError = (int)$this->ReadAttributeInteger('LastTokenErrorTs');
@@ -2393,7 +2388,8 @@ class Reolink extends IPSModuleStrict
             $this->GetToken();
         }
 
-        return $this->ReadAttributeString("ApiToken") !== "";
+        return $this->ReadAttributeString("ApiToken") !== ""
+            && time() < $this->ReadAttributeInteger("ApiTokenExpiresAt");
     }
 
     private function apiCall(array $cmdPayload, string $topic = 'API', bool $suppressError = false): ?array
