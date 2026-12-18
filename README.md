@@ -19,3 +19,9 @@ Das Modul kann unter anderem:
 - Eine zusätzliche Bewegungsmelder-/Lichtsteuerung nutzen, die abhängig von Mensch, Tier oder Fahrzeug sowie optional einem Helligkeitsschwellwert ein Licht schalten kann.
 
 Eine ausführliche Beschreibung aller Funktionen und Einstellungen befindet sich in der [Dokumentation](REOCAM).
+
+### Entwicklungsversion 3.3
+
+Die [Einrichtung und Kamerasuche am NVR](REOCAM/README.md#nvr-und-kamerasuche-experimentell) ist experimentell und standardmässig deaktiviert. Die Anleitung beschreibt auch die Umstellung externer PTZ-Aufrufe und die neuen Sicherheitseinstellungen.
+
+Lokale Tests ohne Kamerazugriff mit `php -n -d zend.assertions=1 -d assert.exception=1 tests/check.php` aus dem Repository-Stamm ausführen.

@@ -37,7 +37,7 @@ trait ReolinkMotionLighting
                 ]],
                 ['type' => 'NumberSpinner', 'name' => 'MotionLightDelay', 'caption' => 'Nachlaufzeit ab letzter Erkennung', 'suffix' => ' Sekunden', 'minimum' => 1, 'maximum' => 86400],
                 ['type' => 'Label', 'caption' => 'Erkennungsarten beliebig kombinieren. Die eigenen Kamera-Variablen werden automatisch verwendet. Ohne Helligkeitsvariable wird unabhängig von der Helligkeit geschaltet. Bei ausgewähltem Sensor müssen Helligkeitsvariable und Schwellwert Werte in lux verwenden.'],
-                ['type' => 'Label', 'caption' => 'Weitere passende Erkennungen verlängern die Nachlaufzeit ohne Sensor immer, mit Sensor nur unterhalb des Schwellwerts. Die bestehenden 5-Sekunden-Timer bleiben unverändert.'],
+                ['type' => 'Label', 'caption' => 'Weitere passende Erkennungen verlängern die Nachlaufzeit ohne Sensor immer, mit Sensor nur unterhalb des Schwellwerts. Die Nachlaufzeit der Erkennungsvariablen wird separat eingestellt.'],
                 ['type' => 'Label', 'caption' => 'Ein bereits eingeschaltetes Licht bleibt unverändert. Wird das Licht durch die Automatik eingeschaltet, wird es beim Deaktivieren der Automatik wieder ausgeschaltet.'],
                 ['type' => 'Label', 'caption' => 'Konfiguration: ' . ($this->MotionLightingError() ?? 'gültig')],
             ],

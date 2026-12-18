@@ -1,0 +1,850 @@
+<?php
+
+trait ReolinkApi
+{
+    // ---------------------------
+    // API / HTTP / Token
+    // ---------------------------
+
+    public function ResetApiCache(): void
+    {
+        $this->WriteAttributeString('ApiVersionCache', '{}');
+        $this->WriteAttributeString('ApiCache', '{}');
+        $this->WriteAttributeString('AbilityCache', '');
+        $this->WriteAttributeInteger('BatchRetry', 0);
+        $this->SendDebug('API', 'Cache manuell gelöscht', 0);
+    }
+
+    public function GetToken(): void
+    {
+        if (!$this->isActive()) {
+            $this->dbg('TOKEN', 'Abgebrochen: Instanz inaktiv');
+            $this->SetTimerInterval("TokenRenewalTimer", 0);
+            return;
+        }
+        $username = $this->ReadPropertyString("Username");
+        $password = $this->ReadPropertyString("Password");
+        $cameraIP = trim($this->ReadPropertyString('CameraIP'));
+        if ($cameraIP === "" || $username === "" || $password === "") {
+            $this->dbg('TOKEN', 'Abgebrochen: Unvollständige Einstellungen');
+            return;
+        }
+
+        $semName = "REOCAM_{$this->InstanceID}_GetToken";
+        $entered = function_exists('IPS_SemaphoreEnter') ? IPS_SemaphoreEnter($semName, 5000) : true;
+        if (!$entered) {
+            $this->dbg('TOKEN', 'Übersprungen: anderer Login aktiv');
+            return;
+        }
+
+        $this->WriteAttributeBoolean("TokenRefreshing", true);
+        try {
+            $url = $this->apiBase() . "/api.cgi?cmd=Login";
+            $payload = [[
+                "cmd"   => "Login",
+                "param" => ["User" => [
+                    "Version"  => "0",
+                    "userName" => $username,
+                    "password" => $password
+                ]]
+            ]];
+
+            $this->dbg('TOKEN', 'Login', ['url' => $url]);
+            $ch = curl_init($url);
+            $start = microtime(true);
+            curl_setopt_array($ch, [
+                CURLOPT_SSL_VERIFYPEER => $this->ReadPropertyBoolean('VerifyTLS'),
+                CURLOPT_SSL_VERIFYHOST => $this->ReadPropertyBoolean('VerifyTLS') ? 2 : 0,
+                CURLOPT_RETURNTRANSFER => true,
+                CURLOPT_HTTPHEADER     => ['Content-Type: application/json'],
+                CURLOPT_POST           => true,
+                CURLOPT_POSTFIELDS     => json_encode($payload),
+                CURLOPT_CONNECTTIMEOUT => 5,
+                CURLOPT_TIMEOUT        => 8
+            ]);
+            $response = curl_exec($ch);
+            if (!$response) {
+                $this->recordApi($start, false, false);
+                $err = curl_error($ch);
+                curl_close($ch);
+                $this->dbg('TOKEN', 'cURL-Fehler', $err);
+                $this->LogMessage("Reolink/TOKEN: cURL-Fehler beim Login: $err", KL_ERROR);
+                $this->WriteAttributeInteger('LastTokenErrorTs', time());
+                return;
+            }
+
+            $http = curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+            curl_close($ch);
+
+            $responseData = json_decode($response, true);
+            $token = $responseData[0]['value']['Token']['name'] ?? null;
+            if ($http !== 200 || ($responseData[0]['code'] ?? null) !== 0 || !is_string($token) || $token === "") {
+                $this->recordApi($start, false, false);
+                $code = (int)($responseData[0]['error']['rspCode'] ?? 0);
+                $this->LogMessage("Reolink/TOKEN: Ungültige Login-Antwort (rspCode=$code)", KL_ERROR);
+                $this->WriteAttributeInteger('LastTokenErrorTs', time());
+                return;
+            }
+
+
+            $this->WriteAttributeString("ApiToken", $token);
+            $this->recordApi($start, true, true);
+            $lease = filter_var($responseData[0]['value']['Token']['leaseTime'] ?? null, FILTER_VALIDATE_INT,
+                ['options' => ['min_range' => 1, 'max_range' => 2147483]]) ?: 3600;
+            $this->WriteAttributeInteger("ApiTokenExpiresAt", time() + $lease);
+            $this->WriteAttributeInteger('LastTokenErrorTs', 0); // Fehler-Flag zurücksetzen
+            $this->SetTimerInterval("TokenRenewalTimer", max(1, intdiv($lease * 5, 6)) * 1000);
+            $this->dbg('TOKEN', 'Token gespeichert; Erneuerungstimer gesetzt');
+        } finally {
+            $this->WriteAttributeBoolean("TokenRefreshing", false);
+            if (function_exists('IPS_SemaphoreLeave')) {
+                IPS_SemaphoreLeave($semName);
+            }
+        }
+    }
+
+
+    private function buildApiPollingQueue(): array
+    {
+        $queue = [];
+        foreach (self::API_POLL_MAP as $task => $cfg) {
+            if ($task === 'PTZ' && $this->ReadPropertyBoolean('ExperimentalNvr')) continue;
+            if ($this->ReadPropertyBoolean($cfg['property'])) {
+                $queue[] = $task;
+            }
+        }
+        return $queue;
+    }
+
+
+
+    private function runApiPollingTask(string $task): void
+    {
+        $cfg = self::API_POLL_MAP[$task] ?? null;
+        if ($cfg === null) {
+            return;
+        }
+
+        if (isset($cfg['domain'])) {
+            $this->apiUpdateMappedFeature($cfg['domain'], strtoupper((string)$task));
+            return;
+        }
+
+        if (isset($cfg['method']) && method_exists($this, $cfg['method'])) {
+            $this->{$cfg['method']}(...($cfg['args'] ?? []));
+        }
+    }
+
+    public function ExecuteApiRequests(bool $force = false)
+    {
+        if (!$this->isActive()) {
+            return;
+        }
+
+
+        $sem = "REOCAM_{$this->InstanceID}_Exec";
+        if (function_exists('IPS_SemaphoreEnter')) {
+            if (!IPS_SemaphoreEnter($sem, 2000)) {
+                return;
+            }
+        }
+
+        try {
+            $last = (int)$this->ReadAttributeInteger('ExecLastTs');
+            $now  = time();
+
+            if (!$force && ($now - $last) < 1) {
+                return;
+            }
+            $this->WriteAttributeInteger('ExecLastTs', $now);
+            $this->UpdateOnlineStatus();
+            if (!$this->apiEnsureToken()) return;
+            $online = @$this->GetIDForIdent('ApiOnline');
+            if ($online && !GetValue($online)) return;
+
+            $lastDev = (int)$this->ReadAttributeInteger('DevInfoLastRefresh');
+            if (($now - $lastDev) > 600) {
+                $this->apiGetDevInfoCached(true);
+                $this->WriteAttributeInteger('DevInfoLastRefresh', $now);
+            }
+
+            $queue = $this->buildApiPollingQueue();
+            if (empty($queue)) {
+                return;
+            }
+
+            $groups = [];
+            $limit = max(1, min(5, $this->ReadPropertyInteger('BatchSize')));
+            foreach ($queue as $task) {
+                $last = count($groups) - 1;
+                if ($last >= 0 && count($groups[$last]) < $limit && isset(self::API_POLL_MAP[$task]['domain'])
+                    && isset(self::API_POLL_MAP[$groups[$last][0]]['domain'])) {
+                    $groups[$last][] = $task;
+                } else {
+                    $groups[] = [$task];
+                }
+            }
+            $index = $this->ReadAttributeInteger('ApiQueueIndex') % count($groups);
+            $this->WriteAttributeInteger('ApiQueueIndex', ($index + 1) % count($groups));
+            $this->pollGroup($groups[$index]);
+
+        } finally {
+            if (function_exists('IPS_SemaphoreLeave')) {
+                IPS_SemaphoreLeave($sem);
+            }
+        }
+    }
+
+    private function apiBase(): string
+    {
+        // IP der Kamera
+        $ip = trim($this->ReadPropertyString('CameraIP'));
+
+        // Checkbox im Formular: HTTPS verwenden
+        $useHttps = $this->ReadPropertyBoolean('UseHttps');
+
+        $scheme = $useHttps ? 'https' : 'http';
+
+        // Basis-URL OHNE /api.cgi
+        // => http(s)://IP
+        return sprintf('%s://%s', $scheme, $ip);
+    }
+
+    private function apiHttpPostJson(string $url, array $payload, string $topic = 'API', bool $suppressError = false): ?array
+    {
+        $this->dbg($topic, "HTTP POST", ['url' => $url]);
+        $this->dbg($topic, 'Befehle', array_column($payload, 'cmd'));
+
+        $ch = curl_init($url);
+        curl_setopt_array($ch, [
+            CURLOPT_SSL_VERIFYPEER => $this->ReadPropertyBoolean('VerifyTLS'),
+            CURLOPT_SSL_VERIFYHOST => $this->ReadPropertyBoolean('VerifyTLS') ? 2 : 0,
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_HTTPHEADER     => ['Content-Type: application/json'],
+            CURLOPT_POST           => true,
+            CURLOPT_POSTFIELDS     => json_encode($payload),
+
+            // >>> wichtige Timeouts <<<
+            CURLOPT_CONNECTTIMEOUT => 5,  // Sekunden für Verbindungsaufbau
+            CURLOPT_TIMEOUT        => 8,  // maximale Gesamtdauer
+            // wenn du es noch aggressiver willst:
+            // CURLOPT_CONNECTTIMEOUT_MS => 3000,
+            // CURLOPT_TIMEOUT_MS        => 5000,
+        ]);
+
+        $raw = curl_exec($ch);
+        if (!$raw) {
+            $errno = curl_errno($ch);
+            $err   = curl_error($ch);
+            $info  = curl_getinfo($ch);
+            curl_close($ch);
+
+            if (!$suppressError) {
+                $this->dbg($topic, "cURL error", [
+                    'errno' => $errno,
+                    'error' => $err,
+                    'info'  => $info
+                ]);
+                $this->LogMessage("Reolink/$topic: cURL-Fehler: [$errno] $err", KL_ERROR);
+            }
+            return null;
+        }
+        $http = curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+        curl_close($ch);
+        if ($http === 401) return [['code' => 1, 'error' => ['rspCode' => -6]]];
+        if ($http !== 200) return null;
+
+        $data = json_decode($raw, true);
+        $this->dbg($topic, 'Antwort', ['http' => $http, 'code' => $data[0]['code'] ?? null]);
+        return is_array($data) && array_is_list($data) && isset($data[0]['code']) ? $data : null;
+    }
+
+    private function apiEnsureToken(): bool
+    {
+        if (!$this->isActive()) {
+            return false;
+        }
+
+
+        $token = $this->ReadAttributeString("ApiToken");
+        $exp   = (int)$this->ReadAttributeInteger("ApiTokenExpiresAt");
+        $now   = time();
+
+        // Der Erneuerungstimer aktualisiert den Token vor Ablauf.
+        if ($token === "" || $now >= $exp) {
+
+            // Login-Backoff: wenn der letzte Fehler < 60s her ist, NICHT erneut versuchen
+            $lastError = (int)$this->ReadAttributeInteger('LastTokenErrorTs');
+            if ($lastError !== 0 && ($now - $lastError) < 60) {
+                $this->dbg('TOKEN', 'Letzter Login-Fehler < 60s her – überspringe neuen Versuch');
+                return false;
+            }
+
+            $this->GetToken();
+        }
+
+        return $this->ReadAttributeString("ApiToken") !== ""
+            && time() < $this->ReadAttributeInteger("ApiTokenExpiresAt");
+    }
+
+    private function apiCall(array $cmdPayload, string $topic = 'API', bool $suppressError = false): ?array
+    {
+        if (!$this->isActive()) {
+            return null;
+        }
+        if ($this->ReadPropertyBoolean('ExperimentalNvr')) {
+            foreach ($cmdPayload as $command) {
+                if (!str_starts_with($command['cmd'] ?? '', 'Get')) {
+                    $this->dbg('NVR', 'Schreibzugriff im experimentellen Modus gesperrt');
+                    return null;
+                }
+            }
+        }
+        if (!$this->apiEnsureToken()) {
+            return null;
+        }
+
+        foreach ($cmdPayload as &$request) {
+            if (is_array($request['param'] ?? null)) $this->applyChannel($request['param']);
+        }
+        unset($request);
+        for ($attempt = 0; $attempt < 2; $attempt++) {
+            $token = $this->ReadAttributeString('ApiToken');
+            $url = $this->apiBase() . '/api.cgi?token=' . rawurlencode($token);
+            $start = microtime(true);
+            $response = $this->apiHttpPostJson($url, $cmdPayload, $topic, $suppressError);
+            $batch = count($cmdPayload) > 1;
+            $ok = count($response ?? []) === count($cmdPayload);
+            $auth = false;
+            foreach ($response ?? [] as $item) {
+                if (($item['code'] ?? null) !== 0 || ($item['value']['rspCode'] ?? 200) !== 200) $ok = false;
+                if (($item['error']['rspCode'] ?? null) === -6) $auth = true;
+            }
+            if ($this->ReadPropertyBoolean('ExperimentalNvr')) {
+                foreach ($response ?? [] as $item) {
+                    if (isset($item['value']['channel']) && (int)$item['value']['channel'] !== $this->channel()) {
+                        $this->recordApi($start, false, true);
+                        return null;
+                    }
+                }
+            }
+            if (!$batch && isset($response[0]['cmd']) && (!is_string($response[0]['cmd']) || strcasecmp($response[0]['cmd'], $cmdPayload[0]['cmd']) !== 0)) $ok = false;
+            $this->recordApi($start, $ok, isset($response[0]['code']) && !$auth);
+            if (!$auth) return ($ok || $batch) ? $response : null;
+            $this->invalidateToken($token);
+            if ($attempt || !$this->apiEnsureToken()) break;
+        }
+        return null;
+    }
+
+    private function invalidateToken(string $token): void
+    {
+        if ($this->ReadAttributeString('ApiToken') === $token) {
+            $this->WriteAttributeString('ApiToken', '');
+            $this->WriteAttributeInteger('ApiTokenExpiresAt', 0);
+        }
+    }
+
+    private function applyChannel(array &$params): void
+    {
+        foreach ($params as $key => &$value) {
+            if ($key === 'channel') $value = $this->channel();
+            elseif (is_array($value)) $this->applyChannel($value);
+        }
+        unset($value);
+    }
+
+    private function apiGetAbilityCached(): array
+    {
+        $attrName = 'AbilityCache';
+        $raw = @$this->ReadAttributeString($attrName);
+        $now = time();
+
+        if (is_string($raw) && $raw !== '') {
+            $obj = @json_decode($raw, true);
+            if (is_array($obj) && isset($obj['ts']) && ($now - (int)$obj['ts'] < 300)) {
+                return (array)$obj['ability'];
+            }
+        }
+
+        $res = $this->apiCall([
+            ["cmd"=>"GetAbility","param"=>["User"=>["userName"=>$this->ReadPropertyString("Username")]]]
+        ], 'ABILITY', /*suppress*/ true);
+
+        $ability = is_array($res) ? ($res[0]['value']['Ability'] ?? []) : [];
+        $this->WriteAttributeString($attrName, json_encode(['ts'=>$now,'ability'=>$ability]));
+        return $ability;
+    }
+
+    private function apiVersionGet(string $domain): ?string
+    {
+        $raw = $this->ReadAttributeString('ApiVersionCache');
+        $map = $raw ? @json_decode($raw, true) : [];
+        if (!is_array($map) || !isset($map[$domain])) {
+            return null;
+        }
+
+        $age = time() - (int)($map[$domain]['ts'] ?? 0);
+        if ($age > 86400) {
+            return null;
+        }
+
+        $ver = $map[$domain]['ver'] ?? null;
+        return in_array($ver, ['v20', 'legacy', 'unsupported'], true) ? $ver : null;
+    }
+
+    private function apiVersionSet(string $domain, string $ver): void
+    {
+        if (!in_array($ver, ['v20', 'legacy', 'unsupported'], true)) {
+            return;
+        }
+
+        $raw = $this->ReadAttributeString('ApiVersionCache');
+        $map = $raw ? @json_decode($raw, true) : [];
+        if (!is_array($map)) {
+            $map = [];
+        }
+
+        $map[$domain] = ['ver' => $ver, 'ts' => time()];
+        $this->WriteAttributeString('ApiVersionCache', json_encode($map));
+    }
+
+    private function apiScheduleVersionFromAbility(): ?int
+    {
+        $ability = $this->apiGetAbilityCached();
+        if (empty($ability)) {
+            return null;
+        }
+
+        if (isset($ability['scheduleVersion']) && is_scalar($ability['scheduleVersion'])) {
+            return (int)$ability['scheduleVersion'];
+        }
+
+        if (isset($ability['scheduleVersion']['ver'])) {
+            return (int)$ability['scheduleVersion']['ver'];
+        }
+
+        return null;
+    }
+
+    private function apiProbe(string $domain, string $cmdV20, string $cmdLegacy, int $action): string
+    {
+        $cached = $this->apiVersionGet($domain);
+        if ($cached !== null) {
+            return $cached;
+        }
+
+        $versions = ['v20' => $cmdV20, 'legacy' => $cmdLegacy];
+        if ($this->apiScheduleVersionFromAbility() === 0) $versions = array_reverse($versions, true);
+        foreach ($versions as $version => $command) {
+            $param = ['channel' => $this->channel()];
+            if ($command === 'GetAlarm') $param['type'] = 'md';
+            $result = $this->apiCall([['cmd' => $command, 'action' => $action, 'param' => $param]], 'PROBE', true);
+            if ($result !== null) {
+                $this->apiVersionSet($domain, $version);
+                return $version;
+            }
+        }
+        // Auch Zeitüberschreitungen können beide Versuche scheitern lassen.
+        return 'unsupported';
+    }
+
+    private function apiDef(string $domain): ?array
+    {
+        return self::API_DEFS[$domain] ?? null;
+    }
+
+    private function apiCmd(string $domain, string $mode): ?string
+    {
+        $d = $this->apiDef($domain);
+        if ($d === null) {
+            return null;
+        }
+
+        if (empty($d['versioned'])) {
+            return $d[$mode] ?? null; // get oder set
+        }
+
+        $ver = $this->apiProbe($domain, $d['getV20'], $d['getLegacy'], (int)$d['actionGet']);
+        if ($ver === 'unsupported') {
+            return null;
+        }
+
+        if ($mode === 'get') {
+            return ($ver === 'v20') ? $d['getV20'] : $d['getLegacy'];
+        }
+        if ($mode === 'set') {
+            return ($ver === 'v20') ? $d['setV20'] : $d['setLegacy'];
+        }
+        return null;
+    }
+
+    private function apiNodeName(string $domain): ?string
+    {
+        $d = $this->apiDef($domain);
+        if ($d === null) {
+            return null;
+        }
+
+        if (empty($d['versioned'])) {
+            return $d['node'] ?? null;
+        }
+
+        $ver = $this->apiVersionGet($domain);
+        if ($ver === 'v20' && array_key_exists('nodeV20', $d)) {
+            return $d['nodeV20'];
+        }
+        if ($ver === 'legacy' && array_key_exists('nodeLegacy', $d)) {
+            return $d['nodeLegacy'];
+        }
+        return $d['node'] ?? null;
+    }
+
+    private function apiFeatureGet(string $domain, string $topic = ''): ?array
+    {
+        $d = $this->apiDef($domain);
+        if ($d === null) {
+            return null;
+        }
+
+        $cmd = $this->apiCmd($domain, 'get');
+        if ($cmd === null) {
+            return null;
+        }
+
+        $payload = [[
+            'cmd'    => $cmd,
+            'action' => (int)$d['actionGet'],
+        ]];
+        if (array_key_exists('paramGet', $d) && is_array($d['paramGet']) && !empty($d['paramGet'])) {
+            $payload[0]['param'] = $d['paramGet'];
+            if ($cmd === 'GetAlarm') $payload[0]['param']['type'] = 'md';
+        }
+
+        $res = $this->apiCall($payload, $topic ?: strtoupper($domain), true);
+        if (is_array($res) && (($res[0]['code'] ?? -1) === 0)) {
+            return $res;
+        }
+
+        // Manche Firmware nimmt GetIrLights nur mit action=1 an.
+        if (isset($d['actionGetFallback'])) {
+            $payload[0]['action'] = (int)$d['actionGetFallback'];
+            $res = $this->apiCall($payload, $topic ?: strtoupper($domain), false);
+            if (is_array($res) && (($res[0]['code'] ?? -1) === 0)) {
+                return $res;
+            }
+        }
+
+        return null;
+    }
+
+    private function apiFeatureSet(string $domain, array $nodeOrParam, string $topic = ''): bool
+    {
+        $d = $this->apiDef($domain);
+        if ($d === null) {
+            return false;
+        }
+
+        $cmd = $this->apiCmd($domain, 'set');
+        if ($cmd === null) {
+            return false;
+        }
+
+        if (in_array($domain, ['email', 'ftp', 'record', 'push', 'alarm'], true)) {
+            $nodeOrParam['schedule']['channel'] = $this->channel();
+            if (!str_ends_with($cmd, 'V20') && isset($nodeOrParam['enable'])) {
+                $nodeOrParam['schedule']['enable'] = $nodeOrParam['enable'];
+                unset($nodeOrParam['enable']);
+            }
+        }
+        $nodeName = $this->apiNodeName($domain);
+        if ($nodeName === null || array_key_exists($nodeName, $nodeOrParam)) {
+            $param = $nodeOrParam;
+        } else {
+            $param = [$nodeName => $nodeOrParam];
+        }
+
+        $res = $this->apiCall([[
+            'cmd'    => $cmd,
+            'action' => (int)$d['actionSet'],
+            'param'  => $param,
+        ]], $topic ?: strtoupper($domain) . '-SET', false);
+
+        return is_array($res) && (($res[0]['code'] ?? -1) === 0);
+    }
+
+    private function apiExtractNode(array $res, string $domain): ?array
+    {
+        $nodeName = $this->apiNodeName($domain);
+        $root = $res[0] ?? [];
+
+        if ($nodeName === null) {
+            $node = $root['value'] ?? $root['initial'] ?? null;
+        } else {
+            $node = $root['value'][$nodeName] ?? $root['initial'][$nodeName] ?? null;
+        }
+
+        return is_array($node) ? $node : null;
+    }
+
+    private function apiFeatureNodeGet(string $domain, string $topic = ''): ?array
+    {
+        $res = $this->apiFeatureGet($domain, $topic);
+        if (!is_array($res)) {
+            return null;
+        }
+        return $this->apiExtractNode($res, $domain);
+    }
+
+    private function apiFeatureSetNode(string $domain, array $node, string $topic = ''): bool
+    {
+        return $this->apiFeatureSet($domain, $node, $topic);
+    }
+
+
+    private function apiPathGet(array $data, array $path): mixed
+    {
+        $cur = $data;
+        foreach ($path as $key) {
+            if (!is_array($cur) || !array_key_exists($key, $cur)) {
+                return null;
+            }
+            $cur = $cur[$key];
+        }
+        return $cur;
+    }
+
+    private function apiPathSet(array &$data, array $path, mixed $value): void
+    {
+        $cur =& $data;
+        $last = array_pop($path);
+        foreach ($path as $key) {
+            if (!isset($cur[$key]) || !is_array($cur[$key])) {
+                $cur[$key] = [];
+            }
+            $cur =& $cur[$key];
+        }
+        if ($last !== null) {
+            $cur[$last] = $value;
+        }
+    }
+
+    private function apiFirstMappedValue(array $node, array $cfg): mixed
+    {
+        if (isset($cfg['method']) && method_exists($this, $cfg['method'])) {
+            return $this->{$cfg['method']}($node);
+        }
+
+        foreach (($cfg['paths'] ?? []) as $path) {
+            $value = $this->apiPathGet($node, $path);
+            if ($value !== null) {
+                return $value;
+            }
+        }
+        return null;
+    }
+
+    private function apiConvertReadValue(mixed $value, string $type): mixed
+    {
+        return match ($type) {
+            'bool'          => ((int)$value === 1) || $value === true || $value === 'on' || $value === 'On',
+            'int'           => (int)$value,
+            'emailInterval' => is_numeric($value) ? (int)$value : $this->IntervalStringToSeconds((string)$value),
+            'irMode'        => $this->irModeToInt($value),
+            default         => $value,
+        };
+    }
+
+    private function apiConvertWriteValue(mixed $value, string $type): mixed
+    {
+        return match ($type) {
+            'bool'              => $value ? 1 : 0,
+            'int'                 => (int)$value,
+            'emailIntervalString' => $this->IntervalSecondsToString((int)$value),
+            'irModeString'        => $this->irModeIntToString((int)$value),
+            default               => $value,
+        };
+    }
+
+    private function apiUpdateMappedFeature(string $domain, string $topic = '', ?array $node = null): bool
+    {
+        $map = self::API_READ_MAP[$domain] ?? null;
+        if (!is_array($map)) {
+            return false;
+        }
+
+        $node ??= $this->apiFeatureNodeGet($domain, $topic ?: strtoupper($domain));
+        if (!is_array($node)) {
+            return false;
+        }
+
+        foreach ($map as $ident => $cfg) {
+            $raw = $this->apiFirstMappedValue($node, $cfg);
+            if ($raw === null) {
+                continue;
+            }
+
+            $value = $this->apiConvertReadValue($raw, (string)($cfg['type'] ?? 'raw'));
+            if ($value === null) {
+                continue;
+            }
+
+            $this->SetValueIfChanged($ident, $value);
+        }
+
+        return true;
+    }
+
+    private function apiWriteMappedValue(string $domain, string $ident, mixed $value, string $topic = ''): bool
+    {
+        $cfg = self::API_WRITE_MAP[$domain][$ident] ?? null;
+        if (!is_array($cfg)) {
+            return false;
+        }
+
+        if (isset($cfg['method']) && method_exists($this, $cfg['method'])) {
+            $result = $this->{$cfg['method']}($value);
+
+            // Spezial-Methoden dürfen den API-Aufruf komplett selbst ausführen.
+            if (is_bool($result)) {
+                return $result;
+            }
+
+            $payloads = is_array($result) ? $result : [];
+        } else {
+            $converted = $this->apiConvertWriteValue($value, (string)($cfg['type'] ?? 'raw'));
+            if ($converted === null) {
+                return false;
+            }
+
+            $payloads = [];
+            foreach (($cfg['payloads'] ?? []) as $payloadDef) {
+                $payload = ['channel' => 0];
+                foreach ($payloadDef as $path) {
+                    $this->apiPathSet($payload, $path, $converted);
+                }
+                $payloads[] = $payload;
+            }
+        }
+
+        foreach ($payloads as $payload) {
+            if (!$payload) continue;
+            if ($this->apiFeatureSet($domain, $payload, $topic ?: strtoupper($domain) . '-SET')) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private function apiReadEmailContentMode(array $email): ?int
+    {
+        if (isset($email['textType']) || isset($email['attachmentType'])) {
+            $text = (int)($email['textType'] ?? 1);
+            $att  = (int)($email['attachmentType'] ?? 0);
+            if ($text === 1 && $att === 0) return 0;
+            if ($text === 0 && $att === 1) return 1;
+            if ($text === 1 && $att === 1) return 2;
+            if ($text === 1 && $att === 2) return 3;
+            return 0;
+        }
+
+        if (isset($email['attachment'])) {
+            return [
+                '0' => 0,
+                'no' => 0,
+                'onlyPicture' => 1,
+                'picture' => 2,
+                'video' => 3,
+            ][(string)$email['attachment']] ?? 0;
+        }
+
+        return null;
+    }
+
+    private function apiWriteEmailContentPayloads(int $mode): array
+    {
+        $m = max(0, min(3, $mode));
+        return [
+            [
+                'channel'        => 0,
+                'textType'       => in_array($m, [0, 2, 3], true) ? 1 : 0,
+                'attachmentType' => ($m === 1 ? 1 : ($m === 2 ? 1 : ($m === 3 ? 2 : 0))),
+            ],
+            [
+                'channel'    => 0,
+                'attachment' => match ($m) { 1 => 'onlyPicture', 2 => 'picture', 3 => 'video', default => '0' },
+            ],
+        ];
+    }
+
+
+    /**
+     * Push schreiben wie im realen Dump getestet: nur Push.enable ändern.
+     *
+     * Wichtig:
+     * - kein schedule.enable schreiben
+     * - keine schedule.table schreiben
+     * - dadurch bleibt der Zeitplan vollständig unverändert
+     */
+    private function apiWritePushPayloads(mixed $value): bool
+    {
+        $enable = (bool)$value ? 1 : 0;
+
+        // Minimaler Payload für SetPushV20 / SetPush.
+        // apiFeatureSet kapselt diesen Knoten automatisch als ['Push' => ...].
+        $payload = [
+            'channel' => 0,
+            'enable'  => $enable,
+        ];
+
+        return $this->apiFeatureSet('push', $payload, 'PUSH-SET-ENABLE-ONLY');
+    }
+
+    private function irModeToInt(mixed $raw): ?int
+    {
+        if (is_int($raw)) {
+            return [0 => 0, 1 => 1, 2 => 2][$raw] ?? null;
+        }
+        if (is_string($raw)) {
+            return match (strtolower($raw)) {
+                'off'  => 0,
+                'on'   => 1,
+                'auto' => 2,
+                default => null,
+            };
+        }
+        return null;
+    }
+
+    private function irModeIntToString(int $mode): ?string
+    {
+        return [0 => 'Off', 1 => 'On', 2 => 'Auto'][$mode] ?? null;
+    }
+
+    // ---------------------------
+    // E-Mail (V20 / Legacy)
+    // ---------------------------
+
+
+    private function IntervalSecondsToString(int $sec): ?string
+    {
+        return [
+            30   => '30 Seconds',
+            60   => '1 Minute',
+            300  => '5 Minutes',
+            600  => '10 Minutes',
+            1800 => '30 Minutes',
+        ][$sec] ?? null;
+    }
+
+    private function IntervalStringToSeconds(string $s): ?int
+    {
+        return [
+            '30 Seconds' => 30,
+            '1 Minute'   => 60,
+            '5 Minutes'  => 300,
+            '10 Minutes' => 600,
+            '30 Minutes' => 1800,
+        ][trim($s)] ?? null;
+    }
+}

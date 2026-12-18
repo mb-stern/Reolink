@@ -109,6 +109,37 @@ Das Modul kann direkt über den **IP-Symcon Module Store** installiert werden.
 
 ---
 
+### NVR und Kamerasuche (experimentell)
+
+Ein Netzwerk-Videorekorder (NVR) stellt die angeschlossenen Kameras über seine eigene IP-Adresse bereit. Für eine Kamera mit eigener Adresse bleibt **NVR verwenden** ausgeschaltet. So verwendet das Modul weiterhin API-Kanal 0. Für den Test empfiehlt sich eine neue Instanz, damit vorhandene Kamera- und Lichtfunktionen unverändert bleiben.
+
+[Reolink nennt alle eigenen NVRs mit CGI- und RTSP-Zugriff](https://support.reolink.com/articles/900000617826-Which-Reolink-Products-Support-CGI-RTSP-ONVIF/), beispielsweise **RLN8-410, RLN16-410, RP-PN8, NVS8 und NVS16**. Das Modul wurde mit simulierten Antworten geprüft. Ein Gerätetest dieser Modelle steht aus. Firmware, Berechtigungen und angeschlossene Kameras bestimmen den Funktionsumfang.
+
+1. Eine Reolink-Instanz je gewünschter Kamera anlegen. IP-Adresse und Zugangsdaten des Rekorders eintragen. HTTP oder HTTPS und für Livebilder RTSP am Rekorder freigeben.
+2. **NVR und Kamerasuche (experimentell)** öffnen, **NVR verwenden** aktivieren und mit **Übernehmen** speichern.
+3. **Kameras am gespeicherten NVR suchen** anklicken. Das Modul fragt nur diesen Rekorder mit `GetChannelstatus` ab. Der Suchlauf verändert weder die Auswahl noch den Rekorder und legt keine Instanzen an.
+4. Unter **Kamerakanal** den Eintrag mit Kameraname, Modell (soweit gemeldet) und Status wählen. Offline-Einträge können unbesetzte Anschlüsse sein. Ohne Antwort sind die Kanäle 01 bis 64 manuell wählbar. Bei Fehlern Zugangsdaten, Dienste und Benutzerrechte prüfen.
+5. **Übernehmen** und Bild sowie Erkennung der ausgewählten Kamera kontrollieren. Die Auswahl speichert die Kanalnummer. Nach einem Umstecken erneut prüfen.
+
+| Kanal im Formular | API-Kanal | RTSP-Substream |
+|---|---|---|
+| 01 | 0 | Preview_01_sub |
+| 02 | 1 | Preview_02_sub |
+| 03 | 2 | Preview_03_sub |
+
+Der NVR-Modus erlaubt Lesezugriffe, Livebild, Snapshots und KI-Polling. Er blockiert Kamera-Schreibbefehle und PTZ. Geräteinformationen, Firmware und Erreichbarkeit beziehen sich auf den Rekorder. Auch einzelne Einstellungen wie Push können für das ganze Gerät gelten. Der Kanalstatus im Suchergebnis gilt für den Zeitpunkt der Suche. Alarm-Webhooks im NVR-Modus benötigen eine passende, nullbasierte Kanalnummer in `alarm.channel` oder `channel`. Bei fehlender Kanalnummer Polling verwenden. Bereits konfigurierte lokale Symcon-Automationen können weiterhin auf Erkennungen reagieren.
+
+### Sicherheit und Intervalle
+
+- **Alarm-Webhooks** bleiben bei leerem Schlüssel aus Kompatibilitätsgründen offen. Einen langen zufälligen Schlüssel hinterlegen und denselben Wert als Header `X-Reolink-Key` oder URL-codiert als `?key=…` an den angezeigten Pfad anhängen. Header bevorzugen, da URLs in Protokollen landen können. Den Hook nur über vertrauenswürdige Netze oder einen abgesicherten HTTPS-Zugang bereitstellen.
+- **PTZ** verwendet einen eigenen zufälligen Schlüssel, den die HTML-Steuerung mit POST im Header `X-Reolink-PTZ` übermittelt. Alte GET-Aufrufe sind gesperrt. Lesezugriff auf das PTZ-HTML nur berechtigten Personen geben.
+- **HTTPS** einschalten und die Zertifikatsprüfung aktivieren, sobald der Kameraname und die Zertifikatskette zum Vertrauensspeicher des Symcon-Servers passen. Die Prüfung ist wegen bestehender selbstsignierter Zertifikate standardmässig aus. RTSP enthält weiterhin Zugangsdaten.
+- **Snapshots** verwenden standardmässig den Sitzungstoken. Die Option für ältere Firmware überträgt Benutzer und Passwort in der Adresse. Nur bei Bedarf aktivieren. Das Archiv übernimmt dasselbe JPEG. Die Bildsperre gilt je Ereignistyp und ist ab Werk ausgeschaltet.
+- **Nachlaufzeit** für Erkennungen ab Werk 5 Sekunden. Beim Polling gilt mindestens das Doppelte des Polling-Intervalls plus eine Sekunde, damit ein einzelner ausgefallener Abruf die Anzeige nicht unterbricht. Die Lichtsteuerung hat eine eigene Nachlaufzeit.
+- **API-Intervall** ab Werk 5 Sekunden je Gruppe. Bis zu drei benachbarte einfache Lesebefehle werden zusammengefasst. Wert 1 deaktiviert die Bündelung. Bei unvollständigen Antworten fällt das Modul für zehn Minuten auf Einzelabrufe zurück. KI-Polling und komplexe Funktionen wie Sensitivität sind separat.
+- **Gerätefunktionen** stammen aus `GetAbility` und erfolgreichen Versionsabfragen. Fehlende Angaben werden gekennzeichnet. Sie können auch von der Firmware oder Benutzerrolle abhängen.
+- **Diagnose** zeigt API-Erreichbarkeit, letzten erfolgreichen Aufruf, Dauer der letzten Anfrage in Millisekunden und Anzahl fehlerhafter Anfragen seit Wechsel der Verbindung. Der Zähler umfasst auch abgewiesene Versionsabfragen und abgelaufene Sitzungen. Ein erfolgreicher Ping kann „Kamera online“ setzen, selbst wenn die API-Anmeldung scheitert.
+
 ## 5. Statusvariablen und Profile
 
 ### Statusvariablen
@@ -165,7 +196,7 @@ Je nach Konfiguration werden automatisch angelegt:
 - Unter Linux wird automatisch die **korrekte lokale IP** ermittelt.
 
 ---
-## 8. Erweiterte Instanzenfunkionen
+## 8. Erweiterte Instanzfunktionen
 
 - REOCAM_SetInstanceStatus (Beispiel: 'REOCAM_SetInstanceStatus (INSTANZ-ID, false);' deaktiviert die Instanz)
 - REOCAM_PTZ_GotoPreset (Beispiel: 'REOCAM_PTZ_GotoPreset (INSTANZ-ID, 0);' fährt auf Preset mit ID 0, in der Regel der erste Preset)
@@ -175,7 +206,7 @@ Je nach Konfiguration werden automatisch angelegt:
 
 ## 9. Bewegungsmelder / Lichtsteuerung
 
-Die zusätzliche Bewegungsmelder-/Lichtsteuerung verwendet die vorhandenen Erkennungen der Reolink-Kamera, um eine beliebige Boolean-Schaltvariable in IP-Symcon zu steuern. Die bestehende Kamera-Erkennung, die 5-Sekunden-Rücksetztimer, Schnappschüsse und Archive bleiben unverändert.
+Die zusätzliche Bewegungsmelder-/Lichtsteuerung verwendet die vorhandenen Erkennungen der Reolink-Kamera, um eine beliebige Boolean-Schaltvariable in IP-Symcon zu steuern. Die bestehende Kamera-Erkennung, die Rücksetztimer, Schnappschüsse und Archive bleiben unverändert.
 
 ### Einrichtung
 
@@ -190,7 +221,7 @@ Die zusätzliche Bewegungsmelder-/Lichtsteuerung verwendet die vorhandenen Erken
 - Ohne ausgewählte Helligkeitsvariable schaltet eine passende Erkennung das Ziel unabhängig von der Helligkeit ein und verlängert die Nachlaufzeit. Nach Ablauf wird wie gewohnt ausgeschaltet.
 - Mit ausgewählter Helligkeitsvariable schaltet eine positive Erkennung das Ziel nur ein, wenn die gemessene Helligkeit **unter** dem eingestellten Schwellwert liegt.
 - Bei ausgewählter Helligkeitsvariable verlängern weitere passende Erkennungen die Nachlaufzeit ebenfalls nur unterhalb des Helligkeitsschwellwerts.
-- Negative Erkennungen und die normalen 5-Sekunden-Rücksetzungen der Kamera schalten das Licht nicht aus und verlängern die Nachlaufzeit nicht.
+- Negative Erkennungen und die normalen Rücksetzungen der Kamera schalten das Licht nicht aus und verlängern die Nachlaufzeit nicht.
 - Helligkeitsänderungen allein schalten das Licht nicht ein; dafür ist eine neue passende Erkennung erforderlich.
 - Ein bereits eingeschaltetes Licht bleibt unverändert und wird von der Automatik nicht übernommen.
 - Wird das Licht durch die Automatik eingeschaltet, wird es nach Ablauf der Nachlaufzeit wieder ausgeschaltet.
@@ -207,6 +238,13 @@ Die Boolean-Variable **Bewegungsmelder aktiv** ist nur eine Statusanzeige. Sie z
 ---
 
 ## 10. Versionen
+
+### Version 3.3 (development)
+
+- Experimentelle, lesende NVR-Kanalsuche und Kanalwahl
+- API-Diagnose, gebündelte Abfragen, Geräteerkennung und konfigurierbare Ereignistimer
+- Getrennte Webhook- und PTZ-Authentifizierung, optionale TLS-Prüfung und Token für Snapshots
+- PHP-Tests mit simulierten Antworten und aufgeteilte Moduldateien
 
 ### Version 3.2 (10.10.2026)
 - Fehler behoben: Die Helligkeitsvariable der Lichtsteuerung ist optional. Ohne Auswahl wird unabhängig von der Helligkeit eingeschaltet und nachgetriggert. Ausgewählte ungültige Sensoren bleiben Konfigurationsfehler.
