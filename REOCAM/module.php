@@ -382,8 +382,6 @@ class Reolink extends IPSModuleStrict
             $this->SetTimerInterval("PollingTimer", 0);
         }
 
-
-
         $this->CreateOrUpdateApiVariablesUnified();
 
         $this->SetTimerInterval("ApiRequestTimer", max(2, min(3600, $this->ReadPropertyInteger('ApiInterval'))) * 1000);
@@ -396,8 +394,6 @@ class Reolink extends IPSModuleStrict
         } else {
             $this->SetTimerInterval('FirmwareCheckTimer', 0);
         }
-
-
 
     }
 
@@ -1242,8 +1238,6 @@ class Reolink extends IPSModuleStrict
         };
     }
 
-
-
     private function getApiSupportFlags(): array
     {
         $ability = $this->apiGetAbilityCached();
@@ -1606,6 +1600,17 @@ class Reolink extends IPSModuleStrict
             $this->SetTimerInterval("PollingTimer", 0);
             return;
         }
+        $lock = 'REOCAM_' . $this->InstanceID . '_AiPoll';
+        if (!IPS_SemaphoreEnter($lock, 0)) return;
+        try {
+            $this->pollAiState();
+        } finally {
+            IPS_SemaphoreLeave($lock);
+        }
+    }
+
+    private function pollAiState(): void
+    {
         $response = $this->apiCall([[
             'cmd' => 'GetAiState',
             'action' => 0,
@@ -1945,6 +1950,7 @@ class Reolink extends IPSModuleStrict
         if (!$enable) {
             if (strpos($table, '1') !== false) {
                 $this->WriteAttributeString('MdAlarmScopeBackup', json_encode([
+                    'host' => trim($this->ReadPropertyString('CameraIP')),
                     'cols'  => $cols,
                     'rows'  => $rows,
                     'table' => $table,
@@ -1956,6 +1962,7 @@ class Reolink extends IPSModuleStrict
             $backup = @json_decode($this->ReadAttributeString('MdAlarmScopeBackup'), true);
             if (
                 is_array($backup)
+                && (!isset($backup['host']) || $backup['host'] === trim($this->ReadPropertyString('CameraIP')))
                 && (int)($backup['cols'] ?? 0) === $cols
                 && (int)($backup['rows'] ?? 0) === $rows
                 && is_string($backup['table'] ?? null)
@@ -2241,9 +2248,6 @@ class Reolink extends IPSModuleStrict
         if (!$ok) $this->dbg('AUDIO_MANU', 'FAIL', $res ?? null);
         return $ok;
     }
-
-
-
 
     // ---------------------------
     // Auto-Tracking / AI-Konfiguration

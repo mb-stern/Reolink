@@ -30,6 +30,7 @@ trait ReolinkApi
             return;
         }
 
+        $previousToken = $this->ReadAttributeString('ApiToken');
         $semName = "REOCAM_{$this->InstanceID}_GetToken";
         $entered = function_exists('IPS_SemaphoreEnter') ? IPS_SemaphoreEnter($semName, 5000) : true;
         if (!$entered) {
@@ -39,6 +40,8 @@ trait ReolinkApi
 
         $this->WriteAttributeBoolean("TokenRefreshing", true);
         try {
+            $current = $this->ReadAttributeString('ApiToken');
+            if ($current !== '' && $current !== $previousToken && $this->ReadAttributeInteger('ApiTokenExpiresAt') > time()) return;
             $url = $this->apiBase() . "/api.cgi?cmd=Login";
             $payload = [[
                 "cmd"   => "Login",
@@ -115,8 +118,6 @@ trait ReolinkApi
         }
         return $queue;
     }
-
-
 
     private function runApiPollingTask(string $task): void
     {
@@ -551,7 +552,9 @@ trait ReolinkApi
         }
 
         if (in_array($domain, ['email', 'ftp', 'record', 'push', 'alarm'], true)) {
-            $nodeOrParam['schedule']['channel'] = $this->channel();
+            if (!str_ends_with($cmd, 'V20') || isset($nodeOrParam['schedule'])) {
+                $nodeOrParam['schedule']['channel'] = $this->channel();
+            }
             if (!str_ends_with($cmd, 'V20') && isset($nodeOrParam['enable'])) {
                 $nodeOrParam['schedule']['enable'] = $nodeOrParam['enable'];
                 unset($nodeOrParam['enable']);
@@ -778,14 +781,7 @@ trait ReolinkApi
     }
 
 
-    /**
-     * Push schreiben wie im realen Dump getestet: nur Push.enable ändern.
-     *
-     * Wichtig:
-     * - kein schedule.enable schreiben
-     * - keine schedule.table schreiben
-     * - dadurch bleibt der Zeitplan vollständig unverändert
-     */
+    // V20 schaltet Push.enable. Legacy verwendet schedule.enable ohne die Tabelle zu ersetzen.
     private function apiWritePushPayloads(mixed $value): bool
     {
         $enable = (bool)$value ? 1 : 0;

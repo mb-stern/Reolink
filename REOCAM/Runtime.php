@@ -115,10 +115,10 @@ trait ReolinkRuntime
         $this->RegisterVariableInteger('ApiLatency', 'API-Antwortzeit (ms)', '', 16);
         $this->RegisterVariableInteger('ApiErrors', 'Fehlerhafte API-Anfragen', '', 17);
         if ($this->ReadAttributeString('ConnectionHash') !== $hash) {
-            if ($this->ReadAttributeString('ConnectionHash') !== '') {
-                $this->WriteAttributeString('MdAlarmScopeBackup', '');
-            }
             $this->ResetApiCache();
+            foreach (['Person','Tier','Fahrzeug','Bewegung','Besucher','Test'] as $type) {
+                $this->WriteAttributeInteger('LastSnapshot' . $type, 0);
+            }
             foreach (['ApiToken','PtzStyle','PtzPresetsCache','DevInfoCache'] as $name) {
                 $this->WriteAttributeString($name, '');
             }
