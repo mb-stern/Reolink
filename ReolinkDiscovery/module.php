@@ -264,7 +264,7 @@ class ReolinkDeviceSearch extends IPSModuleStrict
 
     private function communication(array $device): string
     {
-        if (!empty($device['https'])) return !empty($device['http']) ? 'HTTPS / HTTP' : 'HTTPS';
+        if (!empty($device['https'])) return 'HTTPS';
         return !empty($device['http']) ? 'HTTP' : 'Unbestätigt';
     }
 

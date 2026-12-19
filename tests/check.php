@@ -708,6 +708,10 @@ assert(!$queue && end($calls)[0]['cmd']==='Logout');
 assert(!isset($failed[1]['create']) && !isset($failed[2]['create']) && !str_contains(json_encode($failed),'beispiel-'));
 // Never retry a failed HTTPS login via HTTP. Do not turn vacant NVR ports into instances.
 $dual=array_replace($second,['https'=>true,'http'=>true]);
+$queue=[$login,$authenticatedCamera,$logout];
+[$loggedIn]=$authenticatedRows->invoke($loginSearch,$rowsFor([$ip2=>$dual],[]),[],'*','user',$pass);
+assert(!$queue && $loggedIn[0]['communication']==='HTTPS' && $loggedIn[0]['create']['configuration']['UseHttps']);
+assert($loggedIn[0]['state']==='Neu · Anmeldung erfolgreich');
 $queue=[['code'=>1]];
 [$denied]=$authenticatedRows->invoke($loginSearch,$rowsFor([$ip2=>$dual],[]),[],'*','user',$pass);
 assert(!$queue && end($urls)==="https://$ip2/api.cgi?cmd=Login" && !isset($denied[0]['create']));
@@ -730,7 +734,7 @@ assert(count($urls) === $count + 3 && !isset($targets[$ip]['https']) && !isset($
 $probe->invokeArgs($search, [&$targets, []]);
 assert($targets[$ip]['https'] && !isset($targets[$ip2]['https']));
 $secure = $rowsFor($targets, []);
-assert(array_column($secure, 'communication') === ['HTTPS / HTTP','HTTP']);
+assert(array_column($secure, 'communication') === ['HTTPS','HTTP']);
 assert($secure[0]['create']['configuration']['UseHttps']);
 assert(!$secure[1]['create']['configuration']['UseHttps']);
 // The first discovery run must retry only the slow camera before building rows.
@@ -740,7 +744,7 @@ $offset = count($urls);
 $serviceChecks=[];
 $probe->invokeArgs($search, [&$targets, []]);
 assert(array_slice($urls, $offset) === ['https://192.0.2.7/api.cgi','https://192.0.2.8/api.cgi','http://192.0.2.7/api.cgi','http://192.0.2.8/api.cgi','https://192.0.2.7/api.cgi']);
-assert(array_column($rowsFor($targets, []), 'communication') === ['HTTPS','HTTPS / HTTP']);
+assert(array_column($rowsFor($targets, []), 'communication') === ['HTTPS','HTTPS']);
 foreach ($rowsFor($targets, []) as $row) {
     assert($row['state'] === 'Neu' && $row['create']['configuration']['UseHttps'] === true);
 }

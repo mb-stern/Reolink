@@ -20,7 +20,7 @@ trait AuthenticatedDiscovery
             ];
             $hosts[$ip]['verifyTLS'] = $hosts[$ip]['verifyTLS'] || ($saved['verifyTLS'] ?? $cfg['VerifyTLS'] ?? false);
             $hosts[$ip]['https'] = $hosts[$ip]['https'] || ($saved['https'] ?? $cfg['UseHttps'] ?? false);
-            $hosts[$ip]['http'] = $hosts[$ip]['http'] || in_array($row['communication'],['HTTP','HTTPS / HTTP'],true);
+            $hosts[$ip]['http'] = $hosts[$ip]['http'] || $row['communication'] === 'HTTP';
         }
         $result = [];
         $count = 0;
