@@ -40,17 +40,28 @@ trait ReolinkRuntime
         ]];
     }
 
-    private function nvrForm(): array
+    private function nvrFields(): array
     {
-        return ['type' => 'ExpansionPanel', 'caption' => 'NVR und Kamerasuche (experimentell)', 'items' => [
-            ['type' => 'CheckBox', 'name' => 'ExperimentalNvr', 'caption' => 'NVR verwenden (experimentell, nur lesend)'],
-            ['type' => 'Label', 'caption' => 'Reolink nennt z. B. RLN8-410, RLN16-410, RP-PN8, NVS8 und NVS16 mit CGI und RTSP. Praxistest des Moduls ausstehend.'],
-            ['type' => 'Label', 'caption' => 'Eine Instanz je NVR-Kamera. Ohne NVR wird der Kanal ignoriert. Geräteinfos und Online-Status beziehen sich auf den Rekorder.'],
-            ['type' => 'Button', 'caption' => 'Kameras am gespeicherten NVR suchen',
-                'onClick' => 'IPS_RequestAction($id, "ScanNvr", true);'],
-            ['type' => 'Label', 'name' => 'NvrResult', 'caption' => 'Zuerst NVR-Modus und Zugangsdaten speichern. Danach suchen und Kanal auswählen.'],
-            ['type' => 'Select', 'name' => 'Channel', 'caption' => 'Kamerakanal', 'options' => $this->channelOptions([])],
-        ]];
+        $visible = $this->ReadPropertyBoolean('ExperimentalNvr');
+        $channels = $visible && $this->isActive() ? $this->readNvrChannels() : [];
+        return [
+            ['type' => 'Label', 'name' => 'NvrModels', 'visible' => $visible,
+                'caption' => 'Experimentell · z. B. RLN8-410, RLN16-410, RP-PN8, NVS8 und NVS16. Praxistest ausstehend.'],
+            ['type' => 'Button', 'name' => 'NvrScan', 'visible' => $visible,
+                'caption' => 'Kameras am NVR suchen', 'onClick' => 'IPS_RequestAction($id, "ScanNvr", $CameraIP);'],
+            ['type' => 'Label', 'name' => 'NvrResult', 'visible' => $visible,
+                'caption' => $channels ? 'Eine Instanz je Kamera. Kanal wählen und übernehmen.'
+                    : 'Zuerst Zugangsdaten übernehmen. Dann suchen oder Kanal manuell wählen.'],
+            ['type' => 'Select', 'name' => 'Channel', 'visible' => $visible,
+                'caption' => 'Kamera am NVR', 'options' => $this->channelOptions($channels)],
+        ];
+    }
+
+    private function readNvrChannels(): array
+    {
+        $result = $this->apiCall([['cmd' => 'GetChannelstatus', 'action' => 0, 'param' => (object)[]]], 'NVR');
+        $channels = $result[0]['value']['status'] ?? [];
+        return is_array($channels) ? $channels : [];
     }
 
     private function channelOptions(array $channels): array
@@ -82,9 +93,7 @@ trait ReolinkRuntime
             $this->UpdateFormField('NvrResult', 'caption', 'Zuerst Instanz und NVR-Modus aktivieren und speichern.');
             return;
         }
-        $result = $this->apiCall([['cmd' => 'GetChannelstatus', 'action' => 0, 'param' => (object)[]]], 'NVR');
-        $channels = $result[0]['value']['status'] ?? [];
-        if (!is_array($channels)) $channels = [];
+        $channels = $this->readNvrChannels();
         $options = $this->channelOptions($channels);
         $this->UpdateFormField('Channel', 'options', json_encode($options, JSON_INVALID_UTF8_SUBSTITUTE));
         $this->UpdateFormField('NvrResult', 'caption', $channels

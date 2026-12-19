@@ -115,10 +115,10 @@ Ein Netzwerk-Videorekorder (NVR) stellt die angeschlossenen Kameras über seine 
 
 [Reolink nennt alle eigenen NVRs mit CGI- und RTSP-Zugriff](https://support.reolink.com/articles/900000617826-Which-Reolink-Products-Support-CGI-RTSP-ONVIF/), beispielsweise **RLN8-410, RLN16-410, RP-PN8, NVS8 und NVS16**. Das Modul wurde mit simulierten Antworten geprüft. Ein Gerätetest dieser Modelle steht aus. Firmware, Berechtigungen und angeschlossene Kameras bestimmen den Funktionsumfang.
 
-1. Eine Reolink-Instanz je gewünschter Kamera anlegen. IP-Adresse und Zugangsdaten des Rekorders eintragen. HTTP oder HTTPS und für Livebilder RTSP am Rekorder freigeben.
-2. **NVR und Kamerasuche (experimentell)** öffnen, **NVR verwenden** aktivieren und mit **Übernehmen** speichern.
-3. **Kameras am gespeicherten NVR suchen** anklicken. Das Modul fragt nur diesen Rekorder mit `GetChannelstatus` ab. Der Suchlauf verändert weder die Auswahl noch den Rekorder und legt keine Instanzen an.
-4. Unter **Kamerakanal** den Eintrag mit Kameraname, Modell (soweit gemeldet) und Status wählen. Offline-Einträge können unbesetzte Anschlüsse sein. Ohne Antwort sind die Kanäle 01 bis 64 manuell wählbar. Bei Fehlern Zugangsdaten, Dienste und Benutzerrechte prüfen.
+1. Eine Instanz je Kamera anlegen. Unter **Reolink-Kameras und NVR suchen (ONVIF)** startet bei Bedarf eine lokale IPv4-Multicast-Suche. Sie sendet keine Zugangsdaten. Auch Fremdgeräte können antworten. Die Anzeige filtert nach Reolink im Namen oder Hardwarefeld und bekannten Modellkennungen. Die Selbstauskunft ist kein Identitätsnachweis. Nur vertrauenswürdige Geräte auswählen. Bei deaktiviertem ONVIF, fehlender Kennung oder getrennten Netzwerken die IP manuell eintragen.
+2. Für eine direkte Kamera **NVR verwenden** ausgeschaltet lassen. Für einen Rekorder den Schalter bei der IP-Adresse aktivieren. IP und Zugangsdaten kontrollieren und **Übernehmen** wählen. Bei Auswahl einer anderen IP über die Suche muss das Passwort neu eingegeben werden.
+3. Beim Öffnen des Formulars mit gespeichertem NVR lädt das Modul die Kanäle. **Kameras am NVR suchen** aktualisiert die Liste über `GetChannelstatus`. Die Suche fragt nur den gespeicherten Rekorder ab und legt keine Instanzen an.
+4. Unter **Kamera am NVR** den Eintrag mit Kameraname, Modell (soweit gemeldet) und Status wählen. Offline-Einträge können unbesetzte Anschlüsse sein. Ohne Antwort sind die Kanäle 01 bis 64 manuell wählbar. Bei Fehlern Zugangsdaten, Dienste und Benutzerrechte prüfen.
 5. **Übernehmen** und Bild sowie Erkennung der ausgewählten Kamera kontrollieren. Die Auswahl speichert die Kanalnummer. Nach einem Umstecken erneut prüfen.
 
 | Kanal im Formular | API-Kanal | RTSP-Substream |
