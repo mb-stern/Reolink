@@ -3,9 +3,266 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Reolink · Video am Visu-PC</title>
-<body style="margin:0;color-scheme:light dark">
+<style>
+body{margin:0;color-scheme:light dark;font:15px/1.5 system-ui;background:Canvas;color:CanvasText}
+main{max-width:780px;margin:auto;padding:1rem}
+header,nav{display:flex;align-items:center;flex-wrap:wrap;gap:.6rem}
+header{justify-content:space-between;margin-bottom:.8rem}
+h1{font-size:1.2rem;margin:0}
+button{padding:.6rem .9rem;background:#235b7c;color:white;border:0;border-radius:.45rem;cursor:pointer;font:inherit}
+button:disabled{opacity:.42;cursor:default}
+#start{background:#08765d}#stop,#badge.recording{background:#b32739}
+section{position:relative;background:#101b28;border-radius:.7rem;overflow:hidden;margin-bottom:1rem}
+canvas{width:100%;max-height:60vh;background:#101b28;vertical-align:middle}
+#preview{object-fit:contain}
+#badge{position:absolute;left:.8rem;top:.8rem;color:white;background:#244562;padding:.25rem .7rem;border-radius:1rem;font-variant-numeric:tabular-nums}
+#hint{position:absolute;inset:0;display:grid;place-content:center;text-align:center;color:#e1efff;padding:1rem}
+[hidden]{display:none!important}
+output{display:block;margin:.6rem 0;overflow-wrap:anywhere}
+#path{font-size:.9rem;opacity:.85}
+</style>
+<main>
+<header><h1>Video am Visu-PC</h1></header>
+<section>
+<canvas id="preview" width="960" height="540"></canvas>
+<div id="hint">Livebild wird geladen …</div>
+<span id="badge">Symcon</span>
+</section>
+<nav>
+<button id="folder" hidden>Zielordner wählen</button>
+<button id="start" disabled>● Start</button>
+<button id="stop" disabled>■ Stopp</button>
+</nav>
+<output id="path"></output>
+<output id="info" role="status">WebM ohne Ton · Speicherung auf diesem PC</output>
+<div id="download"></div>
+<video id="source" hidden muted autoplay playsinline></video>
+</main>
 <script>
-__RECORDER_SCRIPT__
+(() => {
+  const el=id=>document.getElementById(id);
+  const canvas=el('preview'), ctx=canvas.getContext('2d'), video=el('source');
+  const info=el('info'), badge=el('badge'), folder=el('folder'), start=el('start'), stop=el('stop');
+  const supported=!!(canvas.captureStream && window.MediaRecorder?.isTypeSupported('video/webm'));
+  let directory, recorder, timer, lastUrl, busy=false, live=false, mode='Symcon';
+  function render() {
+    folder.disabled=busy;
+    start.disabled=busy || !live || !supported;
+    stop.disabled=recorder?.state!=='recording';
+    if (stop.disabled) {
+      clearInterval(timer);
+      badge.className='';
+      badge.textContent=live?mode:'Verbinde …';
+    }
+  }
+  function stopRecording() {
+    if (recorder?.state==='recording') recorder.stop();
+    render();
+  }
+  stop.onclick=stopRecording;
+  folder.hidden=!window.isSecureContext || !window.showDirectoryPicker;
+  el('path').textContent='Browser-Download · bis 128 MiB pro Clip'+
+    (!window.isSecureContext?' · Ordnerwahl mit HTTPS':'');
+  folder.onclick=async()=>{
+    busy=true;
+    render();
+    try {
+      directory=await window.showDirectoryPicker({id:'reolink-video',mode:'readwrite'});
+      el('path').textContent=directory.name+'/';
+    } catch (e) {
+      if (e.name!=='AbortError') info.textContent='Ordnerwahl blockiert. Bisheriges Ziel bleibt aktiv.';
+    } finally {busy=false;render();}
+  };
+
+  function draw(image,width,height) {
+    if (!busy && (canvas.width!==width || canvas.height!==height)) {
+      canvas.width=width;
+      canvas.height=height;
+    }
+    ctx.drawImage(image,0,0,canvas.width,canvas.height);
+    if (!live) {
+      live=true;
+      el('hint').hidden=true;
+      render();
+    }
+  }
+  let fallback=false, watchdog, next, request, visible=true;
+  function unavailable(reason) {
+    live=false;
+    el('hint').hidden=false;
+    el('hint').textContent=reason+' · Neuer Versuch folgt';
+    stopRecording();
+  }
+  async function frame() {
+    if (request || !visible || (document.hidden && !busy)) return;
+    request=new AbortController();
+    const timeout=setTimeout(()=>request?.abort(),12000);
+    let delay=250;
+    let reason='Bildabruf blockiert oder Symcon nicht erreichbar';
+    try {
+      const response=await fetch('/hook/reolink___INSTANCE_ID__?video=1',{
+        method:'POST',mode:window.origin==='null'?'cors':'same-origin',
+        credentials:window.origin==='null'?'omit':'same-origin',redirect:'error',cache:'no-store',
+        body:'__VIDEO_KEY__',signal:request.signal
+      });
+      if (response.status!==200) {
+        reason=({
+          204:'Kamerainstanz inaktiv',
+          403:'Bildzugriff abgelehnt. Visu neu laden',
+          404:'Symcon-WebHook für die Kamera fehlt',
+          429:'Bildabruf bereits aktiv',
+          502:'Kamera liefert kein JPEG. Symcon-Debug unter VIDEO und SNAPSHOT prüfen'
+        }[response.status] || 'Bildabruf fehlgeschlagen')+' (HTTP '+response.status+')';
+        throw Error();
+      }
+      reason='Symcon liefert kein lesbares Kamerabild';
+      const blob=await response.blob();
+      if (!blob.size) {reason='Leere Antwort vom Symcon-WebHook';throw Error();}
+      const bitmap=await createImageBitmap(blob);
+      try {draw(bitmap,bitmap.width,bitmap.height);} finally {bitmap.close();}
+    } catch (error) {
+      delay=3000;
+      unavailable(error.name==='AbortError'?'Zeitüberschreitung beim Bildabruf':reason);
+    } finally {
+      clearTimeout(timeout);
+      request=null;
+      next=setTimeout(frame,delay);
+    }
+  }
+  function useFrames() {
+    if (fallback) return;
+    fallback=true;
+    clearTimeout(watchdog);
+    video.onerror=null;
+    video.removeAttribute('src');
+    video.load();
+    mode='Live · Einzelbilder';
+    live=false;
+    render();
+    frame();
+  }
+  function paint() {
+    if (fallback) return;
+    try {draw(video,video.videoWidth,video.videoHeight);} catch {return useFrames();}
+    clearTimeout(watchdog);
+    watchdog=setTimeout(useFrames,6000);
+    video.requestVideoFrameCallback(paint);
+  }
+  // Only use the current visualization's proxy. No camera URL or credentials in the page.
+  function connect() {
+    let page=location;
+    try {page=window.parent.location;void page.pathname;} catch {page=location;}
+    const id=page.pathname.match(/\/wfc\/(\d{5})(?:\/|$)/)?.[1] ||
+      page.hash.match(/^#\/(\d{5})(?:\/|$)/)?.[1];
+    if (!id || !video.requestVideoFrameCallback) return useFrames();
+    if (window.origin==='null') return useFrames();
+    mode='Live · Symcon';
+    video.onerror=useFrames;
+    watchdog=setTimeout(useFrames,6000);
+    video.requestVideoFrameCallback(paint);
+    video.src='/wfc/'+id+'/proxy/__MEDIA_ID__';
+    video.play().catch(useFrames);
+  }
+  document.addEventListener('visibilitychange',()=>{
+    if (fallback && !document.hidden) {clearTimeout(next);frame();}
+  });
+  window.addEventListener('pagehide',()=>{
+    visible=false;
+    clearTimeout(next);
+    request?.abort();
+    if (lastUrl) URL.revokeObjectURL(lastUrl);
+  });
+  window.addEventListener('pageshow',()=>{
+    visible=true;
+    if (fallback) {clearTimeout(next);frame();}
+  });
+  function filename() {
+    const now=new Date();
+    const local=new Date(now.getTime()-now.getTimezoneOffset()*60000);
+    return 'Reolink_'+local.toISOString().slice(0,-1).replace('T','_').replace(/[:.]/g,'-')+'.webm';
+  }
+  start.onclick=async()=>{
+    if (start.disabled) return;
+    busy=true;
+    render();
+    let capture, writer, failed=false, pending=Promise.resolve(), bytes=0;
+    async function abort() {
+      try {await writer?.abort();} catch {}
+      info.textContent='Aufnahme nicht gespeichert. Livebild, Zielordner und freien Platz prüfen.';
+      capture?.getTracks().forEach(track=>track.stop());
+      recorder=null;
+      busy=false;
+      render();
+    }
+    try {
+      const name=filename();
+      const chunks=[];
+      if (directory) {
+        const file=await directory.getFileHandle(name,{create:true});
+        if ((await file.getFile()).size) throw Error('Datei existiert');
+        writer=await file.createWritable();
+      } else {
+        writer={
+          write(data){chunks.push(data);},
+          close(){
+            const url=URL.createObjectURL(new Blob(chunks,{type:'video/webm'}));
+            const link=document.createElement('a');
+            link.href=url;
+            link.download=name;
+            link.textContent='Clip herunterladen';
+            el('download').replaceChildren(link);
+            link.click();
+            if (lastUrl) URL.revokeObjectURL(lastUrl);
+            lastUrl=url;
+          },
+          abort(){chunks.length=0;}
+        };
+      }
+      if (!live) throw Error('Kein Bild');
+      capture=canvas.captureStream(25);
+      recorder=new MediaRecorder(capture,{mimeType:'video/webm'});
+      recorder.ondataavailable=({data})=>{
+        if (!data.size) return;
+        pending=pending.then(async()=>{
+          if (failed) return;
+          await writer.write(data);
+          bytes+=data.size;
+          if (!directory && bytes>=128*1024*1024) stopRecording();
+        }).catch(()=>{failed=true;stopRecording();});
+      };
+      recorder.onerror=()=>{failed=true;stopRecording();};
+      recorder.onstop=async()=>{
+        render();
+        info.textContent='Wird gespeichert …';
+        await pending;
+        if (failed || !bytes) return abort();
+        try {await writer.close();} catch {return abort();}
+        capture.getTracks().forEach(track=>track.stop());
+        info.textContent=directory?'Gespeichert.': 'Download angefordert. Bei Bedarf den Link verwenden.';
+        recorder=null;
+        busy=false;
+        render();
+      };
+      recorder.start(1000);
+      el('path').textContent=(directory?directory.name:'Download')+'/'+name;
+      info.textContent='Zum Speichern Stopp drücken und diese Seite geöffnet lassen.';
+      badge.className='recording';
+      const since=Date.now();
+      function tick() {
+        const seconds=Math.floor((Date.now()-since)/1000);
+        badge.textContent='● Aufnahme '+Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0');
+      }
+      tick();
+      timer=setInterval(tick,500);
+      render();
+    } catch {await abort();}
+  };
+  window.addEventListener('beforeunload',e=>{
+    if (recorder) {e.preventDefault();e.returnValue=true;}
+  });
+  if (!supported) info.textContent='Dieser Browser unterstützt keine WebM-Aufnahme.';
+  render();
+  connect();
+})();
 </script>
-</body>
 </html>

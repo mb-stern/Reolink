@@ -315,6 +315,7 @@ class Reolink extends IPSModuleStrict
         // Attribute
         $this->RegisterAttributeBoolean("TokenRefreshing", false);
         $this->RegisterAttributeInteger("ApiTokenExpiresAt", 0);
+        $this->RegisterAttributeString('VideoReadKey', '');
         $this->RegisterAttributeString("CurrentHook", "");
         $this->RegisterAttributeString("ApiToken", "");
         $this->RegisterAttributeString("PtzStyle", "");
@@ -1359,8 +1360,9 @@ class Reolink extends IPSModuleStrict
         while (ob_get_level() > 0) { @ob_end_clean(); }
 
         if (isset($_GET['video']) || isset($_SERVER['HTTP_X_REOLINK_VIDEO'])) {
-            // Stale recorder pages must never trigger an alarm.
-            header('HTTP/1.1 410 Gone');
+            // Keep video requests separate from alarm and PTZ data, even with a missing key.
+            $key = isset($_GET['video']) ? file_get_contents('php://input', false, null, 0, 65) : $_SERVER['HTTP_X_REOLINK_VIDEO'];
+            $this->serveVideoFrame(is_string($key) ? $key : '');
             return;
         }
 
