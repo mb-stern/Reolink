@@ -29,25 +29,40 @@ class Recorder {
     start(ms){assert.equal(ms,1000); this.state='recording'; this.ondataavailable({data:{size:12}});}
     stop(){this.state='inactive';this.ondataavailable({data:{size:4}});this.onstop();}
 }
-const context = {
-    document:{getElementById:id=>ui[id]??={async play(){this.playing=true;}}},
-    navigator:{mediaDevices:{async getDisplayMedia(options){
-        assert.equal(options.audio,false);
-        return {getTracks:()=>[track],getVideoTracks:()=>[track]};
-    }}},
-    URL:{createObjectURL:file=>'blob:'+file.name,revokeObjectURL(){}},
-    MediaRecorder:Recorder, addEventListener(){}, setInterval,clearInterval,async showDirectoryPicker(opts){assert.equal(opts.mode,"readwrite");return directory;}
+let clicked=0, frames=0;
+ui.preview={getContext:()=>({drawImage(){frames++;}}),captureStream:()=>({getTracks:()=>[track]})};
+ui.source={videoWidth:640,videoHeight:480,requestVideoFrameCallback(fn){this.paint=fn;},
+    async play(){},removeAttribute(){},load(){}};
+ui.download={replaceChildren(link){this.link=link;}};
+const context={
+    document:{getElementById:id=>ui[id]??={},addEventListener(){},
+        createElement:()=>({click(){clicked++;}})},
+    location:{hash:'#/12328/36628',pathname:'/'},
+    isSecureContext:true,AbortController,Blob,
+    URL:{createObjectURL:()=> 'blob:clip',revokeObjectURL(){}},
+    async fetch(url,options){
+        assert.equal(url,'/hook/reolink_11111');
+        assert.equal(options.redirect,'error');
+        assert.equal(options.headers['X-Reolink-Video'],'key');
+        return {ok:true,blob:async()=>({})};
+    },
+    async createImageBitmap(){return {width:640,height:480,close(){}};},
+    MediaRecorder:Recorder,addEventListener(){},setInterval,clearInterval,setTimeout(){},clearTimeout(){},
+    async showDirectoryPicker(opts){assert.equal(opts.mode,'readwrite');return directory;}
 };
-context.window=context;
-vm.runInNewContext(source,context);
+context.parent=context.window=context;
+function open(){
+    vm.runInNewContext(source.replace('__INSTANCE_ID__','11111').replace('__MEDIA_ID__','45678')
+        .replace('__VIDEO_KEY__','key'),context);
+}
 (async()=>{
-    ui.file.onchange({target:{files:[{name:'local.mp4'}]}});
-    assert.equal(ui.player.src,'blob:local.mp4');
     const flush=()=>new Promise(resolve=>setImmediate(resolve));
-    await ui.source.onclick();
-    assert(ui.preview.playing && ui.start.disabled);
+    open();
+    assert.equal(ui.source.src,'/wfc/12328/proxy/45678');
+    assert(ui.start.disabled);
+    ui.source.paint();
+    assert(!ui.start.disabled && !ui.folder.hidden && frames===1);
     await ui.folder.onclick();
-    assert(!ui.start.disabled && !names.length);
     await ui.start.onclick();
     assert(!ui.stop.disabled && ui.start.disabled);
     assert.match(ui.path.textContent,/^Clips\/Reolink_.*\.webm$/);
@@ -55,7 +70,7 @@ vm.runInNewContext(source,context);
     await flush();
     assert.deepEqual(chunks,[12,4]);
     assert.equal(closed,1);
-    assert(!track.stopped && ui.player.src==='blob:'+names[0]);
+    assert(track.stopped && !ui.start.disabled);
     size=42;
     await ui.start.onclick();
     assert.equal(closed,1);
@@ -68,10 +83,18 @@ vm.runInNewContext(source,context);
     assert.match(ui.info.textContent,/nicht gespeichert/);
     fail=false;
     await ui.start.onclick();
-    track.onended();
+    ui.stop.onclick();
     await flush();
-    assert.deepEqual(chunks,[12,4,12,4]);
     assert.equal(closed,2);
-    assert(track.stopped && ui.start.disabled && ui.preview.srcObject===null);
-    console.log('Local video simulation passed');
+    context.isSecureContext=false;
+    open();
+    ui.source.onerror();
+    await flush();
+    assert(ui.folder.hidden && !ui.start.disabled && frames===2);
+    await ui.start.onclick();
+    ui.stop.onclick();
+    await flush();
+    assert.equal(clicked,1);
+    assert.match(ui.download.link.download,/\.webm$/);
+    console.log('Symcon stream, local clips and HTTP fallback passed');
 })().catch(e=>{console.error(e);process.exitCode=1;});

@@ -137,14 +137,13 @@ Unter **API-Funktionen** die gewünschten Einträge aktivieren und übernehmen. 
 
 **Manuelle Aufnahme** benötigt eine geeignete SD-Karte oder Speicher im Rekorder. Symcon sendet nur den Steuerbefehl. Die getrennten Einstellungen für Schnappschüsse und Bildarchive belegen weiterhin Speicher auf dem Symcon-Server, wenn sie eingeschaltet sind.
 
-**Video am Visu-PC** zeigt eine Livevorschau und speichert einzelne Clips direkt auf dem PC. Falls die Visu die Freigabe blockiert, [LocalVideo.html](LocalVideo.html) herunterladen und separat in Chrome oder Edge öffnen.
+**Video am Visu-PC** lädt das Livebild der Instanz beim Öffnen automatisch. Der Recorder versucht den H.264-Stream über den WebFront-Proxy der aktuellen Visualisierung. Ist er dort nicht verfügbar, zeigt „Live · Einzelbilder“ eine langsamere Bildfolge vom gewählten Kamerakanal über Symcon an. Jede JPEG-Abfrage verwendet den eigenen Leseschlüssel der Instanz. Die Kamera-Zugangsdaten bleiben in Symcon. Das Laden der Einzelbilder verursacht zusätzliche Kamera- und Netzwerklast.
 
-1. Das Kamera-Livebild in einem separaten Tab oder Fenster öffnen. Über **Livebild wählen** nur diesen Tab oder dieses Fenster freigeben und die Vorschau kontrollieren.
-2. **Zielordner wählen** und Schreibzugriff erlauben. Der Browser zeigt im Recorder den Ordnernamen und den Dateinamen an.
-3. **Start** beginnt die Aufnahme. **Stopp** speichert den Clip und zeigt ihn unter der Vorschau zum Abspielen an. Vor dem Schliessen die Speicherbestätigung abwarten.
-4. Für weitere Clips erneut **Start** drücken. Zum Schluss **Freigabe beenden** wählen.
+1. Die Kachel öffnen und auf das Livebild warten. Bei HTTPS in Chrome oder Edge optional **Zielordner wählen** und Schreibzugriff erlauben.
+2. **Start** drücken und die Ansicht bis zum Ende der Aufnahme geöffnet lassen. **Stopp** schliesst den WebM-Clip ohne Ton ab. Weitere Clips können im selben Ordner gespeichert werden.
+3. Ohne Ordnerwahl oder bei HTTP wird der Clip im Arbeitsspeicher des Browsers gesammelt und ab etwa 128 MiB automatisch beendet. Der Browser speichert ihn als Download. Für eine Pfadauswahl pro Clip in den Browsereinstellungen die Nachfrage nach dem Speicherort aktivieren. Blockiert die Visu den automatischen Download, den angezeigten Downloadlink verwenden.
 
-Jeder Clip enthält das gesamte freigegebene Bild als WebM ohne Ton. Die Aufnahme erfolgt vom Bildschirm, der RTSP-Originalstream wird dabei nicht kopiert. Es werden keine Clips an Symcon übertragen. **Video öffnen** spielt auch vorhandene lokale Dateien ab.
+Clips werden nicht auf Symcon gespeichert. Für den Zugriff auf die Visu HTTPS verwenden, damit Bilder und Leseschlüssel verschlüsselt übertragen werden. Der Recorder verwendet immer das Protokoll der Visu. Das Protokoll der Kamera-API ist davon unabhängig.
 
 ### Reolink Discovery
 
@@ -341,7 +340,7 @@ Die Boolean-Variable **Bewegungsmelder aktiv** ist nur eine Statusanzeige. Sie z
 - Manuelle Aufnahme am Gerät, Tonaufnahme, Lautstärke, Status-LED, Lichtprogramme, Tag-/Nachtmodus und PTZ-Rückkehr ergänzt.
 - Speicher, WLAN, Akku und geräteweiten Push-Status anzeigen. Am NVR stehen Kameramodell, Hardware und Firmware pro Kanal zur Verfügung.
 - Erweiterte Ereignisabfrage für Bewegung, Personen, Tiere, Fahrzeuge und Besucher. Doorbell-Modelle aktivieren die Besuchervariable automatisch.
-- Lokale Wiedergabe und Fensteraufnahme auf dem Visu-PC ergänzt.
+- Livevorschau und lokale Aufnahme auf dem Visu-PC ergänzt.
 
 - Experimenteller TCP-Ereignisempfang für Direktkameras und NVR-Kanäle mit Portprüfung und automatischem KI-Polling als Rückfall.
 

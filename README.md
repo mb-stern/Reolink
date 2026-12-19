@@ -8,7 +8,7 @@ Integration von Reolink-Kameras in IP-Symcon. Bei Verwendung mehrerer Reolink-Ka
 
 Der Schwerpunkt des Moduls liegt auf der intelligenten Bewegungserkennung für Personen, Tiere, Besucher und Fahrzeuge sowie der Verarbeitung dieser Ereignisse über TCP-Push, Webhook oder Polling. Zusätzlich stehen verschiedene Funktionen zur Kamerasteuerung und eine optionale Bewegungsmelder-/Lichtsteuerung zur Verfügung.
 
-Version 4.0 ergänzt die manuelle Aufnahme auf Kamera oder NVR, zusätzliche Bild- und Audioeinstellungen, Gerätedaten und eine automatische Doorbell-Erkennung. [Video am Visu-PC](REOCAM/README.md#videospeicher) ermöglicht die Wiedergabe lokaler Dateien und die Aufnahme eines freigegebenen Livebild-Fensters auf dem PC.
+Version 4.0 ergänzt die manuelle Aufnahme auf Kamera oder NVR, zusätzliche Bild- und Audioeinstellungen, Gerätedaten und eine automatische Doorbell-Erkennung. [Video am Visu-PC](REOCAM/README.md#videospeicher) ermöglicht eine Livevorschau über Symcon und lokale Aufnahmen per Start und Stopp.
 
 Das Modul kann unter anderem:
 

@@ -315,6 +315,7 @@ class Reolink extends IPSModuleStrict
         // Attribute
         $this->RegisterAttributeBoolean("TokenRefreshing", false);
         $this->RegisterAttributeInteger("ApiTokenExpiresAt", 0);
+        $this->RegisterAttributeString('VideoReadKey', '');
         $this->RegisterAttributeString("CurrentHook", "");
         $this->RegisterAttributeString("ApiToken", "");
         $this->RegisterAttributeString("PtzStyle", "");
@@ -1350,6 +1351,11 @@ class Reolink extends IPSModuleStrict
             return;
         }
         while (ob_get_level() > 0) { @ob_end_clean(); }
+
+        if (isset($_SERVER['HTTP_X_REOLINK_VIDEO'])) {
+            $this->serveVideoFrame();
+            return;
+        }
 
         $raw = file_get_contents('php://input', false, null, 0, 65537);
         if ($raw === false || strlen($raw) > 65536) {

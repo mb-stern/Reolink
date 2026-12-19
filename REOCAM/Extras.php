@@ -28,7 +28,7 @@ trait ReolinkExtras
         'Battery'=>['Akku','Ladestand in Prozent','Nur verfügbar, wenn das Gerät Batteriedaten über die API bereitstellt.'],
         'ChannelInfo'=>['NVR-Kamera','Modell, Hardware und Firmware','Fragt die Daten der angeschlossenen Kamera über den gewählten NVR-Kanal ab.'],
         'Guard'=>['PTZ-Rückkehr','Zur Ruheposition zurückkehren','Aktiviert die automatische Rückkehr zu einer in Reolink gespeicherten Position. Die Position wird nicht überschrieben.'],
-        'LocalVideo'=>['Video am Visu-PC','Livebild ansehen und Clips lokal speichern','Livebild und Zielordner wählen. Start und Stopp speichern pro Sequenz eine WebM-Datei ohne Ton auf dem Visu-PC.']
+        'LocalVideo'=>['Video am Visu-PC','Livebild ansehen und Clips lokal speichern','Livebild direkt über Symcon. Start und Stopp speichern einen WebM-Clip ohne Ton im gewählten Ordner oder als Browser-Download.']
     ];
 
     // Read command, result node, field, write command, variable type.
@@ -109,8 +109,51 @@ trait ReolinkExtras
         }
         if ($this->selected('LocalVideo')) {
             $this->RegisterVariableString('LocalVideo','Video am Visu-PC','~HTMLBox',125);
-            $this->SetValueIfChanged('LocalVideo',file_get_contents(__DIR__ . '/LocalVideo.html'));
-        } elseif (isset($disabled['LocalVideo'])) $this->UnregisterVariableIfExists('LocalVideo');
+            $key = $this->ReadAttributeString('VideoReadKey');
+            if ($key === '') {
+                $key = bin2hex(random_bytes(32));
+                $this->WriteAttributeString('VideoReadKey', $key);
+            }
+            $this->SetValueIfChanged('LocalVideo', strtr(file_get_contents(__DIR__ . '/LocalVideo.html'), [
+                '__MEDIA_ID__' => (string)(int)$this->GetIDForIdent('StreamURL'),
+                '__INSTANCE_ID__' => (string)(int)$this->InstanceID,
+                '__VIDEO_KEY__' => $key
+            ]));
+        } elseif (isset($disabled['LocalVideo'])) {
+            $this->WriteAttributeString('VideoReadKey', '');
+            $this->UnregisterVariableIfExists('LocalVideo');
+        }
+    }
+
+    private function allowVideoFrame(string $method, string $provided): bool
+    {
+        $key = $this->ReadAttributeString('VideoReadKey');
+        return $method === 'POST' && $key !== '' && hash_equals($key, $provided) && $this->selected('LocalVideo');
+    }
+
+    private function serveVideoFrame(): void
+    {
+        header('Cache-Control: private, no-store');
+        if (!$this->allowVideoFrame($_SERVER['REQUEST_METHOD'] ?? '', $_SERVER['HTTP_X_REOLINK_VIDEO'])) {
+            http_response_code(403);
+            return;
+        }
+        $lock = 'REOCAM_Video_' . $this->InstanceID;
+        if (!IPS_SemaphoreEnter($lock, 0)) {
+            http_response_code(429);
+            return;
+        }
+        try {
+            $frame = $this->fetchSnapshot();
+            if ($frame === null) {
+                http_response_code(502);
+                return;
+            }
+            header('Content-Type: image/jpeg');
+            echo $frame;
+        } finally {
+            IPS_SemaphoreLeave($lock);
+        }
     }
 
     // Share the five-second API timer and its lock. At most one optional read per tick.
