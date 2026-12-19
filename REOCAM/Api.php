@@ -178,7 +178,7 @@ trait ReolinkApi
         $this->runApiTimer(fn() => $this->renewApiToken());
     }
 
-    private function renewApiToken(): void
+    private function renewApiToken(?string $httpsHost = null): void
     {
         if (!$this->isActive()) {
             $this->dbg('TOKEN', 'Abgebrochen: Instanz inaktiv');
@@ -205,8 +205,9 @@ trait ReolinkApi
             $this->checkTimerGeneration();
             $this->WriteAttributeBoolean("TokenRefreshing", true);
             $current = $this->ReadAttributeString('ApiToken');
-            if ($current !== '' && $current !== $previousToken && $this->ReadAttributeInteger('ApiTokenExpiresAt') > time()) return;
-            $url = $this->apiBase() . "/api.cgi?cmd=Login";
+            if ($httpsHost === null && $current !== '' && $current !== $previousToken && $this->ReadAttributeInteger('ApiTokenExpiresAt') > time()) return;
+            if ($httpsHost !== null && $httpsHost !== $cameraIP) return;
+            $url = ($httpsHost === null ? $this->apiBase() : 'https://' . $httpsHost) . "/api.cgi?cmd=Login";
             $payload = [[
                 "cmd"   => "Login",
                 "param" => ["User" => [
@@ -226,9 +227,10 @@ trait ReolinkApi
                 CURLOPT_HTTPHEADER     => ['Content-Type: application/json'],
                 CURLOPT_POST           => true,
                 CURLOPT_POSTFIELDS     => json_encode($payload),
+                CURLOPT_FOLLOWLOCATION => false,
                 CURLOPT_CONNECTTIMEOUT => 5,
                 CURLOPT_TIMEOUT        => 8
-            ]);
+            ] + ($httpsHost !== null ? [CURLOPT_PROXY => ''] : []));
             $response = curl_exec($ch);
             $this->checkTimerGeneration();
             if (!$response) {
@@ -237,7 +239,7 @@ trait ReolinkApi
                 curl_close($ch);
                 $this->dbg('TOKEN', 'cURL-Fehler', $err);
                 $this->LogMessage("Reolink/TOKEN: cURL-Fehler beim Login: $err", KL_ERROR);
-                $this->WriteAttributeInteger('LastTokenErrorTs', time());
+                if ($httpsHost === null) $this->WriteAttributeInteger('LastTokenErrorTs', time());
                 return;
             }
 
@@ -251,11 +253,16 @@ trait ReolinkApi
                 $code = (int)($responseData[0]['error']['rspCode'] ?? 0);
                 $this->dbg('TOKEN', "Anmeldung fehlgeschlagen (HTTP $http, rspCode=$code)");
                 $this->LogMessage("Reolink/TOKEN: Ungültige Login-Antwort (rspCode=$code)", KL_ERROR);
-                $this->WriteAttributeInteger('LastTokenErrorTs', time());
+                if ($httpsHost === null) $this->WriteAttributeInteger('LastTokenErrorTs', time());
                 return;
             }
 
 
+            if ($httpsHost !== null) {
+                if ($httpsHost !== trim($this->ReadPropertyString('CameraIP')) || !$this->isActive()) return;
+                $this->WriteAttributeString('ApiTransport', json_encode(['host'=>$httpsHost, 'https'=>true]));
+                $this->debugState('API', 'transport', $this->transportLabel());
+            }
             $this->WriteAttributeString("ApiToken", $token);
             $this->recordApi($start, true, true);
             $lease = filter_var($responseData[0]['value']['Token']['leaseTime'] ?? null, FILTER_VALIDATE_INT,
@@ -409,6 +416,49 @@ trait ReolinkApi
         return $this->UsesHttps() ? 'Kamera-API über HTTPS' : 'Hinweis – HTTP aktiv. Zugangsdaten und Daten werden unverschlüsselt übertragen.';
     }
 
+    private function probeTransport(string $scheme, string $host, bool $verify): array
+    {
+        $ch = curl_init($scheme . '://' . $host . '/api.cgi');
+        curl_setopt_array($ch, [
+            CURLOPT_NOBODY => true, CURLOPT_RETURNTRANSFER => true, CURLOPT_FOLLOWLOCATION => false,
+            CURLOPT_PROXY => '', CURLOPT_CONNECTTIMEOUT_MS => 1000, CURLOPT_TIMEOUT_MS => 1000,
+            CURLOPT_SSL_VERIFYPEER => $verify, CURLOPT_SSL_VERIFYHOST => $verify ? 2 : 0
+        ]);
+        curl_exec($ch);
+        $code = curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+        $error = curl_errno($ch);
+        curl_close($ch);
+        return [$code, $error];
+    }
+
+    private function canSwitchHttps(): bool
+    {
+        $host = trim($this->ReadPropertyString('CameraIP'));
+        if (!$this->isActive() || $this->UsesHttps() || !filter_var($host, FILTER_VALIDATE_DOMAIN, FILTER_FLAG_HOSTNAME)) return false;
+        for ($attempt = 0; $attempt < 2; $attempt++) {
+            [$code, $error] = $this->probeTransport('https', $host, $this->ReadPropertyBoolean('VerifyTLS'));
+            if (!in_array($error, [7, 28], true)) {
+                return $error === 0 && (($code >= 200 && $code < 300) || in_array($code, [401, 403, 405], true));
+            }
+        }
+        return false;
+    }
+
+    private function switchHttps(string $address): void
+    {
+        $host = trim($this->ReadPropertyString('CameraIP'));
+        if ($this->UsesHttps()) return;
+        if (!$this->isActive() || trim($address) !== $host || !filter_var($host, FILTER_VALIDATE_DOMAIN, FILTER_FLAG_HOSTNAME)
+            || $this->ReadPropertyString('Username') === '' || $this->ReadPropertyString('Password') === '') {
+            $this->UpdateFormField('TransportStatus', 'caption', 'HTTP aktiv. Zuerst Adresse und Zugangsdaten übernehmen und Instanz aktivieren.');
+            return;
+        }
+        $this->renewApiToken($host);
+        $this->UpdateFormField('SwitchHttps', 'visible', !$this->UsesHttps());
+        $this->UpdateFormField('TransportStatus', 'caption', $this->UsesHttps()
+            ? 'Kamera-API über HTTPS verbunden.' : 'HTTPS-Anmeldung fehlgeschlagen. HTTP bleibt aktiv und unverschlüsselt.');
+    }
+
     private function checkTransport(bool $manual = false): void
     {
         $host = trim($this->ReadPropertyString('CameraIP'));
@@ -426,16 +476,7 @@ trait ReolinkApi
         // Probe without credentials. Never downgrade a confirmed HTTPS connection or retry a login over HTTP.
         foreach (['https', 'https', 'http'] as $scheme) {
             if ($scheme === 'http' && ($verify || $this->ReadPropertyBoolean('UseHttps') || !$this->newSetup())) return;
-            $ch = curl_init($scheme . '://' . $host . '/api.cgi');
-            curl_setopt_array($ch, [
-                CURLOPT_NOBODY => true, CURLOPT_RETURNTRANSFER => true, CURLOPT_FOLLOWLOCATION => false,
-                CURLOPT_PROXY => '', CURLOPT_CONNECTTIMEOUT_MS => 1000, CURLOPT_TIMEOUT_MS => 1000,
-                CURLOPT_SSL_VERIFYPEER => $verify, CURLOPT_SSL_VERIFYHOST => $verify ? 2 : 0
-            ]);
-            curl_exec($ch);
-            $code = curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
-            $error = curl_errno($ch);
-            curl_close($ch);
+            [$code, $error] = $this->probeTransport($scheme, $host, $verify);
             if ($error === 0 && $code >= 200) {
                 if ($scheme === 'http' && $code >= 300 && $code < 400) return;
                 $this->WriteAttributeString('ApiTransport', json_encode(['host'=>$host, 'https'=>$scheme === 'https']));

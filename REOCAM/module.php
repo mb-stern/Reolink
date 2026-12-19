@@ -469,6 +469,7 @@ class Reolink extends IPSModuleStrict
 
         $this->SetTimerInterval("ApiRequestTimer", 5000);
         $this->ExecuteApiRequests(true);
+        $this->UpdateFormField('SwitchHttps', 'visible', $this->canSwitchHttps());
         $this->UpdateFormField('TransportStatus', 'caption', $this->transportLabel());
         $this->UpdateFormField('TransportStatus', 'visible', !$this->UsesHttps());
         $this->UpdateFormField('EventMode', 'options', json_encode($this->eventOptions()));
@@ -539,6 +540,9 @@ class Reolink extends IPSModuleStrict
         switch ($Ident) {
             case 'PreviewEvents':
                 $this->previewEvents((string)$Value);
+                return;
+            case 'SwitchHttps':
+                $this->switchHttps((string)$Value);
                 return;
             case 'CheckConnection':
                 $this->checkConnection((string)$Value);

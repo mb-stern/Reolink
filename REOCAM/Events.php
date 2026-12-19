@@ -27,10 +27,12 @@ trait ReolinkEvents
         $options = $this->eventOptions();
         return [
             ['type'=>'Label', 'name'=>'TransportStatus', 'visible'=>!$this->UsesHttps(), 'caption'=>$this->transportLabel()],
+            ['type'=>'Button', 'name'=>'SwitchHttps', 'visible'=>$this->canSwitchHttps(), 'caption'=>'Auf HTTPS umstellen',
+                'onClick'=>'IPS_RequestAction($id, "SwitchHttps", $CameraIP);'],
             ['type'=>'Select', 'name'=>'EventMode', 'caption'=>'Ereignisempfang', 'options'=>$options,
                 'onChange'=>'IPS_RequestAction($id, "PreviewEvents", $EventMode);'],
             ['type'=>'Label', 'name'=>'PushAdvice', 'visible'=>$this->recommendTcpPush($mode),
-                'caption'=>'Port 9000 ist erreichbar. Wir empfehlen den Wechsel auf TCP-Push.'],
+                'caption'=>"Port 9000 ist erreichbar. Empfohlen ist ein Wechsel auf TCP-Push.\nBei gleichem Kamerabenutzer können mehrere Instanzen in diesem Symcon-System die Verbindung teilen."],
             ...$this->eventDetails($mode, $nvr, $url)
         ];
     }

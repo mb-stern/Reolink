@@ -97,7 +97,7 @@ Das Modul kann direkt über den **IP-Symcon Module Store** installiert werden.
 |------|---------------|
 | **Webhook** | Bei Direktkameras den Pfad prüfen und über die Schaltfläche oder manuell eintragen. |
 | **Instanz aktivieren** | Deaktiviert die Instanz temporär, um Fehlermeldungen zu vermeiden. |
-| **Kamera-API** | Neue Instanzen prüfen automatisch zuerst HTTPS. Bleibt der Verbindungsaufbau zweimal erfolglos und antwortet HTTP, erscheint ein Hinweis auf die unverschlüsselte Verbindung. Bei bestätigtem HTTPS, aktivierter Zertifikatsprüfung in der neuen Instanz oder einem Anmeldefehler gibt es keinen automatischen Wechsel auf HTTP. |
+| **Kamera-API** | Neue Instanzen prüfen automatisch zuerst HTTPS. Bleibt der Verbindungsaufbau zweimal erfolglos und antwortet HTTP, erscheint ein Hinweis auf die unverschlüsselte Verbindung. Bei aktiven HTTP-Instanzen erscheint **Auf HTTPS umstellen**, wenn die Kamera über HTTPS antwortet. Erst nach erfolgreicher HTTPS-Anmeldung mit den gespeicherten Zugangsdaten wechselt die Kamera-API. Die Webhook-Adresse bleibt unverändert. Bei bestätigtem HTTPS, aktivierter Zertifikatsprüfung in der neuen Instanz oder einem Anmeldefehler gibt es keinen automatischen Wechsel auf HTTP. |
 | **IP-Adresse** | IP-Adresse der Kamera. |
 | **Benutzername** | Benutzername für den Zugriff. |
 | **Passwort** | Passwort des lokalen Gerätekontos. |
