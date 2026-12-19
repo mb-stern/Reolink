@@ -5,6 +5,10 @@ trait ReolinkRuntime
     private function registerRuntime(): void
     {
         $this->RegisterPropertyString('DiscoveryKey', '');
+        $this->RegisterPropertyString('DiscoveryInfo', '');
+        $this->RegisterPropertyString('EventMode', 'default');
+        $this->RegisterAttributeBoolean('NewSetup', false);
+        $this->RegisterAttributeString('ApiTransport', '');
         $this->RegisterAttributeString('DiscoveryChannelCache', '{}');
         $this->RegisterPropertyBoolean('ExperimentalNvr', false);
         $this->RegisterPropertyBoolean('EnableNvrWrites', false);
@@ -33,8 +37,6 @@ trait ReolinkRuntime
         ];
         return ['type' => 'ExpansionPanel', 'caption' => 'Sicherheit und Intervalle', 'items' => [
             ['type' => 'CheckBox', 'name' => 'VerifyTLS', 'caption' => 'Bei HTTPS Zertifikat und Hostnamen prüfen'],
-            ['type' => 'PasswordTextBox', 'visible' => !$this->ReadPropertyBoolean('ExperimentalNvr'), 'name' => 'WebhookSecret', 'caption' => 'Schlüssel für Alarm-Webhooks'],
-            ['type' => 'Label', 'visible' => !$this->ReadPropertyBoolean('ExperimentalNvr'), 'caption' => 'Leer erlaubt Alarme ohne Schlüssel. Sonst X-Reolink-Key oder ?key=… senden. PTZ hat einen eigenen Schlüssel.'],
             ['type' => 'CheckBox', 'name' => 'LegacySnapshot', 'caption' => 'Snapshots mit Benutzer und Passwort in der URL statt Token (ältere Firmware)'],
             $number('ApiInterval', 'API-Intervall in Sekunden', 2, 3600),
             $number('BatchSize', 'Lesebefehle pro Anfrage (1 = einzeln)', 1, 5),
@@ -169,7 +171,7 @@ trait ReolinkRuntime
         $hash = hash_hmac('sha256', serialize([
             $this->ReadPropertyString('CameraIP'), $this->ReadPropertyString('Username'),
             $this->ReadPropertyString('Password'), $this->ReadPropertyBoolean('ExperimentalNvr'), $this->channel(),
-            $this->ReadPropertyBoolean('UseHttps'), $this->ReadPropertyBoolean('VerifyTLS')
+            $this->UsesHttps(), $this->ReadPropertyBoolean('VerifyTLS')
         ]), $this->ReadAttributeString('PtzKey'));
         $this->RegisterVariableBoolean('ApiOnline', 'Kamera-API erreichbar', '~Alert.Reversed', 14);
         $this->RegisterVariableInteger('ApiLastSuccess', 'Letzter API-Erfolg', '~UnixTimestamp', 15);

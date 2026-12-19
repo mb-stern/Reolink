@@ -145,8 +145,14 @@ class ReolinkDeviceSearch extends IPSModuleStrict
                     // Keep the existing instance visible during a library reload.
                 }
             }
+            $https = (bool)IPS_GetProperty($id, 'UseHttps');
+            if (function_exists('REOCAM_UsesHttps')) {
+                try { $https = REOCAM_UsesHttps($id); } catch (Throwable $e) {
+                    // Use the saved property while the camera module reloads.
+                }
+            }
             $known[$id] = ['models' => is_array($models) ? $models : [], 'ip' => $ip, 'configuredIP' => $configuredIP, 'key' => (string)IPS_GetProperty($id, 'DiscoveryKey'),
-                'https' => (bool)IPS_GetProperty($id, 'UseHttps'), 'verifyTLS' => (bool)IPS_GetProperty($id, 'VerifyTLS'),
+                'https' => $https, 'verifyTLS' => (bool)IPS_GetProperty($id, 'VerifyTLS'),
                 'name' => IPS_GetName($id), 'nvr' => $nvr, 'channel' => $nvr ? (int)IPS_GetProperty($id, 'Channel') : 0,
                 'channels' => is_array($channels) ? $channels : []];
         }
@@ -266,16 +272,18 @@ class ReolinkDeviceSearch extends IPSModuleStrict
     {
         $kind = $channel === null && $device['nvr'] ? 'NVR' : 'Kamera';
         $viaNvr = $channel !== null || $device['nvr'];
+        $model = $this->modelName($channel === null ? ($device['model'] ?? '') : ($device['models'][$channel] ?? ''));
         $create = ['moduleID' => self::CAMERA, 'configuration' => [
             'CameraIP' => $device['ip'], 'DiscoveryKey' => $device['key'],
             'ExperimentalNvr' => $viaNvr, 'Channel' => $channel ?? 0, 'EnablePolling' => $viaNvr,
+            'DiscoveryInfo' => json_encode(['ip'=>$device['ip'], 'name'=>$name, 'model'=>$model, 'channel'=>$channel]),
             'EnableTcpPush' => $viaNvr,
             'UseHttps' => !empty($device['https']), 'VerifyTLS' => !empty($device['verifyTLS'])
         ]];
         return ['name' => $name, 'address' => $device['ip'], 'kind' => $kind, 'instanceID' => 0,
             'connection' => $channel !== null ? sprintf('Über NVR · Kanal %02d', $channel + 1)
                 : ($device['nvr'] ? 'NVR einrichten' : 'Direkt'),
-            'model' => $this->modelName($channel === null ? ($device['model'] ?? '') : ($device['models'][$channel] ?? '')),
+            'model' => $model === '–' ? ($channel === null ? 'Nach Anmeldung' : 'Nicht gemeldet') : $model,
             'communication' => $channel === null ? $this->communication($device) : (!empty($device['https']) ? 'HTTPS' : 'HTTP'),
             'state' => $channel === null && empty($device['https']) && empty($device['http']) ? 'Neu · Zugriff prüfen' : 'Neu',
             'create' => $create];

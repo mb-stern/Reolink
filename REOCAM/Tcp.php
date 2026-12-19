@@ -42,7 +42,7 @@ trait ReolinkTcp
         $owner = 0;
         foreach (IPS_GetInstanceListByModuleID(self::CAMERA) as $id) {
             if (IPS_GetInstance($id)['ConnectionID'] !== $socket || !IPS_GetProperty($id, 'InstanceStatus')
-                || !IPS_GetProperty($id, 'EnableTcpPush')) continue;
+                || !($id === $this->InstanceID ? $this->UsesTcpPush() : REOCAM_UsesTcpPush($id))) continue;
             if (trim(IPS_GetProperty($id,'CameraIP')) !== trim($this->ReadPropertyString('CameraIP'))) continue;
             if (IPS_GetProperty($id,'Username') !== $this->ReadPropertyString('Username')) return 0;
             if (!$owner || $id < $owner) $owner = $id;
@@ -53,7 +53,7 @@ trait ReolinkTcp
     public function Maintain(): void
     {
         $this->locked(function () {
-            if (!$this->isActive() || !$this->ReadPropertyBoolean('EnableTcpPush')) return;
+            if (!$this->isActive() || !$this->UsesTcpPush()) return;
             if (!$this->attachSocket() || !$this->validSocket()) {
                 $this->debugState('TCP', 'socket', 'Client Socket nicht verbunden oder Adresse bzw. Port unpassend');
                 $this->SetBuffer('Receiver', '');
@@ -243,7 +243,7 @@ trait ReolinkTcp
 
     public function ChannelState(int $channel): string
     {
-        if (!$this->ReadPropertyBoolean('EnableTcpPush') || !$this->isActive()
+        if (!$this->UsesTcpPush() || !$this->isActive()
             || $this->GetBuffer('Phase') !== 'listen' || !$this->validSocket()
             || time() - (int)$this->GetBuffer('Received') > 25) return '{}';
         $row = json_decode($this->GetBuffer('Channels'), true)[$channel] ?? null;

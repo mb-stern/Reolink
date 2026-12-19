@@ -350,13 +350,68 @@ trait ReolinkApi
         }
     }
 
+    private function newSetup(): bool
+    {
+        return $this->ReadAttributeBoolean('NewSetup') || $this->ReadPropertyString('DiscoveryInfo') !== '';
+    }
+
+    public function UsesHttps(): bool
+    {
+        $saved = json_decode($this->ReadAttributeString('ApiTransport'), true);
+        if (($saved['host'] ?? null) === trim($this->ReadPropertyString('CameraIP'))) {
+            return $saved['https'] || $this->ReadPropertyBoolean('VerifyTLS');
+        }
+        return $this->newSetup() || $this->ReadPropertyBoolean('UseHttps');
+    }
+
+    private function transportLabel(): string
+    {
+        return $this->UsesHttps() ? 'Kamera-API über HTTPS' : 'Hinweis – HTTP aktiv. Zugangsdaten und Daten werden unverschlüsselt übertragen.';
+    }
+
+    private function checkTransport(bool $manual = false): void
+    {
+        $host = trim($this->ReadPropertyString('CameraIP'));
+        if ($host === '') {
+            $this->WriteAttributeBoolean('NewSetup', true);
+            return;
+        }
+        if (!$this->newSetup() && !$manual) return;
+        if (!filter_var($host, FILTER_VALIDATE_DOMAIN, FILTER_FLAG_HOSTNAME)) return;
+        $saved = json_decode($this->ReadAttributeString('ApiTransport'), true);
+        $same = ($saved['host'] ?? null) === $host;
+        if ($same && $saved['https']) return;
+        $verify = $this->ReadPropertyBoolean('VerifyTLS');
+        if ($same && $verify) $this->WriteAttributeString('ApiTransport', '');
+        // Probe without credentials. Never downgrade a confirmed HTTPS connection or retry a login over HTTP.
+        foreach (['https', 'https', 'http'] as $scheme) {
+            if ($scheme === 'http' && ($verify || $this->ReadPropertyBoolean('UseHttps') || !$this->newSetup())) return;
+            $ch = curl_init($scheme . '://' . $host . '/api.cgi');
+            curl_setopt_array($ch, [
+                CURLOPT_NOBODY => true, CURLOPT_RETURNTRANSFER => true, CURLOPT_FOLLOWLOCATION => false,
+                CURLOPT_PROXY => '', CURLOPT_CONNECTTIMEOUT_MS => 1000, CURLOPT_TIMEOUT_MS => 1000,
+                CURLOPT_SSL_VERIFYPEER => $verify, CURLOPT_SSL_VERIFYHOST => $verify ? 2 : 0
+            ]);
+            curl_exec($ch);
+            $code = curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+            $error = curl_errno($ch);
+            curl_close($ch);
+            if ($error === 0 && $code >= 200) {
+                if ($scheme === 'http' && $code >= 300 && $code < 400) return;
+                $this->WriteAttributeString('ApiTransport', json_encode(['host'=>$host, 'https'=>$scheme === 'https']));
+                $this->debugState('API', 'transport', $this->transportLabel());
+                return;
+            }
+            if (!in_array($error, [7, 28], true)) return;
+        }
+    }
+
     private function apiBase(): string
     {
         // IP der Kamera
         $ip = trim($this->ReadPropertyString('CameraIP'));
 
-        // Checkbox im Formular: HTTPS verwenden
-        $useHttps = $this->ReadPropertyBoolean('UseHttps');
+        $useHttps = $this->UsesHttps();
 
         $scheme = $useHttps ? 'https' : 'http';
 

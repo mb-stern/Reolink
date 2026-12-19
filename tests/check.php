@@ -17,7 +17,10 @@ function curl_setopt_array($ch, $a) {
     }
     $calls[] = json_decode($a[CURLOPT_POSTFIELDS] ?? '[]', true);
 }
+function curl_errno($ch) { global $probeErrors; return $probeErrors[$ch] ?? 0; }
+function REOCAM_UsesTcpPush($id) { global $upgrade,$secondChannel; return ($id === 12345 ? $upgrade : $secondChannel)->UsesTcpPush(); }
 function curl_exec($ch) {
+    if (str_ends_with($ch, '/api.cgi')) return '';
     global $queue;
     if (!$queue) throw new RuntimeException('Unexpected request');
     $item = array_shift($queue);
@@ -236,7 +239,7 @@ foreach (['ExperimentalNvr','FindLan','FindDevices','DiscoveredDevice','ShowNvr'
 $r->p['ExperimentalNvr'] = false;
 $directForm = $r->GetConfigurationForm();
 assert(!str_contains($directForm, 'EnableNvrWrites'));
-assert(str_contains($directForm,'TCP 9000 offen') && str_contains($directForm,'EnableTcpPush'));
+assert(str_contains($directForm,'TCP 9000 offen') && str_contains($directForm,'EventMode') && !str_contains($directForm,'EnableTcpPush') && !str_contains($directForm,'UseHttps'));
 $r->SetBuffer('PortCheck', json_encode(['host'=>'camera.local','ts'=>time(),'open'=>false]));
 assert(str_contains($call('pushPortStatus'), 'nicht erreichbar'));
 assert(str_contains($directForm, 'Kamera-IP') && !str_contains($directForm, 'ScanNvr') && !str_contains($directForm, 'ExperimentalNvr'));
@@ -246,7 +249,7 @@ $r->a['AbilityCache'] = json_encode(['ts'=>time(), 'ability'=>[]]);
 $cleared = array_column($call('apiFeatureList')['values'], null, 'label');
 assert($cleared['IR-Beleuchtung']['supported'] === 'Unbekannt' && $cleared['E-Mail Alarm']['version'] === 'Offen');
 assert(isset(json_decode($form, true, 512, JSON_THROW_ON_ERROR)['elements']));
-foreach (['ScanNvr','RLN8-410','ApiFeatureMatrix','WebhookSecret','VerifyTLS'] as $key) assert(str_contains($form, $key));
+foreach (['ScanNvr','RLN8-410','ApiFeatureMatrix','EventMode','VerifyTLS'] as $key) assert(str_contains($form, $key));
 assert(!str_contains($form, $r->a['PtzKey']) && !str_contains(implode($r->debug), 'SECRET'));
 // An upgrade has no previous snapshot and must not clean up existing objects.
 $options = $call('managedOptions');
@@ -513,7 +516,7 @@ foreach (['', 'IPC', 'RLN8-410X', 'NVR Eingang', 'RLC-810A'] as $reported) {
     $second = $parse(substr_replace($packet2, $reported, 58, strlen($reported)), $ip2);
     $batch = $rowsFor([$ip=>$cam, $ip2=>$second], []);
     assert(count($batch) === 2);
-    assert($batch[1]['model'] === (in_array($reported, ['', 'IPC'], true) ? '–' : $reported));
+    assert($batch[1]['model'] === (in_array($reported, ['', 'IPC'], true) ? 'Nach Anmeldung' : $reported));
     assert($batch[0]['communication'] === 'Unbestätigt' && !$batch[0]['create']['configuration']['UseHttps']);
     foreach ($batch as $row) {
         assert($row['kind'] === 'Kamera' && $row['connection'] === 'Direkt');
@@ -635,5 +638,57 @@ $upgrade->p['CameraIP'] = 'changed.local';
 assert($upgrade->DiscoveryModels() === []);
 $upgrade->p['CameraIP'] = $config['CameraIP'];
 assert($installed === $beforeConfig && $config === $upgrade->p);
+// Discovery hints are displayed only for the matching device. No unauthenticated firmware guesses.
+$new = new Reolink();
+$new->Create();
+$new->p = array_replace($new->p, $direct, ['Username'=>'user','Password'=>'private']);
+$invoke = static fn($fn,...$args) => (new ReflectionMethod($new,$fn))->invoke($new,...$args);
+assert(str_contains(implode(' ', $invoke('deviceLines', [])), 'Entrance'));
+$new->p['CameraIP'] = 'changed.local';
+assert(!str_contains(implode(' ', $invoke('deviceLines', [])), 'Entrance'));
+$new->p['CameraIP'] = $ip;
+$httpsStatus = [];
+$probeErrors = ["https://$ip/api.cgi"=>60];
+$invoke('checkTransport');
+assert($new->UsesHttps() && end($urls) === "https://$ip/api.cgi");
+$probeErrors = ["https://$ip/api.cgi"=>7];
+$invoke('checkTransport');
+assert(!$new->UsesHttps() && str_contains($invoke('transportLabel'), 'unverschlüsselt'));
+$new->p['VerifyTLS'] = true;
+assert($new->UsesHttps());
+$new->p['VerifyTLS'] = false;
+$probeErrors = [];
+$invoke('checkTransport');
+assert($new->UsesHttps());
+$probeErrors = ["https://$ip/api.cgi"=>28];
+$invoke('checkTransport');
+assert($new->UsesHttps());
+$new->SetBuffer('PortCheck',json_encode(['host'=>$ip,'ts'=>time(),'open'=>true]));
+$invoke('configureEvents');
+assert($new->UsesTcpPush() && $new->t['PollingTimer'] === 1000);
+$new->SetBuffer('PortCheck',json_encode(['host'=>$ip,'ts'=>time(),'open'=>false]));
+$invoke('configureEvents');
+assert($invoke('eventMode') === 'webhook' && !$new->t['PollingTimer']);
+$new->RequestAction('PreviewEvents','poll');
+assert($new->fields['PollingInterval']['visible'] && !$new->fields['WebhookSettings']['visible']);
+assert(array_column($invoke('eventOptions'), 'caption') === ['TCP-Push','Webhook','Polling']);
+$new->p['ExperimentalNvr'] = true;
+$invoke('configureEvents');
+assert(array_column($invoke('eventOptions'), 'caption') === ['TCP-Push','Polling']);
+assert($invoke('eventMode') === 'poll' && $new->t['PollingTimer'] === 2000);
+$new->p['EventMode'] = 'poll';
+$new->SetBuffer('PortCheck',json_encode(['host'=>$ip,'ts'=>time(),'open'=>true]));
+$invoke('configureEvents');
+assert(!$new->UsesTcpPush());
+$new->p['EventMode'] = 'webhook';
+$new->p['ExperimentalNvr'] = false;
+$invoke('configureEvents');
+assert(!$new->UsesTcpPush() && !$new->t['PollingTimer']);
+$invoke('updateDeviceHeader', ['model'=>'Duo 2 WiFi','hardVer'=>'HW1','buildDay'=>'build 123','serial'=>'example']);
+assert($new->fields['DevLine1']['caption'] === 'Gerät: Duo 2 WiFi');
+assert($new->fields['DevLine3']['caption'] === 'Build: 123');
+assert($new->fields['DevLine4']['caption'] === 'Seriennr.: example');
+$new->RequestAction('CheckConnection','other.local');
+assert(str_contains($new->fields['ConnectionResult']['caption'],'übernehmen'));
 require __DIR__ . '/events.php';
 echo "Reolink checks passed\n";

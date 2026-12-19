@@ -374,6 +374,38 @@ class Reolink extends IPSModuleStrict
         return $disabled;
     }
 
+    private function deviceLines(array $dev): array
+    {
+        $hint = json_decode($this->ReadPropertyString('DiscoveryInfo'), true);
+        if (($hint['ip'] ?? null) !== trim($this->ReadPropertyString('CameraIP'))
+            || (($hint['channel'] ?? null) !== null && $hint['channel'] !== $this->channel())) $hint = [];
+        $nvr = $this->ReadPropertyBoolean('ExperimentalNvr');
+        $model = $dev['model'] ?? '';
+        if (!$model && ($hint['model'] ?? '–') !== '–' && !isset($hint['channel'])) $model = $hint['model'];
+        $lines = [];
+        if ($model) $lines[] = ($nvr ? 'NVR: ' : 'Gerät: ') . $model;
+        if (!$dev && !empty($hint['name'])) $lines[] = 'Gefunden: ' . $hint['name'];
+        if ($nvr) {
+            $camera = $this->DiscoveryModels()[$this->channel()] ?? (isset($hint['channel']) ? $hint['model'] : '–');
+            if ($camera !== '–') $lines[] = 'Kamera: ' . $camera;
+        }
+        foreach (['firmVer'=>'Firmware', 'hardVer'=>'HW', 'buildDay'=>'Build', 'serial'=>'Seriennr.', 'detail'=>'Detail'] as $key=>$title) {
+            if (!empty($dev[$key])) $lines[] = $title . ': ' . ($key === 'buildDay' ? preg_replace('/^build /i', '', $dev[$key]) : $dev[$key]);
+        }
+        if (!$dev) $lines[] = $this->ReadPropertyString('Username') === '' || $this->ReadPropertyString('Password') === ''
+            ? 'Gerätedetails nach erfolgreicher Anmeldung verfügbar.' : 'Keine Gerätedaten erhalten. Verbindung prüfen.';
+        return array_pad($lines, 7, '');
+    }
+
+    private function updateDeviceHeader(array $dev, bool $firmware = true): void
+    {
+        foreach ($this->deviceLines($dev) as $i=>$line) {
+            $this->UpdateFormField('DevLine' . ($i + 1), 'caption', $line);
+            $this->UpdateFormField('DevLine' . ($i + 1), 'visible', $line !== '');
+        }
+        if ($firmware) $this->UpdateFormField('FirmwareCheck', 'caption', $this->FirmwareCheckMessage($dev, $this->FirmwareCheck($dev)));
+    }
+
     public function ApplyChanges(): void
     {
         parent::ApplyChanges();
@@ -402,6 +434,7 @@ class Reolink extends IPSModuleStrict
 
         $options = $this->managedOptions();
         $disabled = $this->disabledOptions($options);
+        $this->checkTransport();
         $this->configureRuntime();
         $this->scheduleFeatureCheck();
 
@@ -420,6 +453,14 @@ class Reolink extends IPSModuleStrict
 
         $this->SetTimerInterval("ApiRequestTimer", max(2, min(3600, $this->ReadPropertyInteger('ApiInterval'))) * 1000);
         $this->ExecuteApiRequests(true);
+        $this->UpdateFormField('TransportStatus', 'caption', $this->transportLabel());
+        $this->UpdateFormField('ConnectionResult', 'caption', 'Gespeicherte Verbindung mit „Verbindung prüfen“ testen.');
+        $this->UpdateFormField('EventMode', 'options', json_encode($this->eventOptions()));
+        $this->previewEvents($this->eventMode());
+        $cached = json_decode($this->ReadAttributeString('DevInfoCache'), true);
+        if (($cached['ip'] ?? null) === $this->ReadPropertyString('CameraIP') && !empty($cached['devInfo'])) {
+            $this->updateDeviceHeader($cached['devInfo'], false);
+        }
 
         // Firmware-Check-Timer: einmal pro Tag
         if ($this->ReadPropertyBoolean('EnableFirmwareVariables')) {
@@ -461,6 +502,12 @@ class Reolink extends IPSModuleStrict
         }
 
         switch ($Ident) {
+            case 'PreviewEvents':
+                $this->previewEvents((string)$Value);
+                return;
+            case 'CheckConnection':
+                $this->checkConnection((string)$Value);
+                return;
             case 'CheckPushPort':
                 $this->UpdateFormField('PushPort', 'caption', $this->pushPortStatus(true));
                 return;
@@ -599,71 +646,21 @@ class Reolink extends IPSModuleStrict
             $dev = [];
         }
 
-        $build = $dev['buildDay'] ?? '';
-        if (is_string($build) && stripos($build, 'build ') === 0) {
-            $build = trim(substr($build, 6)); 
-        }
-        if ($build === '') {
-            $build = 'n/a';
-        }
-
-        // Zeilenweise Ausgabe vorbereiten
-        $lines = [
-            'Gerät: '     . ($dev['model']   ?? 'unbekannt'),
-            'Firmware: '  . ($dev['firmVer'] ?? 'n/a'),
-            'HW: '        . ($dev['hardVer'] ?? 'n/a'),
-            'Build: '     . $build,
-            'Seriennr.: ' . ($dev['serial']  ?? 'n/a'),
-            'Detail: '    . ($dev['detail']    ?? 'n/a'),
-        ];
+        $nvrFields = $this->nvrFields();
+        $lines = $this->deviceLines($dev);
 
         // Bild holen (Base64, bereits verkleinert)
         $imageData = $this->getModelImageBase64($dev);
 
         // Firmwarecheck-Text vorbereiten
-        $fwInfo = $this->FirmwareCheck($dev);
-        $firmwareCheckMessage = $this->FirmwareCheckMessage($dev, $fwInfo);
-
-
-        // Header-Element zusammenbauen: Bild links, Infos rechts (zeilenweise)
-        if (!empty($imageData)) {
-            $infoColumn = [
-                'type'  => 'ColumnLayout',
-                'items' => [
-                    ['type' => 'Label', 'name' => 'DevLine1', 'caption' => $lines[0]],
-                    ['type' => 'Label', 'name' => 'DevLine2', 'caption' => $lines[1]],
-                    ['type' => 'Label', 'name' => 'DevLine3', 'caption' => $lines[2]],
-                    ['type' => 'Label', 'name' => 'DevLine4', 'caption' => $lines[3]],
-                    ['type' => 'Label', 'name' => 'DevLine5', 'caption' => $lines[4]],
-                    ['type' => 'Label', 'name' => 'DevLine6', 'caption' => $lines[5]],
-                ],
-            ];
-
-            $deviceHeaderElement = [
-                'type'  => 'RowLayout',
-                'items' => [
-                    [
-                        'type'  => 'Image',
-                        'name'  => 'DeviceImage',
-                        'image' => $imageData
-                    ],
-                    $infoColumn,
-                ],
-            ];
-        } else {
-            // Fallback ohne Bild: nur Infos untereinander
-            $deviceHeaderElement = [
-                'type'  => 'ColumnLayout',
-                'items' => [
-                    ['type' => 'Label', 'name' => 'DevLine1', 'caption' => $lines[0]],
-                    ['type' => 'Label', 'name' => 'DevLine2', 'caption' => $lines[1]],
-                    ['type' => 'Label', 'name' => 'DevLine3', 'caption' => $lines[2]],
-                    ['type' => 'Label', 'name' => 'DevLine4', 'caption' => $lines[3]],
-                    ['type' => 'Label', 'name' => 'DevLine5', 'caption' => $lines[4]],
-                    ['type' => 'Label', 'name' => 'DevLine6', 'caption' => $lines[5]],
-                ],
-            ];
+        $firmwareCheckMessage = $dev ? $this->FirmwareCheckMessage($dev, $this->FirmwareCheck($dev)) : '';
+        $infoColumn = ['type'=>'ColumnLayout', 'items'=>[]];
+        foreach ($lines as $i=>$line) {
+            $infoColumn['items'][] = ['type'=>'Label', 'name'=>'DevLine' . ($i + 1), 'caption'=>$line, 'visible'=>$line !== ''];
         }
+        $deviceHeaderElement = empty($imageData) ? $infoColumn : [
+            'type'=>'RowLayout', 'items'=>[['type'=>'Image', 'name'=>'DeviceImage', 'image'=>$imageData], $infoColumn]
+        ];
 
         $this->scheduleFeatureCheck();
         $form = [
@@ -675,27 +672,9 @@ class Reolink extends IPSModuleStrict
                             'type'  => 'ColumnLayout',
                             'items' => [
                                 [
-                                    'type'    => 'Label',
-                                    'name'    => 'WebhookFull',
-                                    'caption' => $this->ReadPropertyBoolean('ExperimentalNvr')
-                                        ? 'NVR ohne Webhook. TCP-Push oder Polling unter Bewegungserkennung/Aufnahmen wählen.'
-                                        : 'Webhook-Pfad: ' . $webhookFull
-                                ],
-                                ...($this->ReadPropertyBoolean('ExperimentalNvr') ? [] : [
-                                    ['type' => 'Button', 'caption' => 'Fehlenden Webhook auf Kamera einrichten',
-                                     'confirm' => 'Gespeicherte Kamera verwenden und angezeigte HTTP-Adresse eintragen? Ein konfigurierter Webhook-Schlüssel wird in der URL mitgesendet und ist auf der Kamera sichtbar.',
-                                     'onClick' => "IPS_RequestAction(\$id, 'AddCameraWebhook', true);"],
-                                    ['type' => 'Label', 'name' => 'WebhookResult', 'caption' => 'Zuerst Einstellungen übernehmen und die Adresse prüfen.']
-                                ]),
-                                [
                                     'type'    => 'CheckBox',
                                     'name'    => 'InstanceStatus',
                                     'caption' => 'Instanz aktivieren'
-                                ],
-                                [
-                                    'type'    => 'CheckBox',
-                                    'name'    => 'UseHttps',
-                                    'caption' => 'HTTPS verwenden'
                                 ],
                                 [
                                     'type'    => 'ValidationTextBox',
@@ -712,7 +691,8 @@ class Reolink extends IPSModuleStrict
                                     'name'    => 'Password',
                                     'caption' => 'Passwort'
                                 ],
-                                ...$this->nvrFields(),
+                                ...$nvrFields,
+                                ...$this->eventFields($webhookFull),
                                 [
                                     'type'    => 'Select',
                                     'name'    => 'StreamType',
@@ -770,32 +750,6 @@ class Reolink extends IPSModuleStrict
                     'type'    => 'ExpansionPanel',
                     'caption' => 'Bewegungserkennung/Aufnahmen',
                     'items'   => [
-                        ['type'=>'Label', 'name'=>'PushPort', 'caption'=>$this->pushPortStatus()],
-                        ['type'=>'Button', 'caption'=>'TCP-Port 9000 erneut prüfen',
-                            'onClick'=>'IPS_RequestAction($id, "CheckPushPort", true);'],
-                        [
-                            'type'    => 'CheckBox',
-                            'name' => 'EnableTcpPush',
-                            'caption' => 'TCP-Push bevorzugen (experimentell, automatischer Rückfall auf Polling)'
-                        ],
-                        ['type'=>'Label', 'name'=>'EventStatus', 'caption'=>$this->eventStatus()],
-                        ['type'=>'Label', 'caption'=>'TCP-Push verwendet den Symcon Client Socket der Kamera. Mehrere NVR-Kanäle teilen eine Verbindung.'],
-                        [
-                            'type' => 'CheckBox',
-                            'visible' => !$this->ReadPropertyBoolean('EnableTcpPush'),
-                            'name'    => 'EnablePolling',
-                            'caption' => $this->ReadPropertyBoolean('ExperimentalNvr')
-                                ? 'Polling für diesen NVR-Kanal aktivieren (Person, Fahrzeug, Tier)'
-                                : 'Polling aktivieren (ohne TCP-Push und Webhook)'
-                        ],
-                        [
-                            'type'    => 'NumberSpinner',
-                            'name'    => 'PollingInterval',
-                            'caption' => 'Polling-Intervall',
-                            'suffix'  => 'Sekunden',
-                            'minimum' => 2,
-                            'maximum' => 3600
-                        ],
                         [
                             'type'    => 'CheckBox',
                             'name'    => 'ShowTestElements',
@@ -1421,6 +1375,11 @@ class Reolink extends IPSModuleStrict
                 return;
             }
             if (is_string($data['alarm']['type'] ?? null)) {
+                if ($this->eventMode() === 'webhook') $this->confirmReceipt('Webhook-Empfang bestätigt.');
+                elseif ($this->ReadPropertyString('EventMode') !== 'default' || $this->newSetup()) {
+                    header('HTTP/1.1 204 No Content');
+                    return;
+                }
                 $this->ProcessAllData($data);
 
                 header('Content-Type: text/plain; charset=utf-8');
@@ -1608,7 +1567,7 @@ class Reolink extends IPSModuleStrict
 
     public function Polling(): void
     {
-        if (!$this->isActive() || (!$this->ReadPropertyBoolean("EnablePolling") && !$this->ReadPropertyBoolean("EnableTcpPush"))) {
+        if (!$this->isActive() || !in_array($this->eventMode(), ['poll','tcp'], true)) {
             $this->SetTimerInterval("PollingTimer", 0);
             return;
         }
@@ -1630,9 +1589,11 @@ class Reolink extends IPSModuleStrict
         ]], 'POLLING');
         $aiState = $response[0]['value'] ?? null;
         if (!is_array($aiState)) {
+            if ($this->eventMode() === 'poll') $this->confirmReceipt('Polling ohne gültige Antwort. Kanal und Berechtigungen prüfen.');
             $this->debugState('POLLING', 'health', $this->debugChannel() . ' – GetAiState ohne gültige Antwort');
             return;
         }
+        if ($this->eventMode() === 'poll') $this->confirmReceipt('Polling bestätigt. GetAiState empfangen.');
         $this->debugState('POLLING', 'health', $this->debugChannel() . ' – GetAiState empfangen');
 
         foreach (['dog_cat', 'people', 'vehicle'] as $type) {
