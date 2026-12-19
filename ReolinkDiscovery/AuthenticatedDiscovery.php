@@ -146,7 +146,7 @@ trait AuthenticatedDiscovery
             curl_setopt_array($ch,[
                 CURLOPT_POST=>true, CURLOPT_RETURNTRANSFER=>true, CURLOPT_FOLLOWLOCATION=>false, CURLOPT_PROXY=>'',
                 CURLOPT_SSL_VERIFYPEER=>$verify, CURLOPT_SSL_VERIFYHOST=>$verify ? 2 : 0,
-                CURLOPT_CONNECTTIMEOUT_MS=>1500, CURLOPT_TIMEOUT_MS=>4000,
+                CURLOPT_CONNECTTIMEOUT_MS=>3000, CURLOPT_TIMEOUT_MS=>5000,
                 CURLOPT_HTTPHEADER=>['Content-Type: application/json'],
                 CURLOPT_POSTFIELDS=>json_encode([['cmd'=>$cmd,'action'=>0,'param'=>(object)$param]],JSON_THROW_ON_ERROR)
             ]);

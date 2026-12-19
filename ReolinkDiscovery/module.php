@@ -20,11 +20,15 @@ class ReolinkDeviceSearch extends IPSModuleStrict
     {
         $cache = json_decode($this->ReadAttributeString('LastResults'), true) ?: [];
         $lock = 'REOCAM_LAN_DISCOVERY';
-        if (time() - ($cache['time'] ?? 0) >= 15 && IPS_SemaphoreEnter($lock, 0)) {
+        $expired = time() - ($cache['time'] ?? 0) >= 15;
+        $unconfirmed = array_filter($cache['devices'] ?? [], static fn($d) => empty($d['https']) && empty($d['http']));
+        if (($expired || $unconfirmed) && IPS_SemaphoreEnter($lock, 0)) {
             try {
-                $found = $this->discoverLan();
-                if ($found) $this->preferHttps($found, $this->existingDevices());
-                $cache = ['time' => time(), 'devices' => $found];
+                // A refresh may retry missing service replies without repeating the LAN broadcast.
+                $found = $expired ? $this->discoverLan() : $unconfirmed;
+                if ($found) $this->preferHttps($found, $this->existingDevices(), !$expired);
+                $cache = $expired ? ['time' => time(), 'devices' => $found]
+                    : ['time' => $cache['time'], 'devices' => array_replace($cache['devices'], $found)];
                 $this->WriteAttributeString('LastResults', json_encode($cache, JSON_INVALID_UTF8_SUBSTITUTE));
             } finally {
                 IPS_SemaphoreLeave($lock);
@@ -152,7 +156,7 @@ class ReolinkDeviceSearch extends IPSModuleStrict
     }
 
     // Only contact newly discovered endpoints. No credentials, redirects or login.
-    private function preferHttps(array &$devices, array $known): void
+    private function preferHttps(array &$devices, array $known, bool $retryOnly = false): void
     {
         if (!function_exists('curl_multi_init')) return;
         $ips = array_column($known, 'ip');
@@ -165,8 +169,10 @@ class ReolinkDeviceSearch extends IPSModuleStrict
         }
         if (!$pending) return;
         $total = count($pending);
-        for ($attempt = 1; $attempt <= 2 && $pending; ++$attempt) {
-            $confirmed = $this->probeServices($pending, $attempt === 1 ? ['https', 'http'] : ['https'], 1000);
+        for ($attempt = $retryOnly ? 2 : 1; $attempt <= 2 && $pending; ++$attempt) {
+            $confirmed = $attempt === 1
+                ? $this->probeServices($pending, ['https', 'http'], 2000, true)
+                : $this->probeServices($pending, $retryOnly ? ['https', 'http'] : ['https'], 3000, false);
             foreach ($confirmed as $scheme => $addresses) {
                 foreach ($addresses as $ip) $devices[$ip][$scheme] = true;
             }
@@ -176,7 +182,7 @@ class ReolinkDeviceSearch extends IPSModuleStrict
         }
     }
 
-    private function probeServices(array $ips, array $schemes, int $timeoutMs): array
+    private function probeServices(array $ips, array $schemes, int $timeoutMs, bool $headOnly): array
     {
         $confirmed = [];
         $multi = curl_multi_init();
@@ -186,7 +192,9 @@ class ReolinkDeviceSearch extends IPSModuleStrict
                 foreach ($ips as $ip) {
                     $ch = curl_init($scheme . '://' . $ip . '/api.cgi');
                     curl_setopt_array($ch, [
-                        CURLOPT_NOBODY => true, CURLOPT_RETURNTRANSFER => true, CURLOPT_FOLLOWLOCATION => false,
+                        // Some camera firmwares ignore HEAD. Discard the anonymous GET body on retry.
+                        CURLOPT_NOBODY => $headOnly, CURLOPT_RETURNTRANSFER => true, CURLOPT_FOLLOWLOCATION => false,
+                        CURLOPT_WRITEFUNCTION => static fn($handle, $data) => strlen($data),
                         CURLOPT_PROXY => '', CURLOPT_CONNECTTIMEOUT_MS => $timeoutMs, CURLOPT_TIMEOUT_MS => $timeoutMs,
                         // A self-signed camera can advertise HTTPS. This does not authenticate it.
                         CURLOPT_SSL_VERIFYPEER => false, CURLOPT_SSL_VERIFYHOST => 0

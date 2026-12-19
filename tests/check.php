@@ -3,13 +3,22 @@
 if ((int)ini_get('zend.assertions') !== 1) throw new RuntimeException('Enable assertions');
 error_reporting(E_ALL);
 const CURLM_OK = 0, KR_READY = 1, KL_ERROR = 1, IPS_KERNELMESSAGE = 10001, CURLINFO_RESPONSE_CODE = 99;
-foreach (explode(' ', 'SSL_VERIFYPEER SSL_VERIFYHOST RETURNTRANSFER HTTPHEADER POST POSTFIELDS CONNECTTIMEOUT TIMEOUT NOBODY FOLLOWLOCATION PROXY CONNECTTIMEOUT_MS TIMEOUT_MS') as $i => $k) {
+foreach (explode(' ', 'SSL_VERIFYPEER SSL_VERIFYHOST RETURNTRANSFER HTTPHEADER POST POSTFIELDS CONNECTTIMEOUT TIMEOUT NOBODY FOLLOWLOCATION PROXY CONNECTTIMEOUT_MS TIMEOUT_MS WRITEFUNCTION') as $i => $k) {
     define("CURLOPT_" . $k, $i);
 }
 function curl_init($url) { global $urls; $urls[] = $url; return $url; }
 function curl_setopt_array($ch, $a) {
     global $calls, $tls;
     $tls = [$a[CURLOPT_SSL_VERIFYPEER], $a[CURLOPT_SSL_VERIFYHOST]];
+    if (isset($a[CURLOPT_WRITEFUNCTION])) {
+        global $serviceChecks;
+        $timeout = $a[CURLOPT_NOBODY] ? 2000 : 3000;
+        assert($a[CURLOPT_CONNECTTIMEOUT_MS] === $timeout && $a[CURLOPT_TIMEOUT_MS] === $timeout);
+        assert(!$a[CURLOPT_FOLLOWLOCATION] && !isset($a[CURLOPT_POSTFIELDS]) && str_ends_with($ch,'/api.cgi'));
+        assert($a[CURLOPT_WRITEFUNCTION]($ch,'test') === 4);
+        $serviceChecks[] = [$ch, $a[CURLOPT_NOBODY], $timeout];
+        return;
+    }
     if (!empty($a[CURLOPT_NOBODY])) {
         assert($a[CURLOPT_CONNECTTIMEOUT_MS] === 1000 && $a[CURLOPT_TIMEOUT_MS] === 1000);
         assert(!$a[CURLOPT_FOLLOWLOCATION] && !isset($a[CURLOPT_POSTFIELDS]) && !str_contains($ch,'@'));
@@ -728,6 +737,7 @@ assert(!$secure[1]['create']['configuration']['UseHttps']);
 $httpsStatus = ['https://192.0.2.7/api.cgi'=>[0,401], 'http://192.0.2.7/api.cgi'=>0, 'https://192.0.2.8/api.cgi'=>[200]];
 $targets = [$ip=>$cam, $ip2=>$second];
 $offset = count($urls);
+$serviceChecks=[];
 $probe->invokeArgs($search, [&$targets, []]);
 assert(array_slice($urls, $offset) === ['https://192.0.2.7/api.cgi','https://192.0.2.8/api.cgi','http://192.0.2.7/api.cgi','http://192.0.2.8/api.cgi','https://192.0.2.7/api.cgi']);
 assert(array_column($rowsFor($targets, []), 'communication') === ['HTTPS','HTTPS / HTTP']);
@@ -735,6 +745,20 @@ foreach ($rowsFor($targets, []) as $row) {
     assert($row['state'] === 'Neu' && $row['create']['configuration']['UseHttps'] === true);
 }
 assert(str_contains(end($search->debug), 'HTTPS-Prüfung 2 – 2 von 2 bestätigt'));
+assert(array_column($serviceChecks,2) === [2000,2000,2000,2000,3000]);
+assert(end($serviceChecks) === ['https://192.0.2.7/api.cgi',false,3000]);
+// A refresh within the 15-second cache window retries only unresolved new devices.
+$cachedSearch = clone $search;
+$stamp=time()-2;
+$cachedSearch->a['LastResults']=json_encode(['time'=>$stamp,'devices'=>[$ip=>$cam,$ip2=>$second,$third['ip']=>$third+['https'=>true]]]);
+$serviceChecks=[];
+$httpsStatus=['https://192.0.2.8/api.cgi'=>401,'http://192.0.2.8/api.cgi'=>0];
+$cachedSearch->GetConfigurationForm();
+$rechecked=json_decode($cachedSearch->a['LastResults'],true);
+assert($rechecked['time']===$stamp && $rechecked['devices'][$ip2]['https'] && $rechecked['devices'][$third['ip']]['https']);
+assert(array_column($serviceChecks,0)===['https://192.0.2.8/api.cgi','http://192.0.2.8/api.cgi']);
+$cachedSearch->GetConfigurationForm();
+assert(count($serviceChecks)===2);
 $known[77]['https'] = $known[77]['verifyTLS'] = true;
 $inherited = $rowsFor([$ip=>$nvr], $known)[2]['create']['configuration'];
 assert($inherited['UseHttps'] && $inherited['VerifyTLS'] && $inherited['Channel'] === 1);
