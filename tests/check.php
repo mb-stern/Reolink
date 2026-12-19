@@ -103,7 +103,7 @@ function IPS_SetHidden($id, $state) { global $hidden; $hidden[$id] = $state; }
 class IPSModuleStrict
 {
     public $InstanceID = 12345, $a = [], $p = [], $t = [], $debug = [], $fields = [], $timers = [];
-    public $buffers = [], $sent = [];
+    public $buffers = [], $sent = [], $registered = [];
     public function SetBuffer($key,$s) { $this->buffers[$key] = $s; }
     public function GetBuffer($key) { return $this->buffers[$key] ?? ''; }
     public function SendDataToParent($s) { $this->sent[] = hex2bin(json_decode($s,true)['Buffer']); }
@@ -116,13 +116,14 @@ class IPSModuleStrict
         elseif (str_starts_with($method, 'RegisterAttribute') || str_starts_with($method, 'WriteAttribute')) $this->a[$name] = $value;
         elseif (str_starts_with($method, 'ReadAttribute')) return $this->a[$name] ?? throw new Exception($name);
         elseif (str_starts_with($method, 'ReadProperty')) return $this->p[$name] ?? throw new Exception($name);
+        elseif (str_starts_with($method,'RegisterVariable')) $this->registered[$name] = $args;
         elseif ($method === 'RegisterTimer') $this->timers[$name] = $args[2];
         elseif (!in_array($method, ['RegisterMessage','RegisterHook','RegisterVariableInteger','RegisterVariableBoolean'])) throw new Exception($method);
     }
     public function EnableAction($ident) { global $actions; $actions[$ident] = $this->InstanceID; }
     public function DisableAction($ident) { global $actions; $actions[$ident] = 0; }
     public function GetStatus() { return 102; }
-    public function GetIDForIdent($k) { if ($k === 'StreamURL') return 45678; if ($k === 'Person') return 42; return in_array($k, ['Person','ApiLastSuccess','ApiOnline','ApiErrors','ApiLatency','KameraOnline','IRLights','WhiteLed','NvrPush','NvrFTP','NvrRecord','NvrEmail','EmailNotify','FTPEnabled','PushNotify','RecEnabled','EmailInterval','EmailContent','SirenEnabled']) ? $k : false; }
+    public function GetIDForIdent($k) { if (isset($this->registered[$k])) return $k; if ($k === 'StreamURL') return 45678; if ($k === 'Person') return 42; return in_array($k, ['Person','ApiLastSuccess','ApiOnline','ApiErrors','ApiLatency','KameraOnline','IRLights','WhiteLed','NvrPush','NvrFTP','NvrRecord','NvrEmail','EmailNotify','FTPEnabled','PushNotify','RecEnabled','EmailInterval','EmailContent','SirenEnabled']) ? $k : false; }
     public function SetTimerInterval($k, $v) { assert(isset($this->timers[$k])); $this->t[$k] = $v; }
     public function SendDebug($k, $msg, $f) { assert($f === 0); $this->debug[] = $k . ' | ' . $msg; }
     public function LogMessage($msg, $f) { $this->debug[] = $msg; }
@@ -248,7 +249,8 @@ assert(str_contains($form, 'Garten') && !$queue);
 $elements = json_decode($form, true, 512, JSON_THROW_ON_ERROR)['elements'];
 assert(!in_array('ApiFeatureMatrix', array_column($elements, 'name'), true));
 $panel = array_column($elements, null, 'caption')['API-Funktionen'];
-$list = array_column($panel['items'], null, 'name')['ApiFeatureMatrix'];
+$details = array_column($panel['items'],null,'caption')['Technische Details'];
+$list = array_column($details['items'],null,'name')['ApiFeatureMatrix'];
 $rows = array_column($list['values'], null, 'label');
 assert($rows['IR-Beleuchtung']['supported'] === 'Bestätigt' && $rows['IR-Beleuchtung']['version'] === 'Standard');
 assert($rows['Spotlight / Weißlicht']['supported'] === 'Bestätigt');
@@ -373,8 +375,9 @@ assert(in_array('NVR | NVR-Kanal 03 – PushNotify – Änderung durch Rücklese
 assert(!$call('nvrCommandAllowed', ['cmd'=>'SetPushV20','param'=>['Push'=>[
     'scheduleEnable'=>1,'schedule'=>['channel'=>2,'table'=>[]]]]], false));
 $queue = [['code'=>0,'value'=>['AiAlarm'=>['channel'=>2,'ai_type'=>'people','sensitivity'=>35,'stay_time'=>9]]],$success];
+$queue[] = ['code'=>0,'value'=>['AiAlarm'=>['channel'=>2,'ai_type'=>'people','sensitivity'=>47]]];
 assert($r->SetAiSensitivity('AiSensitivityPerson', 47));
-assert(end($calls)[0]['param'] === ['AiAlarm'=>['channel'=>2,'ai_type'=>'people','sensitivity'=>47]]);
+assert($calls[count($calls)-2][0]['param'] === ['AiAlarm'=>['channel'=>2,'ai_type'=>'people','sensitivity'=>47]]);
 $queue = [['code'=>0,'value'=>['channel'=>2,'aiTrack'=>3,'bSmartTrack'=>0,'trackType'=>['people'=>1]]],$success];
 assert($call('apiWriteMappedValue','aiCfg','AutoTracking',true));
 assert(end($calls)[0]['param'] === ['channel'=>2,'bSmartTrack'=>1]);
@@ -396,8 +399,9 @@ assert($call('SetMdDetectionAreaEnabled',false));
 assert(end($calls)[0]['param']['Alarm'] === ['channel'=>2,'scope'=>['cols'=>2,'rows'=>1,'table'=>'00'],'type'=>'md']);
 $call('apiVersionSet','sensitivityMd','v20');
 $queue = [['code'=>0, 'value'=>['MdAlarm'=>['channel'=>2,'newSens'=>['sensDef'=>7]]]],$success];
+$queue[] = ['code'=>0,'value'=>['MdAlarm'=>['channel'=>2,'newSens'=>['sensDef'=>26]]]];
 assert($r->SetMdSensitivity(25));
-assert(end($calls)[0]['param'] === ['MdAlarm'=>['useNewSens'=>1,'newSens'=>['sensDef'=>26],'channel'=>2]]);
+assert($calls[count($calls)-2][0]['param'] === ['MdAlarm'=>['useNewSens'=>1,'newSens'=>['sensDef'=>26],'channel'=>2]]);
 // A mismatched camera must not update the selected channel.
 $queue = [['code'=>0, 'value'=>['channel'=>1]]];
 assert($call('apiCall', [['cmd'=>'GetAiState', 'param'=>['channel'=>0]]]) === null);
@@ -750,5 +754,6 @@ $queue = [$login,$on];
 $stale->Polling();
 assert(!$queue && $stale->a['ApiToken'] === 'SECRET');
 $values = $beforeValues;
+require __DIR__ . '/v4.php';
 require __DIR__ . '/events.php';
 echo "Reolink checks passed\n";

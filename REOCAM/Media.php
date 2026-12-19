@@ -6,7 +6,7 @@ trait ReolinkMedia
     {
         if (!$this->ReadPropertyBoolean('ShowSnapshots')) return;
         if ($booleanIdent === 'Test' && !$this->ReadPropertyBoolean('ShowTestElements')) return;
-        if ($booleanIdent === 'Besucher' && !$this->ReadPropertyBoolean('ShowVisitorElements')) return;
+        if ($booleanIdent === 'Besucher' && !$this->visitorEnabled()) return;
         $lock = 'REOCAM_' . $this->InstanceID . '_Snapshot_' . $booleanIdent;
         if (!IPS_SemaphoreEnter($lock, 0)) return;
         try {
@@ -65,7 +65,7 @@ trait ReolinkMedia
     {
         foreach (["Person","Tier","Fahrzeug","Bewegung","Besucher","Test"] as $cat) {
             if ($cat === 'Test' && !$this->ReadPropertyBoolean('ShowTestElements')) continue;
-            if ($cat === 'Besucher' && !$this->ReadPropertyBoolean('ShowVisitorElements')) continue;
+            if ($cat === 'Besucher' && !$this->visitorEnabled()) continue;
             $this->CreateOrGetArchiveCategory($cat);
         }
     }

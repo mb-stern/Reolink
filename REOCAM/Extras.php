@@ -1,0 +1,313 @@
+<?php
+
+trait ReolinkExtras
+{
+    // Stable IDs, independent of translation, order and firmware.
+    private const OPTIONS = [
+        'EnableApiIR'=>['IR-Beleuchtung','Nachtsicht steuern','Schaltet die Infrarotbeleuchtung je nach Modell aus, ein oder auf Automatik.'],
+        'EnableApiWhiteLed'=>['Scheinwerfer','Weisslicht und Helligkeit','Schaltet das Licht und stellt Helligkeit und Betriebsart ein.'],
+        'EnableApiEmail'=>['E-Mail','Alarmmeldungen per E-Mail','Benötigt ein eingerichtetes E-Mail-Konto auf der Kamera oder dem Rekorder.'],
+        'EnableApiPush'=>['App-Push','Benachrichtigungen der Reolink-App','Die App-Benachrichtigung ist unabhängig vom Ereignisempfang in Symcon.'],
+        'EnableApiFTP'=>['FTP','Uploads der Kamera schalten','Der Zielserver und der Zeitplan werden in Reolink eingerichtet.'],
+        'EnableApiSensitivity'=>['Empfindlichkeit','Bewegung und KI einstellen','Regelt die Empfindlichkeit für Bewegung und unterstützte Objektarten.'],
+        'EnableApiSiren'=>['Sirene','Alarmton aktivieren oder abspielen','Automatischen Alarmton konfigurieren oder die Sirene manuell auslösen.'],
+        'EnableApiRecord'=>['Aufzeichnung','Aufnahme nach Zeitplan','Schaltet die in Reolink konfigurierte Aufzeichnung für Kamera oder Kanal.'],
+        'EnableApiAutoTracking'=>['Auto-Tracking','Objekten automatisch folgen','Verfolgung und verfügbare Objektarten bei kompatiblen Kameras.'],
+        'EnableApiPTZ'=>['PTZ und Zoom','Kamera bewegen und ausrichten','Schwenken, Neigen, Zoom und gespeicherte Positionen der Kamera.'],
+        'EnableFirmwareVariables'=>['Firmware','Versionsinformationen anzeigen','Bei einem NVR beziehen sich diese Angaben auf den Rekorder.'],
+        'LedProgram'=>['Lichtprogramme','Weitere Scheinwerfermodi','Zeigt nur ausdrücklich gemeldete Betriebsarten. Der bisherige LED-Schalter bleibt erhalten.'],
+        'PushConfig'=>['Push-Status','App-Push am Gerät prüfen','Liest den geräteweiten Push-Status. Ändert weder Benachrichtigungen noch den Ereignisempfang.'],
+        'ExtendedEvents'=>['Ereignisse','Bewegung, KI und Klingel abfragen','Verwendet GetEvents im Polling und als TCP-Rückfall. Bei fehlender Unterstützung bleibt GetAiState verfügbar.'],
+        'ManualRec'=>['Manuelle Aufnahme','Auf Kamera oder NVR aufnehmen','Startet eine Aufnahme für bis zu zehn Minuten. Benötigt Gerätespeicher. Kein Video wird auf Symcon gespeichert.'],
+        'Volume'=>['Lautsprecher','Lautstärke einstellen','Ändert die Kameralautstärke über die lokale HTTP-API, sofern unterstützt.'],
+        'RecordAudio'=>['Tonaufnahme','Ton im Kamerastream','Schaltet die Audiospur des Encoders. Das kann auch Aufnahmen betreffen.'],
+        'DayNight'=>['Tag und Nacht','Farbe, Schwarzweiss oder Auto','Regelt den Bildmodus unabhängig von der Infrarotbeleuchtung.'],
+        'PowerLed'=>['Status-LED','Betriebsanzeige schalten','Regelt die Statusleuchte der Kamera. Der Türgong und die Tastenbeleuchtung bleiben unverändert.'],
+        'Storage'=>['Speicher','SD-Karte oder Festplatten prüfen','Zeigt den Zustand und die Belegung pro Datenträger. Am NVR gilt dies für den gesamten Rekorder.'],
+        'Wifi'=>['WLAN','Signalstärke des Geräts','Zeigt den vom Gerät gemeldeten Signalwert. Bei einem NVR bezieht er sich auf den Rekorder.'],
+        'Battery'=>['Akku','Ladestand in Prozent','Nur verfügbar, wenn das Gerät Batteriedaten über die API bereitstellt.'],
+        'ChannelInfo'=>['NVR-Kamera','Modell, Hardware und Firmware','Fragt die Daten der angeschlossenen Kamera über den gewählten NVR-Kanal ab.'],
+        'Guard'=>['PTZ-Rückkehr','Zur Ruheposition zurückkehren','Aktiviert die automatische Rückkehr zu einer in Reolink gespeicherten Position. Die Position wird nicht überschrieben.'],
+        'LocalVideo'=>['Video am Visu-PC','Lokale Videos öffnen und aufnehmen','Öffnet Dateien vom PC oder zeichnet ein freigegebenes Livebild-Fenster im Browser auf. Kein Upload.']
+    ];
+
+    // Read command, result node, field, write command, variable type.
+    private const EXTRA = [
+        'LedProgram'=>['GetWhiteLed','WhiteLed','mode','SetWhiteLed','program'],
+        'PushConfig'=>['GetPushCfg','PushCfg','enable',null,'bool'],
+        'ManualRec'=>['GetManualRec','Rec','enable','SetManualRec','bool'],
+        'Volume'=>['GetAudioCfg','AudioCfg','volume','SetAudioCfg','percent'],
+        'RecordAudio'=>['GetEnc','Enc','audio','SetEnc','bool'],
+        'DayNight'=>['GetIsp','Isp','dayNight','SetIsp','day'],
+        'PowerLed'=>['GetPowerLed','PowerLed','state','SetPowerLed','led'],
+        'Storage'=>['GetHddInfo','HddInfo','',null,'text'],
+        'Wifi'=>['GetWifiSignal','','wifiSignal',null,'signal'],
+        'Battery'=>['GetBatteryInfo','Battery','batteryPercent',null,'percent'],
+        'ChannelInfo'=>['GetChnTypeInfo','','typeInfo',null,'text'],
+        'Guard'=>['GetPtzGuard','PtzGuard','benable','SetPtzGuard','bool']
+    ];
+    private const ENUMS = [
+        'program'=>[0=>'Aus',1=>'Auto',2=>'Nachts an',3=>'Zeitplan',4=>'Auto adaptiv',5=>'Adaptiv'],
+        'day'=>['Auto'=>'Auto','Color'=>'Farbe','Black&White'=>'Schwarzweiss'],
+        'led'=>['Off'=>'Auto','On'=>'Nachts an','KeepOff'=>'Aus','KeepOn'=>'An','Always'=>'Immer an'],
+    ];
+
+    private function selected(string $key): bool
+    {
+        if ($key === 'ChannelInfo' && !$this->ReadPropertyBoolean('ExperimentalNvr')) return false;
+        $rows = json_decode($this->ReadPropertyString('ApiSelection'), true);
+        foreach (is_array($rows) ? $rows : [] as $row) {
+            if (($row['option'] ?? null) === $key && is_bool($row['active'] ?? null)) return $row['active'];
+        }
+        return str_starts_with($key, 'Enable') && $this->ReadPropertyBoolean($key);
+    }
+
+    private function selectionForm(): array
+    {
+        $rows = [];
+        $matrix = $this->apiFeatureList()['values'];
+        $seen = json_decode($this->GetBuffer('ExtraSeen'), true) ?: [];
+        foreach (self::OPTIONS as $key=>[$name,$summary]) {
+            if ($key === 'ChannelInfo' && !$this->ReadPropertyBoolean('ExperimentalNvr')) continue;
+            $active = $this->selected($key);
+            $status = isset($seen[$key]) ? ($seen[$key] ? 'Bestätigt' : 'Offen') : '–';
+            foreach (array_values(self::API_DEFS) as $index=>$def) {
+                if ($def['prop'] === $key) { $status = $matrix[$index]['supported']; break; }
+            }
+            if ($key === 'EnableApiPTZ') $status = $matrix[count(self::API_DEFS)]['supported'];
+            $rows[] = ['option'=>$key,'active'=>$active,'feature'=>$name,'summary'=>$summary,'status'=>$status];
+        }
+        return ['type'=>'List','name'=>'ApiSelection','rowCount'=>10,'add'=>false,'delete'=>false,
+            'loadValuesFromConfiguration'=>false,
+            'onSelectionChanged'=>'IPS_RequestAction($id, "ApiHelp", $ApiSelection["option"]);',
+            'columns'=>[
+                ['name'=>'option','caption'=>'ID','width'=>'0px','visible'=>false,'save'=>true],
+                ['name'=>'active','caption'=>'Aktiv','width'=>'65px','edit'=>['type'=>'CheckBox'],'save'=>true],
+                ['name'=>'feature','caption'=>'Funktion','width'=>'175px','save'=>false],
+                ['name'=>'summary','caption'=>'Beschreibung','width'=>'auto','save'=>false],
+                ['name'=>'status','caption'=>'Erkennung','width'=>'115px','save'=>false]
+            ], 'values'=>$rows];
+    }
+
+    private function extraCommands(string $key): string
+    {
+        if ($key === 'ExtendedEvents') return 'GetEvents / GetAiState';
+        if (isset(self::EXTRA[$key])) return implode(' / ', array_filter([self::EXTRA[$key][0],self::EXTRA[$key][3]]));
+        return '';
+    }
+
+    private function configureExtras(array $disabled): void
+    {
+        $this->SetBuffer('ApiRoundStart','');
+        $this->SetBuffer('NextRoundReport','');
+        $this->SetBuffer('ExtraDue','{}');
+        $this->SetBuffer('ExtraSeen','{}');
+        $this->SetBuffer('EventsRetry','0');
+        $this->SetBuffer('ChannelDetails','');
+        foreach (self::EXTRA as $key=>$def) {
+            if (isset($disabled[$key])) $this->UnregisterVariableIfExists($key);
+        }
+        if ($this->selected('LocalVideo')) {
+            $this->RegisterVariableString('LocalVideo','Video am Visu-PC','~HTMLBox',125);
+            $this->SetValueIfChanged('LocalVideo',file_get_contents(__DIR__ . '/LocalVideo.html'));
+        } elseif (isset($disabled['LocalVideo'])) $this->UnregisterVariableIfExists('LocalVideo');
+    }
+
+    // Share the five-second API timer and its lock. At most one optional read per tick.
+    private function refreshExtras(): void
+    {
+        $due = json_decode($this->GetBuffer('ExtraDue'),true) ?: [];
+        $next = [];
+        foreach (self::EXTRA as $key=>$def) {
+            if ($this->selected($key) && ($due[$key] ?? 0) <= time()) $next[$key] = $due[$key] ?? 0;
+        }
+        if (!$next) return;
+        asort($next);
+        $key = array_key_first($next);
+        $ok = $this->readExtra($key) !== null;
+        $interval = match ($key) {
+            'Storage','ChannelInfo'=>600, 'Wifi','Battery'=>120, 'ManualRec'=>10, default=>30
+        };
+        $due[$key] = time() + ($ok ? $interval : 300);
+        $this->SetBuffer('ExtraDue', json_encode($due));
+        $seen = json_decode($this->GetBuffer('ExtraSeen'),true) ?: [];
+        $seen[$key] = $ok;
+        $this->SetBuffer('ExtraSeen',json_encode($seen));
+    }
+
+    private function storageSummary(array $drives): ?string
+    {
+        if (isset($drives['capacity'])) $drives = [$drives];
+        $lines = [];
+        foreach ($drives as $drive) {
+            if (!is_array($drive)) continue;
+            $size = $drive['size'] ?? null;
+            $capacity = $drive['capacity'] ?? null;
+            $state = [];
+            if (isset($drive['mount'])) $state[] = $drive['mount'] == 1 ? 'eingebunden' : 'nicht eingebunden';
+            if (isset($drive['format']) && $drive['format'] != 1) $state[] = 'Format prüfen';
+            if (is_numeric($capacity) && $capacity > 0 && is_numeric($size) && $size >= 0 && $size <= $capacity) {
+                $state[] = round(100 * (1 - $size / $capacity), 1) . ' % belegt';
+            }
+            if ($state) $lines[] = 'Speicher ' . (count($lines)+1) . ' · ' . implode(', ', $state);
+        }
+        return $lines ? implode(' | ', $lines) : null;
+    }
+
+    private function extraValue(string $key, array $node): mixed
+    {
+        [,,$field,,$type] = self::EXTRA[$key];
+        if ($key === 'Storage') return $this->storageSummary($node);
+        if ($key === 'ChannelInfo') {
+            $parts = [];
+            foreach (['typeInfo'=>'Modell','boardInfo'=>'HW','firmVer'=>'Firmware'] as $k=>$label) {
+                if (is_string($node[$k] ?? null) && trim($node[$k]) !== '') $parts[] = $label . ' ' . trim(strip_tags($node[$k]));
+            }
+            return $parts ? implode(' · ',$parts) : null;
+        }
+        $raw = $node[$field] ?? null;
+        if ($type === 'program') return is_numeric($raw) && isset(self::ENUMS['program'][(int)$raw]) ? (int)$raw : null;
+        if (isset(self::ENUMS[$type])) {
+            $index = array_search($raw, array_keys(self::ENUMS[$type]), true);
+            return $index === false ? null : $index;
+        }
+        if ($type === 'bool' && is_bool($raw)) return $raw;
+        if (filter_var($raw,FILTER_VALIDATE_INT) === false) return null;
+        $v = (int)$raw;
+        return match ($type) {
+            'bool'=>($v === 0 || $v === 1 || ($key === 'ManualRec' && $v > 1)) ? (bool)$v : null,
+            'percent'=>$v >= 0 && $v <= 100 ? $v : null,
+            'signal'=>$v >= -120 && $v <= 100 ? $v : null,
+            default=>null
+        };
+    }
+
+    private function readExtra(string $key): ?array
+    {
+        [$cmd,$nodeName,,$write,$type] = self::EXTRA[$key];
+        $host = in_array($key,['Storage','Wifi','PushConfig'],true);
+        $param = $host ? (object)[] : ['channel'=>$this->channel()];
+        $result = $this->apiCall([['cmd'=>$cmd,'action'=>in_array($key,['PowerLed','LedProgram'],true) ? 1 : 0,'param'=>$param]],'EXTRA',true);
+        $data = $result[0]['value'] ?? null;
+        $node = $nodeName === '' ? $data : ($data[$nodeName] ?? null);
+        if (!is_array($node)) return null;
+        if ($write && $this->ReadPropertyBoolean('ExperimentalNvr') && !isset($node['channel']) && !isset($data['channel'])) return null;
+        if (!$host && isset($node['channel']) && !in_array($node['channel'],[$this->channel(),(string)$this->channel()],true)) return null;
+        $modes = [];
+        if ($key === 'LedProgram') {
+            $modes = $result[0]['range']['WhiteLed']['mode'] ?? [];
+            if (!is_array($modes) || !array_is_list($modes)) return null;
+            $modes = array_values(array_intersect(array_keys(self::ENUMS['program']),array_filter($modes,'is_int')));
+            if (!in_array($node['mode'] ?? null,$modes,true)) return null;
+            $node['_supported'] = $modes;
+        }
+        $value = $this->extraValue($key,$node);
+        if ($value === null) return null;
+        if ($key === 'ChannelInfo') {
+            $this->detectDoorbell($node['typeInfo'] ?? '');
+            $this->SetBuffer('ChannelDetails',json_encode(['channel'=>$this->channel(),'ip'=>$this->ReadPropertyString('CameraIP'),
+                'model'=>is_string($node['typeInfo'] ?? null) ? trim(strip_tags($node['typeInfo'])) : '']));
+        }
+        $name = self::OPTIONS[$key][0];
+        if ($host && $this->ReadPropertyBoolean('ExperimentalNvr')) $name = 'NVR · ' . $name;
+        if ($key === 'Wifi') $name .= ' · Signalwert';
+        if ($key === 'ChannelInfo') $name .= ' · Gerätedaten';
+        if (!@$this->GetIDForIdent($key) || $key === 'LedProgram') {
+            if ($type === 'bool') $this->RegisterVariableBoolean($key,$name,'~Switch',110);
+            elseif ($type === 'text') $this->RegisterVariableString($key,$name,'',110);
+            else {
+                $profile = $type === 'percent' ? '~Intensity.100' : '';
+                if (isset(self::ENUMS[$type])) {
+                    $profile = 'REOCAM.' . $key;
+                    if ($modes) $profile .= '.' . implode('', $modes);
+                    if (!IPS_VariableProfileExists($profile)) {
+                        IPS_CreateVariableProfile($profile,1);
+                        foreach (array_values(self::ENUMS[$type]) as $i=>$label) {
+                            if ($modes && !in_array($i,$modes,true)) continue;
+                            IPS_SetVariableProfileAssociation($profile,$i,$label,'',-1);
+                        }
+                    }
+                }
+                $this->RegisterVariableInteger($key,$name,$profile,110);
+            }
+        }
+        if ($write !== null) {
+            $canWrite = $key !== 'Guard' || ($node['bexistPos'] ?? 0) == 1;
+            $enabled = IPS_GetVariable($this->GetIDForIdent($key))['VariableAction'] === $this->InstanceID;
+            if ($canWrite && !$enabled) $this->EnableAction($key);
+            if (!$canWrite && $enabled) $this->DisableAction($key);
+        }
+        $this->SetValueIfChanged($key,$value);
+        return $node;
+    }
+
+    private function writeExtra(string $key, mixed $value): bool
+    {
+        if (!$this->isActive() || !$this->selected($key)) return false;
+        [, $nodeName,$field,$cmd,$type] = self::EXTRA[$key];
+        if (!$cmd) return false;
+        if ($type === 'bool') {
+            if (!in_array($value,[true,false,0,1],true)) return false;
+            $value = (bool)$value;
+            $raw = (int)$value;
+        } elseif (isset(self::ENUMS[$type])) {
+            if (!is_int($value)) return false;
+            $raw = array_keys(self::ENUMS[$type])[$value] ?? null;
+            if ($raw === null) return false;
+        } else {
+            if (!is_int($value) || $value < 0 || $value > 100) return false;
+            $raw = $value;
+        }
+        $lock = 'REOCAM_' . $this->InstanceID . '_Exec';
+        if (!IPS_SemaphoreEnter($lock,2000)) return false;
+        try {
+            $current = $this->readExtra($key);
+            if (!$current || ($key === 'Guard' && ($current['bexistPos'] ?? 0) != 1)) return false;
+            if ($key === 'LedProgram' && !in_array($raw,$current['_supported'],true)) return false;
+            if ($this->extraValue($key,$current) === $value) return true;
+            // Some firmwares expect the complete encoder or ISP configuration.
+            $payload = in_array($key,['RecordAudio','DayNight'],true) ? $current : [];
+            $payload['channel'] = $this->channel();
+            $payload[$field] = $raw;
+            if ($key === 'ManualRec' && $value) $payload['duration'] = 600;
+            if ($key === 'Guard') $payload['cmdStr'] = 'setPos';
+            $result = $this->apiCall([['cmd'=>$cmd,'action'=>0,'param'=>[$nodeName=>$payload]]],'EXTRA-SET');
+            if (!$result) return false;
+            $after = $this->readExtra($key);
+            return $after !== null && $this->extraValue($key,$after) === $value;
+        } finally {
+            IPS_SemaphoreLeave($lock);
+        }
+    }
+
+    private function extendedEvents(): ?array
+    {
+        if (!$this->selected('ExtendedEvents') || time() < (int)$this->GetBuffer('EventsRetry')) return null;
+        $response = $this->apiCall([['cmd'=>'GetEvents','action'=>0,'param'=>['channel'=>$this->channel()]]],'POLLING',true);
+        $data = $response[0]['value'] ?? null;
+        $ai = is_array($data['ai'] ?? null) ? $data['ai'] : [];
+        $valid = false;
+        foreach (['people','vehicle','dog_cat','other'] as $key) {
+            if (isset($ai[$key]['alarm_state']) && ($ai[$key]['support'] ?? 1) == 1) $valid = true;
+            else unset($ai[$key]);
+        }
+        if (!isset($data['md']['alarm_state']) && !isset($data['visitor']['alarm_state']) && !$valid) {
+            $this->SetBuffer('EventsRetry',(string)(time()+600));
+            $this->debugState('POLLING','events','GetEvents nicht verfügbar. GetAiState wird verwendet.');
+            return null;
+        }
+        $motion = ($data['md']['support'] ?? 1) == 1 ? ($data['md']['alarm_state'] ?? null) : null;
+        $motion ??= $ai['other']['alarm_state'] ?? null;
+        if (in_array($motion,[0,1,'0','1',false,true],true)) $this->updateDetectionState('motion',(int)$motion,'POLLING');
+        $visitor = $data['visitor']['alarm_state'] ?? null;
+        if ($this->visitorEnabled() && ($data['visitor']['support'] ?? 1) == 1
+            && in_array($visitor,[0,1,'0','1',false,true],true)) {
+            $switch = @$this->GetIDForIdent('Push_Besucher');
+            if (!$switch || GetValue($switch)) $this->updateDetectionState('visitor',(int)$visitor,'POLLING');
+        }
+        $seen = json_decode($this->GetBuffer('ExtraSeen'),true) ?: [];
+        $seen['ExtendedEvents'] = true;
+        $this->SetBuffer('ExtraSeen',json_encode($seen));
+        return $valid ? $ai : null;
+    }
+}

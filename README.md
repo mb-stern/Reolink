@@ -6,9 +6,9 @@ Folgende Module beinhaltet das Reolink Repository:
 
 Integration von Reolink-Kameras in IP-Symcon. Bei Verwendung mehrerer Reolink-Kameras kann das Modul mehrfach installiert werden.
 
-Der Schwerpunkt des Moduls liegt auf der intelligenten Bewegungserkennung für Personen, Tiere, Besucher und Fahrzeuge sowie der Verarbeitung dieser Ereignisse über Webhook oder Polling. Zusätzlich stehen verschiedene Funktionen zur Kamerasteuerung und eine optionale Bewegungsmelder-/Lichtsteuerung zur Verfügung.
+Der Schwerpunkt des Moduls liegt auf der intelligenten Bewegungserkennung für Personen, Tiere, Besucher und Fahrzeuge sowie der Verarbeitung dieser Ereignisse über TCP-Push, Webhook oder Polling. Zusätzlich stehen verschiedene Funktionen zur Kamerasteuerung und eine optionale Bewegungsmelder-/Lichtsteuerung zur Verfügung.
 
-Das Modul ist für Reolink-Kameras mit Webhook-Unterstützung optimiert, funktioniert aber auch mit unterstützten Kameras ohne Webhook über Polling. Für den bestmöglichen Funktionsumfang sollte die Kamera mit der aktuellen Firmware betrieben werden.
+Version 4.0 ergänzt die manuelle Aufnahme auf Kamera oder NVR, zusätzliche Bild- und Audioeinstellungen, Gerätedaten und eine automatische Doorbell-Erkennung. [Video am Visu-PC](REOCAM/README.md#videospeicher) ermöglicht die Wiedergabe lokaler Dateien und die Aufnahme eines freigegebenen Livebild-Fensters auf dem PC.
 
 Das Modul kann unter anderem:
 
@@ -21,7 +21,7 @@ Das Modul kann unter anderem:
 
 Eine ausführliche Beschreibung aller Funktionen und Einstellungen befindet sich in der [Dokumentation](REOCAM).
 
-### Entwicklungsversion 3.3
+### Entwicklungsversion 4.0
 
 Die [Einrichtung und Kamerasuche am NVR](REOCAM/README.md#nvr-und-kamerasuche-experimentell) ist experimentell und standardmässig deaktiviert. Die Anleitung beschreibt auch die Umstellung externer PTZ-Aufrufe und die neuen Sicherheitseinstellungen.
 

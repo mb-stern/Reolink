@@ -73,6 +73,8 @@ trait ReolinkApi
         $this->WriteAttributeString('ApiVersionCache', '{}');
         $this->WriteAttributeString('ApiCache', '{}');
         $this->WriteAttributeString('AbilityCache', '');
+        $this->SetBuffer('EventsRetry','0');
+        $this->SetBuffer('ExtraDue','{}');
         $this->WriteAttributeInteger('BatchRetry', 0);
         $this->SendDebug('API', 'Cache manuell gelöscht', 0);
     }
@@ -275,7 +277,7 @@ trait ReolinkApi
     {
         $queue = [];
         foreach (self::API_POLL_MAP as $task => $cfg) {
-            if ($this->ReadPropertyBoolean($cfg['property'])) {
+            if ($this->selected($cfg['property'])) {
                 $queue[] = $task;
             }
         }
@@ -304,6 +306,22 @@ trait ReolinkApi
         $this->runApiTimer(fn() => $this->executeApiTick($force));
     }
 
+    private function apiGroups(array $queue): array
+    {
+        $groups = [];
+        $limit = max(1, min(5, $this->ReadPropertyInteger('BatchSize')));
+        foreach ($queue as $task) {
+            $last = count($groups) - 1;
+            if ($last >= 0 && count($groups[$last]) < $limit && isset(self::API_POLL_MAP[$task]['domain'])
+                && isset(self::API_POLL_MAP[$groups[$last][0]]['domain'])) {
+                $groups[$last][] = $task;
+            } else {
+                $groups[] = [$task];
+            }
+        }
+        return $groups;
+    }
+
     private function executeApiTick(bool $force): void
     {
         if (!$this->isActive()) {
@@ -313,7 +331,7 @@ trait ReolinkApi
 
         $sem = "REOCAM_{$this->InstanceID}_Exec";
         if (function_exists('IPS_SemaphoreEnter')) {
-            if (!IPS_SemaphoreEnter($sem, 2000)) {
+            if (!IPS_SemaphoreEnter($sem, $force ? 2000 : 0)) {
                 return;
             }
         }
@@ -343,25 +361,26 @@ trait ReolinkApi
                 $this->WriteAttributeInteger('DevInfoLastRefresh', $now);
             }
 
+            $started = microtime(true);
+            $this->refreshExtras();
             $queue = $this->buildApiPollingQueue();
             if (empty($queue)) {
                 return;
             }
 
-            $groups = [];
-            $limit = max(1, min(5, $this->ReadPropertyInteger('BatchSize')));
-            foreach ($queue as $task) {
-                $last = count($groups) - 1;
-                if ($last >= 0 && count($groups[$last]) < $limit && isset(self::API_POLL_MAP[$task]['domain'])
-                    && isset(self::API_POLL_MAP[$groups[$last][0]]['domain'])) {
-                    $groups[$last][] = $task;
-                } else {
-                    $groups[] = [$task];
-                }
-            }
+            $groups = $this->apiGroups($queue);
             $index = $this->ReadAttributeInteger('ApiQueueIndex') % count($groups);
             $this->WriteAttributeInteger('ApiQueueIndex', ($index + 1) % count($groups));
+            if ($index === 0) {
+                $previous = (float)$this->GetBuffer('ApiRoundStart');
+                $this->SetBuffer('ApiRoundStart',(string)$started);
+                if ($previous && !$force && $now >= (int)$this->GetBuffer('NextRoundReport')) {
+                    $this->dbg('API',sprintf('Letzte Runde %.1f s · %d Gruppen · Takt 5 s',$started-$previous,count($groups)));
+                    $this->SetBuffer('NextRoundReport',(string)($now+300));
+                }
+            }
             $this->pollGroup($groups[$index]);
+            if (microtime(true)-$started >= 5) $this->debugState('API','slow-group','Abfragegruppe dauert mindestens 5 Sekunden');
 
         } finally {
             if (function_exists('IPS_SemaphoreLeave')) {
@@ -554,7 +573,7 @@ trait ReolinkApi
                 foreach ($response ?? [] as $item) {
                     $value = $item['value'] ?? [];
                     $channels = [$value['channel'] ?? null];
-                    foreach (['Email','Push','Ftp','Rec','Audio','IrLights','WhiteLed','MdAlarm','Alarm','AiAlarm','AiCfg','ZoomFocus','PtzPreset'] as $key) {
+                    foreach (['Email','Push','Ftp','Rec','Audio','IrLights','WhiteLed','MdAlarm','Alarm','AiAlarm','AiCfg','ZoomFocus','PtzPreset','Enc','PowerLed','Battery','PtzGuard','Isp','AudioCfg'] as $key) {
                         $channels[] = $value[$key]['channel'] ?? null;
                         $channels[] = $value[$key]['schedule']['channel'] ?? null;
                     }

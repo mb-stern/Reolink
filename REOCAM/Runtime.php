@@ -16,7 +16,7 @@ trait ReolinkRuntime
         $this->RegisterPropertyBoolean('VerifyTLS', false);
         $this->RegisterPropertyString('WebhookSecret', '');
         $this->RegisterPropertyBoolean('LegacySnapshot', false);
-        $this->RegisterPropertyInteger('ApiInterval', 5);
+        $this->RegisterPropertyInteger('ApiInterval', 5); // Retain the property from development builds.
         $this->RegisterPropertyInteger('BatchSize', 3);
         $this->RegisterPropertyInteger('MotionHold', 5);
         $this->RegisterPropertyInteger('SnapshotCooldown', 0);
@@ -35,17 +35,16 @@ trait ReolinkRuntime
             'type' => 'NumberSpinner', 'name' => $name, 'caption' => $caption,
             'minimum' => $min, 'maximum' => $max
         ];
-        return ['type' => 'ExpansionPanel', 'caption' => 'Sicherheit und Intervalle', 'items' => [
+        return ['type'=>'PopupButton','caption'=>'Erweiterte Einstellungen','popup'=>['caption'=>'Erweiterte Einstellungen','items'=>[
             ...($this->ReadPropertyBoolean('ExperimentalNvr') ? [] : [
                 ['type'=>'PasswordTextBox', 'name'=>'WebhookSecret', 'caption'=>'Webhook-Schlüssel (optional)']
             ]),
             ['type' => 'CheckBox', 'name' => 'VerifyTLS', 'caption' => 'Bei HTTPS Zertifikat und Hostnamen prüfen'],
             ['type' => 'CheckBox', 'name' => 'LegacySnapshot', 'caption' => 'Snapshots mit Benutzer und Passwort in der URL statt Token (ältere Firmware)'],
-            $number('ApiInterval', 'API-Intervall in Sekunden', 2, 3600),
             $number('BatchSize', 'Lesebefehle pro Anfrage (1 = einzeln)', 1, 5),
             $number('MotionHold', 'Nachlaufzeit in Sekunden', 1, 3600),
             $number('SnapshotCooldown', 'Bildsperre je Ereignistyp in Sekunden', 0, 86400)
-        ]];
+        ]]];
     }
 
     private function nvrFields(): array
@@ -86,6 +85,7 @@ trait ReolinkRuntime
         $this->WriteAttributeString('DiscoveryChannelCache', json_encode([
             'time' => time(), 'ip' => trim($this->ReadPropertyString('CameraIP')), 'channels' => $available, 'models' => $models
         ], JSON_INVALID_UTF8_SUBSTITUTE));
+        if ($this->ReadPropertyBoolean('ExperimentalNvr')) $this->detectDoorbell($models[$this->channel()] ?? '');
         return $channels;
     }
 
@@ -93,7 +93,11 @@ trait ReolinkRuntime
     public function DiscoveryModels(): array
     {
         if ($this->ReadPropertyBoolean('ExperimentalNvr')) {
-            return $this->cachedDiscoveryChannels()['models'] ?? [];
+            $models = $this->cachedDiscoveryChannels()['models'] ?? [];
+            $details = json_decode($this->GetBuffer('ChannelDetails'),true);
+            if ($this->selected('ChannelInfo') && !empty($details['model']) && $details['ip'] === $this->ReadPropertyString('CameraIP')
+                && $details['channel'] === $this->channel()) $models[$this->channel()] = $details['model'];
+            return $models;
         }
         $cached = json_decode($this->ReadAttributeString('DevInfoCache'), true);
         if (($cached['ip'] ?? null) !== $this->ReadPropertyString('CameraIP')) return [];
@@ -203,7 +207,7 @@ trait ReolinkRuntime
     {
         if ($ptz) {
             $key = $this->ReadAttributeString('PtzKey');
-            return $this->ReadPropertyBoolean('EnableApiPTZ') && $key !== ''
+            return $this->selected('EnableApiPTZ') && $key !== ''
                 && ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST'
                 && hash_equals($key, $_SERVER['HTTP_X_REOLINK_PTZ'] ?? '');
         }

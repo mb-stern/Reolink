@@ -24,9 +24,9 @@ trait ReolinkMotionLighting
     private function MotionLightingForm(): array
     {
         return [
-            'type' => 'ExpansionPanel', 'caption' => 'Bewegungsmelder / Lichtsteuerung',
+            'type' => 'ExpansionPanel', 'caption' => 'Lichtsteuerung',
             'items' => [
-                ['type' => 'CheckBox', 'name' => 'MotionLightEnabled', 'caption' => 'Zusätzlichen Bewegungsmelder aktivieren'],
+                ['type' => 'CheckBox', 'name' => 'MotionLightEnabled', 'caption' => 'Lichtsteuerung aktivieren'],
                 ['type' => 'CheckBox', 'name' => 'MotionLightUsePerson', 'caption' => 'Mensch als Auslöser verwenden'],
                 ['type' => 'CheckBox', 'name' => 'MotionLightUseAnimal', 'caption' => 'Tier als Auslöser verwenden'],
                 ['type' => 'CheckBox', 'name' => 'MotionLightUseVehicle', 'caption' => 'Fahrzeug als Auslöser verwenden'],

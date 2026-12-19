@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="de">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Reolink · Video am Visu-PC</title>
+<style>
+body{margin:0;color-scheme:light dark;font:15px system-ui;background:Canvas;color:CanvasText}
+main{max-width:760px;margin:auto;padding:1rem}h1{font-size:1.2rem}
+nav{display:flex;flex-wrap:wrap;gap:.6rem}button,label{padding:.65rem 1rem;background:#245978;color:white;
+border:0;border-radius:.45rem;cursor:pointer;font:inherit}button:disabled{opacity:.45;cursor:default}
+#stop{background:#a53236}video{width:100%;max-height:65vh;background:#141924;border-radius:.6rem}
+p{line-height:1.5}output{display:block;padding:1rem 0}
+</style>
+<main>
+<h1>Video am Visu-PC</h1>
+<nav>
+<label for="file">Video öffnen</label><input id="file" type="file" accept="video/*" hidden>
+<button id="prepare">Speicherort wählen</button>
+<button id="start" disabled>Fenster aufnehmen</button>
+<button id="stop" hidden>Aufnahme stoppen</button>
+</nav>
+<output id="info" role="status">Öffne ein lokales Video oder wähle eine neue WebM-Datei für die Aufnahme.</output>
+<video id="player" controls playsinline hidden></video>
+<p>Die Aufnahme enthält das freigegebene Fenster ohne Ton. Dateien bleiben auf diesem Rechner.</p>
+</main>
+<script>
+(() => {
+  const el = id => document.getElementById(id);
+  const player=el('player'), info=el('info'), prepare=el('prepare'), start=el('start'), stop=el('stop');
+  let handle, preview, active=false;
+  function show(file) {
+    if (preview) URL.revokeObjectURL(preview);
+    player.src=preview=URL.createObjectURL(file);
+    player.hidden=false;
+    info.textContent=file.name;
+  }
+  el('file').onchange=e=>{ if(e.target.files.length) show(e.target.files[0]); };
+  player.onerror=()=>{info.textContent='Der Browser kann dieses Video nicht wiedergeben.';};
+  if (!window.showSaveFilePicker || !navigator.mediaDevices?.getDisplayMedia ||
+      !window.MediaRecorder || !MediaRecorder.isTypeSupported('video/webm')) {
+    start.hidden=prepare.hidden=true;
+    info.textContent='Lokale Wiedergabe verfügbar. Für Aufnahmen LocalVideo.html direkt in Edge oder Chrome öffnen.';
+    return;
+  }
+  prepare.onclick=async()=>{
+    try {
+      const candidate=await window.showSaveFilePicker({
+        suggestedName:'Reolink-'+new Date().toISOString().slice(0,19).replaceAll(':','-')+'.webm',
+        types:[{description:'WebM-Video',accept:{'video/webm':['.webm']}}]
+      });
+      if ((await candidate.getFile()).size) throw new Error('Bitte eine neue, leere Datei wählen.');
+      handle=candidate;
+      start.disabled=false;
+      info.textContent='Jetzt das Fenster mit dem Kamera-Livebild auswählen.';
+    } catch(e) { info.textContent=e.name==='AbortError'?'Auswahl abgebrochen.':e.message; }
+  };
+  start.onclick=async()=>{
+    if (!handle || active) return;
+    active=true;
+    start.disabled=prepare.disabled=true;
+    let stream, writer, recorder, failed=false, pending=Promise.resolve();
+    const finish=()=>{
+      stream?.getTracks().forEach(track=>track.stop());
+      active=false;
+      handle=null;
+      stop.hidden=true;
+      prepare.disabled=false;
+    };
+    try {
+      stream=await navigator.mediaDevices.getDisplayMedia({video:true,audio:false});
+      if ((await handle.getFile()).size) throw new Error('Datei bereits belegt.');
+      writer=await handle.createWritable();
+      recorder=new MediaRecorder(stream,{mimeType:'video/webm'});
+      const halt=()=>{if (recorder.state!=='inactive') recorder.stop();};
+      stop.onclick=halt;
+      stream.getVideoTracks()[0].onended=halt;
+      recorder.onerror=()=>{failed=true; halt();};
+      recorder.ondataavailable=e=>{
+        if (!e.data.size || failed) return;
+        pending=pending.then(()=>writer.write(e.data)).catch(()=>{failed=true;halt();});
+      };
+      recorder.onstop=async()=>{
+        stop.hidden=true;
+        info.textContent='Datei wird abgeschlossen …';
+        try {
+          await pending;
+          if (failed) throw new Error('Aufnahme fehlgeschlagen. Freien Speicher prüfen.');
+          await writer.close();
+          show(await handle.getFile());
+        } catch(e) { await writer.abort().catch(()=>{}); info.textContent=e.message; }
+        finally {finish();}
+      };
+      recorder.start(1000);
+      stop.hidden=false;
+      info.textContent='Aufnahme läuft · '+handle.name+' · Vor dem Schliessen stoppen.';
+    } catch(e) {
+      if (writer) await writer.abort().catch(()=>{});
+      finish();
+      info.textContent=e.name==='NotAllowedError'?'Keine Freigabe. LocalVideo.html direkt im Desktop-Browser öffnen.':e.message;
+    }
+  };
+  window.addEventListener('beforeunload',e=>{if(active){e.preventDefault();e.returnValue='';}});
+})();
+</script>
+</html>

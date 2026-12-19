@@ -1,0 +1,136 @@
+<?php
+// Baseline from beta 3.2, commit 16dc3594880fce0264dc192d4e9d8a797a57a1d7.
+$beta = json_decode('{"CameraIP":"","Username":"","Password":"","StreamType":"sub","InstanceStatus":true,"ShowMoveVariables":true,"ShowSnapshots":true,"ShowArchives":true,"ShowTestElements":false,"ShowVisitorElements":false,"EnablePolling":false,"PollingInterval":2,"EnableApiWhiteLed":true,"EnableApiEmail":true,"EnableApiPTZ":false,"EnableApiFTP":true,"EnableApiSensitivity":true,"EnableApiSiren":true,"EnableApiRecord":true,"EnableApiIR":true,"EnableApiPush":true,"EnableFirmwareVariables":true,"UseHttps":false,"EnableApiAutoTracking":false,"MaxArchiveImages":20,"MotionLightEnabled":false,"MotionLightThreshold":30,"MotionLightDelay":120,"MotionLightTarget":0,"MotionLightBrightness":0,"MotionLightUsePerson":false,"MotionLightUseAnimal":false,"MotionLightUseVehicle":false}',true,512,JSON_THROW_ON_ERROR);
+$beta['MotionLightThreshold'] = 30.0;
+$v4 = new Reolink();
+$v4->Create();
+foreach ($beta as $key=>$default) assert($v4->p[$key] === $default, $key);
+foreach (["Create","ApplyChanges","RequestAction","SetInstanceStatus","GetConfigurationForm","FirmwareCheckTimer","ProcessHookData","ResetMoveTimer","Polling","ResetApiCache","GetToken","ExecuteApiRequests","PTZ_SavePreset","PTZ_RenamePreset","PTZ_DeletePreset","PTZ_ListPresets","PTZ_GotoPresetByName","PTZ_GotoPreset","SetMdSensitivity","SetAiSensitivity","SetAutoTracking","SetAutoTrackingType","MessageSink","MotionLightTimer"] as $method) assert(method_exists($v4,$method));
+$source = file_get_contents($root . '/REOCAM/module.php') . file_get_contents($root . '/REOCAM/MotionLighting.php');
+foreach (["Person","Tier","Fahrzeug","Bewegung","Test","Besucher","Push_Besucher","IRLights","WhiteLed","Mode","Bright","EmailNotify","EmailInterval","EmailContent","PushNotify","FTPEnabled","MdDetectionArea","MdSensitivity","AiSensitivityPerson","AiSensitivityVehicle","AiSensitivityAnimal","SirenEnabled","SirenAction","RecEnabled","PTZ_HTML","AutoTracking","AutoTrackPerson","AutoTrackVehicle","AutoTrackAnimal","KameraOnline","FirmwareUpdateAvailable","FirmwareDownloadUrl","MotionLightActive"] as $ident) assert(str_contains($source,$ident));
+assert($module['id'] === '{37A9DF25-CC0D-6EAB-1E0A-18EEB0D09E99}');
+$invoke4 = static fn($fn,...$args) => (new ReflectionMethod($v4,$fn))->invoke($v4,...$args);
+$flags = array_keys(array_filter($beta, static fn($k)=>str_starts_with($k,'EnableApi') || $k==='EnableFirmwareVariables', ARRAY_FILTER_USE_KEY));
+assert(count($flags) === 11);
+for ($mask=0;$mask<2048;$mask++) {
+    foreach ($flags as $i=>$key) $v4->p[$key] = (bool)($mask & (1 << $i));
+    $snapshot = $invoke4('managedOptions');
+    foreach ($flags as $key) assert($snapshot[$key] === $v4->p[$key]);
+    assert(!$snapshot['LocalVideo'] && !$snapshot['ManualRec'] && !$snapshot['ExtendedEvents']);
+}
+$v4->p = array_replace($v4->p,$beta,['CameraIP'=>'camera.local','Username'=>'user','Password'=>'private']);
+$v4->a['ApiToken']='test';
+$v4->a['ApiTokenExpiresAt']=time()+500;
+$v4->a['ManagedOptions']=json_encode($invoke4('managedOptions'));
+assert(count($invoke4('apiGroups',$invoke4('buildApiPollingQueue'))) === 4);
+$v4->p['EnableApiAutoTracking']=$v4->p['EnableApiPTZ']=true;
+assert(count($invoke4('apiGroups',$invoke4('buildApiPollingQueue'))) === 6);
+$v4->p['EnableApiAutoTracking']=$v4->p['EnableApiPTZ']=false;
+$selection=$invoke4('selectionForm');
+assert(!$selection['loadValuesFromConfiguration'] && $selection['columns'][1]['edit']['type']==='CheckBox');
+$rows=array_column($selection['values'],null,'option');
+assert(!isset($rows['ChannelInfo']) && $rows['EnableApiIR']['active'] && !$rows['ManualRec']['active']);
+$stored=array_map(static fn($row)=>['option'=>$row['option'],'active'=>$row['active']],array_reverse($selection['values']));
+$v4->p['ApiSelection']=json_encode($stored);
+assert(!$invoke4('disabledOptions',$invoke4('managedOptions')));
+$invoke4('configureExtras',[]);
+$invoke4('refreshExtras');
+assert(!$queue);
+$v4->RequestAction('ApiHelp','ManualRec');
+assert(str_contains($v4->fields['ApiDetails']['caption'],'SetManualRec'));
+$v4->p['ExperimentalNvr']=true;
+$v4->p['Channel']=2;
+$all=array_column($invoke4('selectionForm')['values'],'option');
+$v4->p['ApiSelection']=json_encode(array_map(static fn($key)=>['option'=>$key,'active'=>$key!=='EnableApiFTP'],$all));
+assert(!$invoke4('selected','EnableApiFTP') && $v4->p['EnableApiFTP']);
+assert(isset($invoke4('disabledOptions',$invoke4('managedOptions'))['EnableApiFTP']));
+$invoke4('configureExtras',[]);
+assert(str_contains($values['LocalVideo'],'getDisplayMedia'));
+$node4 = static fn($name,$params)=>['code'=>0,'value'=>[$name=>['channel'=>2]+$params]];
+foreach ([
+    ['ManualRec','Rec','enable',0,1,true,'SetManualRec'],
+    ['Volume','AudioCfg','volume',20,55,55,'SetAudioCfg'],
+    ['RecordAudio','Enc','audio',0,1,true,'SetEnc'],
+    ['DayNight','Isp','dayNight','Auto','Black&White',2,'SetIsp'],
+    ['PowerLed','PowerLed','state','Off','On',1,'SetPowerLed'],
+    ['Guard','PtzGuard','benable',0,1,true,'SetPtzGuard']
+] as [$key,$name,$field,$old,$target,$input,$cmd]) {
+    $extra=match($key) {
+        'Guard'=>['bexistPos'=>1,'timeout'=>45],
+        'RecordAudio'=>['mainStream'=>['bitRate'=>1024]],
+        'DayNight'=>['rotation'=>1],
+        default=>[]
+    };
+    $queue=[$node4($name,[$field=>$old]+$extra),$success,$node4($name,[$field=>$target]+$extra)];
+    $v4->RequestAction($key,$input);
+    assert(!$queue && $values[$key] === $input, $key);
+    $write=$calls[count($calls)-2][0];
+    assert($write['cmd']===$cmd && $write['param'][$name]['channel']===2 && $write['param'][$name][$field]===$target);
+    if ($key==='Guard') assert($write['param'][$name]['cmdStr']==='setPos' && !isset($write['param'][$name]['bSaveCurrentPos']));
+    if ($key==='ManualRec') assert($write['param']['Rec']['duration']===600);
+    if ($key==='RecordAudio') assert($write['param']['Enc']['mainStream']['bitRate']===1024);
+}
+$queue=[$node4('Rec',['enable'=>1]),$success,$node4('Rec',['enable'=>0])];
+assert($invoke4('writeExtra','ManualRec',false) && !isset($calls[count($calls)-2][0]['param']['Rec']['duration']));
+$queue=[$node4('AudioCfg',['volume'=>20]),$success,$node4('AudioCfg',['volume'=>20])];
+assert(!$invoke4('writeExtra','Volume',35) && $values['Volume']===20);
+assert(!$invoke4('writeExtra','Volume',101));
+$queue=[['code'=>0,'value'=>['PowerLed'=>['channel'=>3,'state'=>'Off']]]];
+assert(!$invoke4('writeExtra','PowerLed',1) && !$queue);
+$queue=[$node4('PtzGuard',['bexistPos'=>0,'benable'=>0])];
+assert(!$invoke4('writeExtra','Guard',true) && !$queue);
+$queue=[$node4('WhiteLed',['mode'=>1])+['range'=>['WhiteLed'=>['mode'=>[0,1,3]]]], $success,
+    $node4('WhiteLed',['mode'=>3])+['range'=>['WhiteLed'=>['mode'=>[0,1,3]]]]];
+assert($invoke4('writeExtra','LedProgram',3));
+$queue=[['code'=>0,'value'=>['HddInfo'=>[['capacity'=>1000,'size'=>250,'mount'=>1]]]],
+    ['code'=>0,'value'=>['wifiSignal'=>3]],$node4('Battery',['batteryPercent'=>82]),
+    ['code'=>0,'value'=>['typeInfo'=>'RLC-810A','boardInfo'=>'board','firmVer'=>'3.x']],
+    ['code'=>0,'value'=>['PushCfg'=>['enable'=>1]]]];
+foreach (['Storage','Wifi','Battery','ChannelInfo','PushConfig'] as $key) assert($invoke4('readExtra',$key)!==null);
+assert(str_contains($values['Storage'],'75 %') && $values['Wifi']===3 && $values['Battery']===82);
+assert($v4->DiscoveryModels()[2]==='RLC-810A' && str_contains($values['ChannelInfo'],'3.x'));
+assert($values['PushConfig'] === true);
+$v4->p['ShowVisitorElements']=true;
+$v4->p['ShowSnapshots']=false;
+$v4->p['EventMode']='poll';
+$queue=[['code'=>0,'value'=>['channel'=>2,'md'=>['alarm_state'=>1],'visitor'=>['alarm_state'=>1],
+    'ai'=>['people'=>['support'=>1,'alarm_state'=>1]]]]];
+$v4->Polling();
+assert(!$queue && end($calls)[0]['cmd']==='GetEvents' && end($calls)[0]['param']['channel']===2);
+assert($v4->GetBuffer('Detection_POLLING_Besucher')==='1' && $v4->GetBuffer('Detection_POLLING_Bewegung')==='1');
+$queue=[['code'=>1],$on,$on];
+$v4->Polling();
+$v4->Polling();
+assert(!$queue && end($calls)[0]['cmd']==='GetAiState');
+
+
+$v4->p['ShowVisitorElements']=false;
+$v4->p['ShowArchives']=false;
+$v4->p['ShowSnapshots']=false;
+$v4->p['ExperimentalNvr']=false;
+$queue=[['code'=>0,'value'=>['DevInfo'=>['model'=>'Reolink Video Doorbell WiFi']]]];
+$invoke4('apiGetDevInfoCached',true);
+assert($invoke4('visitorEnabled') && isset($v4->registered['Besucher']) && $values['Push_Besucher']);
+$v4->RequestAction('Push_Besucher',false);
+$invoke4('detectDoorbell','Reolink Video Doorbell PoE');
+assert(!$values['Push_Besucher']);
+$v4->p['ExperimentalNvr']=true;
+assert(!$invoke4('visitorEnabled'));
+$queue=[['code'=>0,'value'=>['status'=>[['channel'=>2,'online'=>1,'typeInfo'=>'Video Doorbell PoE']]]]];
+$invoke4('readNvrChannels');
+assert($invoke4('visitorEnabled') && !$values['Push_Besucher']);
+$v4->p['Channel']=3;
+assert(!$invoke4('visitorEnabled'));
+$v4->RequestAction('PreviewEvents','tcp');
+assert(!isset($v4->fields['ShowTestElements']));
+$v4->p['ExperimentalNvr']=false;
+$v4->RequestAction('PreviewEvents','webhook');
+assert($v4->fields['ShowTestElements']['visible']);
+$v4->RequestAction('PreviewEvents','tcp');
+assert(!$v4->fields['ShowTestElements']['visible']);
+
+assert($upgrade->t['ApiRequestTimer'] === 5000 && !str_contains($form,'ApiInterval'));
+assert(in_array('Bewegungserkennung',array_column($elements,'caption'),true));
+assert(in_array('Lichtsteuerung',array_column($elements,'caption'),true));
+assert(!in_array('Sicherheit und Intervalle',array_column($elements,'caption'),true));
+echo "4.0 features and beta 3.2 compatibility checks passed\n";

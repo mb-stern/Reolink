@@ -80,6 +80,7 @@ trait ReolinkEvents
         $this->UpdateFormField('EventStatus', 'visible', !$retry && $mode === 'tcp');
         if (!$this->ReadPropertyBoolean('ExperimentalNvr')) {
             $this->UpdateFormField('WebhookFull', 'visible', $mode === 'webhook');
+            $this->UpdateFormField('ShowTestElements','visible',$mode === 'webhook');
             $this->UpdateFormField('SendWebhook', 'visible', $mode === 'webhook');
             $this->UpdateFormField('WebhookResult', 'visible', false);
         }
@@ -335,7 +336,7 @@ trait ReolinkEvents
             if ($new && isset($names[$type])) $observed[$type] = $names[$type];
             if ($type === 'visitor') {
                 $switch = @$this->GetIDForIdent('Push_Besucher');
-                if (!$this->ReadPropertyBoolean('ShowVisitorElements') || ($switch && !GetValue($switch))) continue;
+                if (!$this->visitorEnabled() || ($switch && !GetValue($switch))) continue;
             }
             // A short alarm may already have ended before the next timer tick.
             $this->updateDetectionState($type, (int)($new || ($state && time() - $row['seen'] <= 10)), 'TCP');

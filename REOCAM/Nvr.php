@@ -19,7 +19,7 @@ trait ReolinkNvr
                 ['type' => 'Label', 'caption' => 'Die Kameraschalter steuern nur den gewählten Kanal. Ein ausgeschalteter Hauptschalter kann alle Kanäle blockieren.'],
                 ['type' => 'CheckBox', 'name' => 'EnableNvrWrites', 'caption' => 'Rekorderweite Änderungen über diese Instanz erlauben'],
                 ['type' => 'Label', 'caption' => 'Gilt für NVR-Hauptschalter, E-Mail-Intervall und E-Mail-Inhalt. Nur in einer Instanz je Rekorder freigeben.'],
-                ['type' => 'CheckBox', 'name' => 'EnableFirmwareVariables', 'caption' => 'Firmware des Rekorders anzeigen']
+
             ]
         ]];
     }
@@ -27,7 +27,7 @@ trait ReolinkNvr
     private function registerRecorderSwitches(array $disabled = []): void
     {
         foreach (self::NVR_SWITCHES as $domain => [$local, $global, $title]) {
-            if (!$this->ReadPropertyBoolean('ExperimentalNvr') || !$this->ReadPropertyBoolean(self::API_DEFS[$domain]['prop'])) {
+            if (!$this->ReadPropertyBoolean('ExperimentalNvr') || !$this->selected(self::API_DEFS[$domain]['prop'])) {
                 if (isset($disabled['ExperimentalNvr']) || isset($disabled[self::API_DEFS[$domain]['prop']])) {
                     $this->UnregisterVariableIfExists($global);
                 }
@@ -99,7 +99,7 @@ trait ReolinkNvr
     {
         $local = self::NVR_SWITCHES[$domain][0] ?? 'SirenEnabled';
         $global = $ident !== $local;
-        if (!$this->ReadPropertyBoolean(self::API_DEFS[$domain]['prop'])) return false;
+        if (!$this->selected(self::API_DEFS[$domain]['prop'])) return false;
         if ($global && !$this->ReadPropertyBoolean('EnableNvrWrites')) {
             $this->dbg('NVR', 'Rekorderweite Änderung gesperrt');
             return false;
@@ -181,6 +181,12 @@ trait ReolinkNvr
                 && in_array($node[$domain === 'alarm' ? 'enable' : 'scheduleEnable'] ?? null, [0, 1], true);
         }
         if ($global) return false;
+        foreach (self::EXTRA as $key=>[, $nodeName, $field, $write]) {
+            if ($cmd !== $write || $write === null || $key === 'LedProgram') continue;
+            $body = $param[$nodeName] ?? null;
+            return $this->selected($key) && count($param) === 1 && is_array($body)
+                && ($body['channel'] ?? null) === $this->channel() && isset($body[$field]);
+        }
         $body = match ($cmd) {
             'SetWhiteLed' => $param['WhiteLed'] ?? [],
             'SetIrLights' => $param['IrLights'] ?? [],

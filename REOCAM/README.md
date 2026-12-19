@@ -9,7 +9,7 @@
 6. [WebFront](#6-webfront)  
 7. [Webhook](#7-webhook)  
 8. [Erweiterte Instanzfunktionen](#8-erweiterte-instanzfunktionen)  
-9. [Bewegungsmelder / Lichtsteuerung](#9-bewegungsmelder--lichtsteuerung)  
+9. [Lichtsteuerung](#9-lichtsteuerung)  
 10. [Versionen](#10-versionen)  
 11. [Lizenz](#11-lizenz)
 
@@ -48,7 +48,7 @@ Die Webhook-Funktion erlaubt es, Ereignisse der Kamera (z. B. Bewegung, Person, 
 |--------|----------|-----------|
 | Reolink Duo 2 | ✅ | Voll unterstützt |
 | Reolink RLC-810A | ✅ | Empfohlen |
-| Reolink Doorbell | ✅ | Besucher-Erkennung aktivierbar |
+| Reolink Doorbell | ✅ | Besuchervariable bei erkanntem Modell automatisch aktiv |
 | Reolink E1 Outdoor | ⚠️ | Nur bestimmte Hardware-Revisionen |
 | Reolink RLC-520A | ✅ | Voll unterstützt |
 | Reolink E1 Zoom | ✅ | Unterstützt PTZ |
@@ -101,15 +101,15 @@ Das Modul kann direkt über den **IP-Symcon Module Store** installiert werden.
 | **Benutzername** | Benutzername für den Zugriff. |
 | **Passwort** | Passwort des lokalen Gerätekontos. |
 | **Stream-Typ** | Auswahl zwischen *Mainstream* und *Substream*. Achtung: *Mainstream* ist oft H.265-codiert und kann von IP-Symcon nicht direkt angezeigt werden. |
-| **API-Funktionen** | Aktivieren der API-Funktionen für LED-Scheinwerfer, IR-Beleuchtung, E-Mail Alarm und PTZ-Steuerung, FTP-Upload, Sirene, Kameraaufzeichnung und Sensitivität der Bewegungserkennung. Eine Rücksetzung des API-Versins Cache ist möglich, falls die Firmware der Kamera nach einem Update die neue API unterstützt|
+| **API-Funktionen** | Gewünschte Funktionen auswählen. Eine Zeile zeigt weitere Informationen an. Unter **Technische Details** stehen Befehlsvarianten und API-Cache. |
 | **Ereignisempfang** | Oben im Formular TCP-Push, Webhook oder Polling wählen. Bei Polling erscheint das Intervall, bei Webhook der Pfad und **Webhook an Kamera senden**. NVR-Kanäle bieten TCP-Push und Polling. |
 | **Intelligente Bewegungserkennung** | Erstellt Variablen für Personen, Tiere, Fahrzeuge, Bewegung und Besucher. |
 | **Schnappschüsse anzeigen** | Zeigt den letzten Schnappschuss jeder Erkennungsart. |
 | **Bildarchive anzeigen** | Erstellt Archive mit Schnappschüssen; Anzeige über separate Verlinkung im WebFront. |
 | **Anzahl Archivbilder** | Maximale Bildanzahl pro Archiv (Standard 20). |
-| **Test-Elemente anzeigen** | Fügt Test-Variablen und Test-Snapshots hinzu (nur zur Diagnose). |
-| **Besucher-Erkennung** | Aktiviert Klingel-Erkennung (nur Doorbell-Modelle). |
-| **Zusätzlichen Bewegungsmelder aktivieren** | Aktiviert die zusätzliche Lichtsteuerung. Die normale Kamera-Erkennung bleibt davon unabhängig. |
+| **Webhook-Test anzeigen** | Nur für den Testalarm der Webhook-Funktion. Für TCP-Push eine echte Erkennung auslösen. |
+| **Besuchererkennung manuell aktivieren** | Bei einem erkannten Doorbell-Modell erstellt das Modul die Besuchervariable automatisch. Der Schalter bleibt für Geräte ohne eindeutige Modellangabe verfügbar. |
+| **Lichtsteuerung aktivieren** | Aktiviert die zusätzliche Lichtsteuerung. Die normale Kamera-Erkennung bleibt davon unabhängig. |
 | **Mensch / Tier / Fahrzeug als Auslöser** | Legt fest, welche Erkennungsarten die Lichtsteuerung auslösen dürfen. Mehrere Arten können kombiniert werden. |
 | **Schaltvariable** | Boolean-Variable mit Standardaktion oder Aktionsskript. Sie wird über `RequestAction` ein- und ausgeschaltet. |
 | **Helligkeitsvariable** | Numerische Variable eines Helligkeitssensors in lux. |
@@ -117,6 +117,27 @@ Das Modul kann direkt über den **IP-Symcon Module Store** installiert werden.
 | **Nachlaufzeit** | Zeit seit der letzten passenden Erkennung bis zum Ausschalten. Standard: 120 Sekunden. |
 
 ---
+
+### Optionale Funktionen
+
+Unter **API-Funktionen** die gewünschten Einträge aktivieren und übernehmen. Das Modul legt die zusätzlichen Gerätevariablen nach einer verwertbaren Leseantwort an. Eine fehlende Antwort wird nach fünf Minuten erneut geprüft. Schreibbefehle werden zurückgelesen. Die Verfügbarkeit hängt von Gerät, Firmware und Benutzerrechten ab.
+
+| Funktion | Bedeutung |
+|---|---|
+| Manuelle Aufnahme | `GetManualRec` und `SetManualRec` starten oder stoppen eine Aufnahme auf der Kamera oder dem NVR. Beim Start werden 600 Sekunden angefordert. Der Zeitplan bleibt unverändert. |
+| Lautsprecher und Tonaufnahme | `GetAudioCfg` steuert die Lautstärke bei unterstützter CGI-Schnittstelle. `GetEnc` und `SetEnc` schalten die Audiospur des Kamerastreams. |
+| Tag und Nacht | `GetIsp` und `SetIsp` wählen Automatik, Farbe oder Schwarzweiss. |
+| Status-LED und Lichtprogramme | Die Betriebsanzeige nutzt `GetPowerLed`. Zusätzliche Scheinwerfermodi erscheinen nur bei explizit gemeldeter Modusliste. |
+| PTZ-Rückkehr | `SetPtzGuard` schaltet die automatische Rückkehr zu einer zuvor in Reolink gespeicherten Ruheposition. |
+| Speicher, WLAN und Push-Status | Nur lesend. Zeigt Datenträgerstatus, Belegung, den unveränderten WLAN-Signalwert und den geräteweiten Push-Status an. Bei NVRs betreffen diese Angaben den Rekorder. |
+| Akku und NVR-Kamera | `GetBatteryInfo` liefert den Akkustand. `GetChnTypeInfo` ergänzt Modell, Hardware und Firmware des ausgewählten Kanals. |
+| Ereignisse | Bei Polling oder TCP-Ausfall liest `GetEvents` auch allgemeine Bewegung und Klingeln, soweit verfügbar. Fehlen KI-Daten, verwendet das Modul `GetAiState`. Bei aktivem TCP-Abo läuft keine dieser Ereignisabfragen. |
+
+### Videospeicher
+
+**Manuelle Aufnahme** benötigt eine geeignete SD-Karte oder Speicher im Rekorder. Symcon sendet nur den Steuerbefehl. Die getrennten Einstellungen für Schnappschüsse und Bildarchive belegen weiterhin Speicher auf dem Symcon-Server, wenn sie eingeschaltet sind.
+
+**Video am Visu-PC** öffnet eine vom Benutzer gewählte lokale Videodatei. Für eine lokale Aufnahme [LocalVideo.html](LocalVideo.html) auf den PC herunterladen und in einem aktuellen Desktop-Browser mit Dateisystemzugriff öffnen, etwa Chrome oder Edge. Eine neue WebM-Datei auswählen, dann **Fenster aufnehmen** und nur das Fenster mit dem Livebild freigeben. Zum Abschliessen **Aufnahme stoppen** wählen. Die Aufnahme enthält das sichtbare Fenster ohne Ton. Sie ist keine automatische Kopie des RTSP-Originalstreams. Die Videodaten werden lokal in die Datei geschrieben. Eingebettete Ansichten können Dateizugriff oder Fensterfreigabe blockieren. Dann die HTML-Datei separat verwenden.
 
 ### Reolink Discovery
 
@@ -191,15 +212,17 @@ Das Debugfenster der Kamera öffnen und ein Ereignis auslösen. Die Ausgabe unte
 
 Gleichbleibende Zustandsmeldungen werden für fünf Minuten zusammengefasst. Die Kamera-Instanz gibt keine TCP-Rohdaten aus. Vor dem Teilen von Protokollen auch den Debug des separaten Client Socket auf vertrauliche Inhalte prüfen.
 
-### Sicherheit und Intervalle
+### Technische Einstellungen
+
+Bei Bedarf unter **API-Funktionen → Technische Details → Erweiterte Einstellungen** öffnen.
 
 - **Alarm-Webhooks** bleiben bei leerem Schlüssel aus Kompatibilitätsgründen offen. Einen langen zufälligen Schlüssel hinterlegen und denselben Wert als Header `X-Reolink-Key` oder URL-codiert als `?key=…` an den angezeigten Pfad anhängen. Header bevorzugen, da URLs in Protokollen landen können. Den Hook nur über vertrauenswürdige Netze oder einen abgesicherten HTTPS-Zugang bereitstellen.
 - **PTZ** verwendet einen eigenen zufälligen Schlüssel, den die HTML-Steuerung mit POST im Header `X-Reolink-PTZ` übermittelt. Alte GET-Aufrufe sind gesperrt. Lesezugriff auf das PTZ-HTML nur berechtigten Personen geben.
 - **HTTPS** am Gerät einschalten und die Zertifikatsprüfung aktivieren, sobald der Kameraname und die Zertifikatskette zum Vertrauensspeicher des Symcon-Servers passen. Die Prüfung ist wegen bestehender selbstsignierter Zertifikate standardmässig aus. RTSP enthält weiterhin Zugangsdaten.
 - **Snapshots** verwenden standardmässig den Sitzungstoken. Die Option für ältere Firmware überträgt Benutzer und Passwort in der Adresse. Nur bei Bedarf aktivieren. Das Archiv übernimmt dasselbe JPEG. Die Bildsperre gilt je Ereignistyp und ist ab Werk ausgeschaltet.
 - **Nachlaufzeit** für Erkennungen ab Werk 5 Sekunden. Beim Polling gilt mindestens das Doppelte des Polling-Intervalls plus eine Sekunde, damit ein einzelner ausgefallener Abruf die Anzeige nicht unterbricht. Die Lichtsteuerung hat eine eigene Nachlaufzeit.
-- **API-Intervall** ab Werk 5 Sekunden je Gruppe. Bis zu drei benachbarte einfache Lesebefehle werden zusammengefasst. Wert 1 deaktiviert die Bündelung. Bei unvollständigen Antworten fällt das Modul für zehn Minuten auf Einzelabrufe zurück. KI-Polling und komplexe Funktionen wie Sensitivität sind separat.
-- **API-Funktionen** enthält die Tabelle „Erkannte API-Funktionen“. **Bestätigt** bedeutet, dass eine Leseabfrage erfolgreich war. **Gemeldet** beruht auf der Geräteauskunft (`GetAbility`). **Unbekannt** bedeutet, dass ein Nachweis fehlt. Die Schalter bleiben bedienbar.
+- **API-Intervall** fest auf fünf Sekunden eingestellt. Pro Durchlauf wird eine Gruppe mit standardmässig bis zu drei einfachen Lesebefehlen und höchstens eine fällige Zusatzfunktion abgefragt. Vier Gruppen brauchen regulär 20 Sekunden, sechs Gruppen 30 Sekunden. Bei laufender API-Abfrage wird der nächste reguläre Timeraufruf übersprungen. Im Debug meldet das Modul die tatsächliche Rundendauer höchstens einmal in fünf Minuten. Die Variable „API-Antwortzeit (ms)“ misst eine einzelne Anfrage. Bei unvollständigen Antworten fällt das Modul für zehn Minuten auf Einzelabrufe zurück. KI-Polling und komplexe Funktionen wie Sensitivität sind separat.
+- **API-Funktionen** enthält die Tabelle „Erkannte API-Funktionen“. **Bestätigt** bedeutet, dass eine Leseabfrage erfolgreich war. **Gemeldet** beruht auf der Geräteauskunft (`GetAbility`). **Unbekannt** bedeutet, dass ein Nachweis fehlt. Die Verfügbarkeit einzelner Schreibbefehle kann davon abweichen.
 - **Variante** zeigt die pro Funktion gewählte Befehlsfamilie. Das Modul prüft zuerst **V20**, auch bei `scheduleVersion = 0`. Scheitert der Leseversuch, folgt **Legacy**. Erst ein erfolgreicher Leseversuch legt die Variante fest. **Standard** steht für einen festen Befehl. Bei **Offen** bleiben beide Befehle ungeklärt.
 - **Lesen** und **Schreiben** zeigen die zugehörigen API-Befehle. Bei der MD-Sensitivität heissen sie beispielsweise `GetMdAlarm` und `SetMdAlarm` oder bei Legacy `GetAlarm` und `SetAlarm`. Die Prüfung führt keine Schreibbefehle aus und bestätigt keine Schreibrechte. Für PTZ zeigt die Tabelle die Preset-Befehle. Bewegungen verwenden `PtzCtrl`.
 - Beim Verbinden und beim Öffnen der Konfiguration prüft das Modul fehlende Einträge im Hintergrund. Die Tabelle aktualisiert sich automatisch. Auch für deaktivierte Funktionen werden Lesebefehle gesendet, ohne die Funktion einzuschalten. Bestätigte Ergebnisse gelten bis zu 24 Stunden. Für offene Einträge gilt eine Wartezeit von fünf Minuten zwischen automatischen Prüfläufen. „API-Cache zurücksetzen und neu prüfen“ startet eine neue Prüfung.
@@ -260,7 +283,7 @@ Symcon registriert den lokalen Empfangspfad beim Erstellen der Instanz. Die Kame
 3. Ist die Liste nicht verfügbar oder der Pfad schon belegt, die Konfiguration am Gerät prüfen. Je nach Modell im Browser unter **Push-Benachrichtigungen → Webhook** oder in der App den vollständigen Link mit Standardinhalt eintragen. Push, Ereignistypen und Zeitplan am Gerät kontrollieren.
 4. Testmeldung auslösen und anschliessend eine echte Erkennung prüfen. Der gespeicherte Eintrag allein bestätigt die Zustellung noch nicht.
 
-**Optionaler Schlüssel** — Unter **Sicherheit und Intervalle** kann ein Schlüssel hinterlegt werden. Die Schaltfläche verwendet die lokale HTTP-Adresse und hängt den gespeicherten Schlüssel URL-codiert als `?key=…` an. Er ist auf dem Gerät und möglicherweise in Protokollen sichtbar. Nur im vertrauenswürdigen Netz verwenden. Für eine abweichende Adresse oder einen HTTPS-Rückruf den Eintrag manuell konfigurieren. Die automatische HTTPS-Prüfung betrifft die Verbindung von Symcon zur Kamera.
+**Optionaler Schlüssel** — Unter **API-Funktionen → Technische Details → Erweiterte Einstellungen** kann ein Schlüssel hinterlegt werden. Die Schaltfläche verwendet die lokale HTTP-Adresse und hängt den gespeicherten Schlüssel URL-codiert als `?key=…` an. Er ist auf dem Gerät und möglicherweise in Protokollen sichtbar. Nur im vertrauenswürdigen Netz verwenden. Für eine abweichende Adresse oder einen HTTPS-Rückruf den Eintrag manuell konfigurieren. Die automatische HTTPS-Prüfung betrifft die Verbindung von Symcon zur Kamera.
 
 ---
 
@@ -272,13 +295,13 @@ Symcon registriert den lokalen Empfangspfad beim Erstellen der Instanz. Die Kame
 
 ---
 
-## 9. Bewegungsmelder / Lichtsteuerung
+## 9. Lichtsteuerung
 
 Die zusätzliche Bewegungsmelder-/Lichtsteuerung verwendet die vorhandenen Erkennungen der Reolink-Kamera, um eine beliebige Boolean-Schaltvariable in IP-Symcon zu steuern. Die bestehende Kamera-Erkennung, die Rücksetztimer, Schnappschüsse und Archive bleiben unverändert.
 
 ### Einrichtung
 
-1. **Zusätzlichen Bewegungsmelder aktivieren** einschalten.
+1. **Lichtsteuerung aktivieren** einschalten.
 2. Gewünschte Auslöser **Mensch**, **Tier** und/oder **Fahrzeug** auswählen. Die entsprechenden Erkennungsvariablen der Kamera müssen in der Modulkonfiguration aktiviert sein.
 3. Eine **Boolean-Schaltvariable** mit Standardaktion oder Aktionsskript auswählen.
 4. Optional eine numerische **Helligkeitsvariable** in lux auswählen und den gewünschten Schwellwert festlegen. Bei **Kein(e)** entfällt die Helligkeitsprüfung; der Schwellwert wird ignoriert.
@@ -307,7 +330,11 @@ Die Boolean-Variable **Bewegungsmelder aktiv** ist nur eine Statusanzeige. Sie z
 
 ## 10. Versionen
 
-### Version 3.3 (development)
+### Version 4.0 (development)
+- Manuelle Aufnahme am Gerät, Tonaufnahme, Lautstärke, Status-LED, Lichtprogramme, Tag-/Nachtmodus und PTZ-Rückkehr ergänzt.
+- Speicher, WLAN, Akku und geräteweiten Push-Status anzeigen. Am NVR stehen Kameramodell, Hardware und Firmware pro Kanal zur Verfügung.
+- Erweiterte Ereignisabfrage für Bewegung, Personen, Tiere, Fahrzeuge und Besucher. Doorbell-Modelle aktivieren die Besuchervariable automatisch.
+- Lokale Wiedergabe und Fensteraufnahme auf dem Visu-PC ergänzt.
 
 - Experimenteller TCP-Ereignisempfang für Direktkameras und NVR-Kanäle mit Portprüfung und automatischem KI-Polling als Rückfall.
 
