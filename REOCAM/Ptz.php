@@ -268,8 +268,11 @@ trait ReolinkPtz
         $known = $this->getPtzStyle();
         $order = $known ? [$known, ($known === 'flat' ? 'nested' : 'flat')] : ['flat','nested'];
 
+        // Read style is not a reliable hint for a different write command.
+        if (in_array($cmd, ['SetPtzPreset', 'StartZoomFocus'], true)) $order = ['nested', 'flat'];
+        if ($cmd === 'PtzCtrl') $order = ['flat', 'nested'];
         foreach ($order as $mode) {
-            $payload = [[ 'cmd' => $cmd, 'param' => ($mode === 'flat') ? $body : [$nestedKey => $body] ]];
+            $payload = [[ 'cmd' => $cmd, 'action' => $cmd === 'GetZoomFocus' ? 1 : 0, 'param' => ($mode === 'flat') ? $body : [$nestedKey => $body] ]];
             $resp = $this->apiCall($payload, 'PTZ', /*suppress*/ true);
             if (is_array($resp) && (($resp[0]['code'] ?? -1) === 0)) {
                 if ($known !== $mode) $this->setPtzStyle($mode);
@@ -387,20 +390,19 @@ trait ReolinkPtz
         $zoom = is_array($zf) ? ($zf['zoom'] ?? $zf['Zoom'] ?? null) : null;
         if (!is_array($zoom)) return null;
         $pos = (int)($zoom['pos'] ?? $zoom['Pos'] ?? 0);
-        $min = (int)($zoom['min'] ?? $zoom['Min'] ?? 0);
-        $max = (int)($zoom['max'] ?? $zoom['Max'] ?? 10);
+        $range = $res[0]['range']['ZoomFocus']['zoom']['pos'] ?? [];
+        $min = (int)($range['min'] ?? $zoom['min'] ?? $zoom['Min'] ?? 0);
+        $max = (int)($range['max'] ?? $zoom['max'] ?? $zoom['Max'] ?? max(10, $pos));
+        if ($min < 0 || $max < $min) return null;
         return ['pos'=>$pos, 'min'=>$min, 'max'=>$max];
     }
 
     private function setZoomPos(int $pos): bool
     {
-        $info = $this->getZoomInfo() ?: ['min'=>0, 'max'=>10];
+        $info = $this->getZoomInfo();
+        if (!$info) return false;
         $min = (int)$info['min']; $max = (int)$info['max'];
-        $p = max($min, min($max, $pos));
-        $sendPos = $p;
-        if ($max > 10) {
-            $sendPos = (int)round(($p - $min) * 10 / max(1, $max - $min));
-        }
+        $sendPos = max($min, min($max, $pos));
         $res = $this->postCmdDual('StartZoomFocus', ['channel'=>0, 'op'=>'ZoomPos', 'pos'=>$sendPos], 'ZoomFocus', /*suppress*/ true);
         return is_array($res) && (($res[0]['code'] ?? -1) === 0);
     }
@@ -431,8 +433,7 @@ trait ReolinkPtz
     public function PTZ_SavePreset(int $id, ?string $name=null): bool
     {
         if (!$this->apiEnsureToken()) return false;
-        $ok = $this->ptzSetPreset($id);
-        if ($ok && $name) { $this->ptzRenamePreset($id, $name); }
+        $ok = $this->ptzSetPreset($id, $name);
         if ($ok) {
             $this->WriteAttributeString("PtzPresetsCache", "");   
             $this->CreateOrUpdatePTZHtml(true);                   
@@ -472,22 +473,7 @@ trait ReolinkPtz
             $n = preg_replace('/[^\p{L}\p{N}\s\-\_\.]/u', '', $nameForCreate);
             $entry['name'] = mb_substr($n, 0, 32, 'UTF-8');
         }
-        $ok = is_array($this->postCmdDual(
-            'SetPtzPreset',
-            ['channel'=>0, 'table'=>[ $entry ]],
-            'PtzPreset', 
-            true
-        ));
-        
-        if (!$ok) {
-            $flat = ['channel'=>0, 'id'=>$id, 'enable'=>1] + (isset($entry['name'])?['name'=>$entry['name']]:[]);
-            $ok = is_array($this->postCmdDual(
-                'SetPtzPreset',
-                $flat,
-                'PtzPreset',
-                true
-            ));
-        }
+        $ok = is_array($this->postCmdDual('SetPtzPreset', ['channel'=>0] + $entry, 'PtzPreset', true));
         if (!$ok) $this->dbg('PTZ/SetPtzPreset', 'Fehlgeschlagen', $entry);
         return (bool)$ok;
     }
@@ -498,45 +484,14 @@ trait ReolinkPtz
         $name = preg_replace('/[^\p{L}\p{N}\s\-\_\.]/u', '', $name);
         $name = mb_substr($name, 0, 32, 'UTF-8');
 
-        $ok = is_array($this->postCmdDual(
-            'SetPtzPreset',
-            ['channel'=>0, 'table'=>[ ['id'=>$id, 'name'=>$name] ]],
-            'PtzPreset', 
-            true
-        ));
-        if (!$ok) {
-            $ok = is_array($this->postCmdDual(
-                'SetPtzPreset',
-                ['channel'=>0, 'id'=>$id, 'name'=>$name],
-                'PtzPreset', 
-                true
-            ));
-        }
-    
-        if (!$ok) {
-            $ok = is_array($this->postCmdDual('PtzPreset', ['channel'=>0,'id'=>$id,'name'=>$name,'cmd'=>'SetName'], 'PtzPreset', true))
-            ?: is_array($this->postCmdDual('PtzCtrl',   ['channel'=>0,'op'=>'SetPresetName','id'=>$id,'name'=>$name], 'PtzCtrl', true));
-        }
+        $ok = is_array($this->postCmdDual('SetPtzPreset', ['channel'=>0, 'id'=>$id, 'name'=>$name], 'PtzPreset', true));
         if (!$ok) $this->dbg('PTZ/Rename', 'Fehlgeschlagen', ['id'=>$id,'name'=>$name]);
         return (bool)$ok;
     }
 
     
     private function ptzClearPreset(int $id): bool {
-        $ok = is_array($this->postCmdDual(
-            'SetPtzPreset',
-            ['channel'=>0, 'table'=>[ ['id'=>$id, 'enable'=>0, 'name'=>''] ]],
-            'PtzPreset',   
-            true
-        ));
-        if (!$ok) {
-            $ok = is_array($this->postCmdDual(
-                'SetPtzPreset',
-                ['channel'=>0, 'id'=>$id, 'enable'=>0, 'name'=>''],
-                'PtzPreset', 
-                true
-            ));
-        }
+        $ok = is_array($this->postCmdDual('SetPtzPreset', ['channel'=>0, 'id'=>$id, 'enable'=>0, 'name'=>''], 'PtzPreset', true));
         if (!$ok) $this->dbg('PTZ/Clear', 'enable=0 fehlgeschlagen', ['id'=>$id]);
         return (bool)$ok;
     }

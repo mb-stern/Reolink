@@ -65,7 +65,7 @@ class Reolink extends IPSModuleStrict
             'setLegacy'  => 'SetAudioAlarm',
             'node'       => 'Audio',
             'actionGet'  => 1,
-            'actionSet'  => 1,
+            'actionSet'  => 0,
             'paramGet'   => ['channel' => 0],
             'versioned'  => true,
         ],
@@ -176,7 +176,7 @@ class Reolink extends IPSModuleStrict
             'PushNotify' => ['paths' => [['enable'], ['schedule', 'enable']], 'type' => 'bool'],
         ],
         'aiCfg' => [
-            'AutoTracking'     => ['paths' => [['aiTrack'], ['bSmartTrack']], 'type' => 'bool'],
+            'AutoTracking'     => ['paths' => [['bSmartTrack'], ['aiTrack']], 'type' => 'bool'],
             'AutoTrackPerson'  => ['paths' => [['trackType', 'people']],     'type' => 'bool'],
             'AutoTrackVehicle' => ['paths' => [['trackType', 'vehicle']],    'type' => 'bool'],
             'AutoTrackAnimal'  => ['paths' => [['trackType', 'dog_cat']],    'type' => 'bool'],
@@ -194,18 +194,16 @@ class Reolink extends IPSModuleStrict
             'Bright'   => ['payloads' => [[['bright']]], 'type' => 'int'],
         ],
         'email' => [
-            'EmailNotify'   => ['payloads' => [[['enable']], [['schedule', 'enable']]], 'type' => 'bool'],
-            'EmailInterval' => ['payloads' => [[['interval']]],                         'type' => 'emailIntervalString'],
-            'EmailContent'  => ['method' => 'apiWriteEmailContentPayloads'],
+            'EmailNotify'   => ['payloads' => [[['enable']]], 'type' => 'bool'],
         ],
         'ftp' => [
-            'FTPEnabled' => ['payloads' => [[['enable']], [['schedule', 'enable']]], 'type' => 'bool'],
+            'FTPEnabled' => ['payloads' => [[['enable']]], 'type' => 'bool'],
         ],
         'alarm' => [
             'SirenEnabled' => ['payloads' => [[['enable']]], 'type' => 'bool'],
         ],
         'record' => [
-            'RecEnabled' => ['payloads' => [[['enable']], [['schedule', 'enable']]], 'type' => 'bool'],
+            'RecEnabled' => ['payloads' => [[['enable']]], 'type' => 'bool'],
         ],
         'ir' => [
             'IRLights' => ['payloads' => [[['state']]], 'type' => 'irModeString'],
@@ -326,6 +324,7 @@ class Reolink extends IPSModuleStrict
         $this->RegisterAttributeInteger('LastTokenErrorTs', 0);
         $this->RegisterAttributeInteger('ApiQueueIndex', 0);
         $this->RegisterAttributeString('MdAlarmScopeBackup', '');
+        $this->RegisterAttributeString('ManagedOptions', '{}');
 
         // Hook-Adresse (ohne /hook/)
         $address = 'reolink_' . $this->InstanceID;   
@@ -344,6 +343,31 @@ class Reolink extends IPSModuleStrict
         $this->RegisterTimer("TokenRenewalTimer", 0, 'REOCAM_GetToken($_IPS[\'TARGET\']);');
         $this->RegisterTimer("FirmwareCheckTimer", 0, 'REOCAM_FirmwareCheckTimer($_IPS[\'TARGET\']);');
 
+    }
+
+    // On upgrade there is no baseline. Only an explicit on -> off transition
+    // may remove previously managed objects, never a reload of the same options.
+    private function managedOptions(): array
+    {
+        $options = [];
+        foreach (['ShowMoveVariables', 'ShowSnapshots', 'ShowArchives', 'ShowTestElements',
+                  'ShowVisitorElements', 'EnableApiPTZ', 'EnableFirmwareVariables', 'ExperimentalNvr'] as $key) {
+            $options[$key] = $this->ReadPropertyBoolean($key);
+        }
+        foreach (self::API_DEFS as $def) {
+            $options[$def['prop']] = $this->ReadPropertyBoolean($def['prop']);
+        }
+        return $options;
+    }
+
+    private function disabledOptions(array $current): array
+    {
+        $previous = json_decode($this->ReadAttributeString('ManagedOptions'), true);
+        $disabled = [];
+        foreach ($current as $key => $enabled) {
+            if (!$enabled && ($previous[$key] ?? false) === true) $disabled[$key] = true;
+        }
+        return $disabled;
     }
 
     public function ApplyChanges(): void
@@ -370,15 +394,18 @@ class Reolink extends IPSModuleStrict
 
         $this->SetStatus(102);
 
+        $options = $this->managedOptions();
+        $disabled = $this->disabledOptions($options);
         $this->configureRuntime();
+        $this->scheduleFeatureCheck();
 
         $this->CreateOrUpdateStream("StreamURL", "Kamera Stream");
-        if ($this->ReadPropertyBoolean("ShowMoveVariables")) { $this->CreateMoveVariables(); } else { $this->RemoveMoveVariables(); }
+        if ($options['ShowMoveVariables']) { $this->CreateMoveVariables(); } elseif (isset($disabled['ShowMoveVariables'])) { $this->RemoveMoveVariables(); }
         $this->ApplyMotionLighting();
-        if (!$this->ReadPropertyBoolean("ShowSnapshots")) { $this->RemoveSnapshots(); }
-        if ($this->ReadPropertyBoolean("ShowArchives")) { $this->CreateOrUpdateArchives(); } else { $this->RemoveArchives(); }
-        if ($this->ReadPropertyBoolean("ShowTestElements")) { $this->CreateTestElements(); } else { $this->RemoveTestElements(); }
-        if ($this->ReadPropertyBoolean("ShowVisitorElements")) { $this->CreateVisitorElements(); } else { $this->RemoveVisitorElements(); }
+        if (isset($disabled['ShowSnapshots'])) { $this->RemoveSnapshots(); }
+        if ($options['ShowArchives']) { $this->CreateOrUpdateArchives(); } elseif (isset($disabled['ShowArchives'])) { $this->RemoveArchives(); }
+        if ($options['ShowTestElements']) { $this->CreateTestElements(); } elseif (isset($disabled['ShowTestElements'])) { $this->RemoveTestElements(); }
+        if ($options['ShowVisitorElements']) { $this->CreateVisitorElements(); } elseif (isset($disabled['ShowVisitorElements'])) { $this->RemoveVisitorElements(); }
 
         if ($this->ReadPropertyBoolean("EnablePolling")) {
             $interval = max(1, (int)$this->ReadPropertyInteger("PollingInterval"));
@@ -387,7 +414,8 @@ class Reolink extends IPSModuleStrict
             $this->SetTimerInterval("PollingTimer", 0);
         }
 
-        $this->CreateOrUpdateApiVariablesUnified();
+        $this->CreateOrUpdateApiVariablesUnified($disabled);
+        $this->WriteAttributeString('ManagedOptions', json_encode($options));
 
         $this->SetTimerInterval("ApiRequestTimer", max(2, min(3600, $this->ReadPropertyInteger('ApiInterval'))) * 1000);
         $this->ExecuteApiRequests(true);
@@ -432,6 +460,10 @@ class Reolink extends IPSModuleStrict
         }
 
         switch ($Ident) {
+            case 'AddCameraWebhook':
+                $message = $this->addCameraWebhook();
+                $this->UpdateFormField('WebhookResult', 'caption', $message);
+                return;
             case 'ScanNvr':
                 if (is_string($Value) && trim($Value) !== trim($this->ReadPropertyString('CameraIP'))) {
                     $this->UpdateFormField('NvrResult', 'caption', 'Neue IP und Zugangsdaten zuerst übernehmen.');
@@ -522,7 +554,7 @@ class Reolink extends IPSModuleStrict
             foreach ($value as $k => $v) {
                 $lk = strtolower((string)$k);
 
-                if (in_array($lk, ['password','pass','pwd','token','apikey','authorization','auth','bearer','secret'], true)) {
+                if (in_array($lk, ['password','pass','pwd','token','apikey','authorization','auth','bearer','secret','hookurl','hookbody'], true)) {
                     $out[$k] = '***';
 
                 } elseif (in_array($lk, ['user','username'], true)) {
@@ -543,7 +575,7 @@ class Reolink extends IPSModuleStrict
             $s = $value;
             $s = preg_replace('/([?&])(user|username)=([^&#\s]*)/i', '$1$2=***', $s);
             $s = preg_replace('/([?&])(password|pass|pwd)=([^&#\s]*)/i', '$1$2=***', $s);
-            $s = preg_replace('/([?&])(token|apikey)=([^&#\s]*)/i', '$1$2=***', $s);
+            $s = preg_replace('/([?&])(token|apikey|key)=([^&#\s]*)/i', '$1$2=***', $s);
             $s = preg_replace('/(Authorization:\s*Bearer\s+)[^\s"]+/i', '$1***', $s);
             $s = preg_replace('/(Authorization:\s*Basic\s+)[A-Za-z0-9+\/=]+/i', '$1***', $s);
             return $s;
@@ -654,8 +686,16 @@ class Reolink extends IPSModuleStrict
                                 [
                                     'type'    => 'Label',
                                     'name'    => 'WebhookFull',
-                                    'caption' => 'Webhook-Pfad: ' . $webhookFull
+                                    'caption' => $this->ReadPropertyBoolean('ExperimentalNvr')
+                                        ? 'NVR ohne Webhook. Ereignisse über Polling pro Kamerakanal abrufen.'
+                                        : 'Webhook-Pfad: ' . $webhookFull
                                 ],
+                                ...($this->ReadPropertyBoolean('ExperimentalNvr') ? [] : [
+                                    ['type' => 'Button', 'caption' => 'Fehlenden Webhook auf Kamera einrichten',
+                                     'confirm' => 'Gespeicherte Kamera verwenden und angezeigte HTTP-Adresse eintragen? Ein konfigurierter Webhook-Schlüssel wird in der URL mitgesendet und ist auf der Kamera sichtbar.',
+                                     'onClick' => "IPS_RequestAction(\$id, 'AddCameraWebhook', true);"],
+                                    ['type' => 'Label', 'name' => 'WebhookResult', 'caption' => 'Zuerst Einstellungen übernehmen und die Adresse prüfen.']
+                                ]),
                                 [
                                     'type'    => 'CheckBox',
                                     'name'    => 'InstanceStatus',
@@ -742,7 +782,9 @@ class Reolink extends IPSModuleStrict
                         [
                             'type'    => 'CheckBox',
                             'name'    => 'EnablePolling',
-                            'caption' => 'Polling aktivieren (für Kameras ohne Webhook-Unterstützung)'
+                            'caption' => $this->ReadPropertyBoolean('ExperimentalNvr')
+                                ? 'Polling für diesen NVR-Kanal aktivieren (Person, Fahrzeug, Tier)'
+                                : 'Polling aktivieren (für Kameras ohne Webhook-Unterstützung)'
                         ],
                         [
                             'type'    => 'NumberSpinner',
@@ -1331,7 +1373,9 @@ class Reolink extends IPSModuleStrict
 
     private function BuildWebhookFullUrl(string $hookPath): string
     {
-        $host = $this->getLocalIPv4();   
+        $camera = trim($this->ReadPropertyString('CameraIP'));
+        $host = filter_var($camera, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)
+            ? $this->getLocalIPv4($camera . ':443') : $this->getLocalIPv4();
         $port = 3777;   
         return "http://{$host}:{$port}{$hookPath}";
     }
@@ -1627,35 +1671,35 @@ class Reolink extends IPSModuleStrict
         }
     }
 
-    private function CreateOrUpdateApiVariablesUnified(): void
+    private function CreateOrUpdateApiVariablesUnified(array $disabled): void
     {
-        $this->registerRecorderSwitches();
+        $this->registerRecorderSwitches($disabled);
         $prefix = $this->ReadPropertyBoolean('ExperimentalNvr') ? 'NVR · ' : '';
         // -------- IR (Infrared) --------
         if ($this->ReadPropertyBoolean("EnableApiIR")) {
             if (!IPS_VariableProfileExists("REOCAM.IR")) {
-                IPS_CreateVariableProfile("REOCAM.IR", 1); 
+                IPS_CreateVariableProfile("REOCAM.IR", 1);
+                IPS_SetVariableProfileValues("REOCAM.IR", 0, 2, 0);
+                IPS_SetVariableProfileAssociation("REOCAM.IR", 0, "Aus",  "", -1);
+                IPS_SetVariableProfileAssociation("REOCAM.IR", 1, "An",   "", -1);
+                IPS_SetVariableProfileAssociation("REOCAM.IR", 2, "Auto", "", -1);
             }
-            IPS_SetVariableProfileValues("REOCAM.IR", 0, 2, 0);
-            IPS_SetVariableProfileAssociation("REOCAM.IR", 0, "Aus",  "", -1);
-            IPS_SetVariableProfileAssociation("REOCAM.IR", 1, "An",   "", -1);
-            IPS_SetVariableProfileAssociation("REOCAM.IR", 2, "Auto", "", -1);
 
             $this->RegisterVariableInteger("IRLights", "IR Beleuchtung", "REOCAM.IR", 0);
             $this->configureCameraAction("IRLights");
-        } else {
+        } elseif (isset($disabled['EnableApiIR'])) {
             $this->UnregisterVariableIfExists("IRLights");
         }
 
         // -------- White LED --------
         if ($this->ReadPropertyBoolean("EnableApiWhiteLed")) {
             if (!IPS_VariableProfileExists("REOCAM.WLED")) {
-                IPS_CreateVariableProfile("REOCAM.WLED", 1); 
+                IPS_CreateVariableProfile("REOCAM.WLED", 1);
+                IPS_SetVariableProfileValues("REOCAM.WLED", 0, 2, 0);
+                IPS_SetVariableProfileAssociation("REOCAM.WLED", 0, "Aus", "", -1);
+                IPS_SetVariableProfileAssociation("REOCAM.WLED", 1, "Automatisch", "", -1);
+                IPS_SetVariableProfileAssociation("REOCAM.WLED", 2, "Zeitabhängig", "", -1);
             }
-            IPS_SetVariableProfileValues("REOCAM.WLED", 0, 2, 0);
-            IPS_SetVariableProfileAssociation("REOCAM.WLED", 0, "Aus", "", -1);
-            IPS_SetVariableProfileAssociation("REOCAM.WLED", 1, "Automatisch", "", -1);
-            IPS_SetVariableProfileAssociation("REOCAM.WLED", 2, "Zeitabhängig", "", -1);
 
             $this->RegisterVariableBoolean("WhiteLed", "LED Status", "~Switch", 1);
             $this->configureCameraAction("WhiteLed");
@@ -1665,7 +1709,7 @@ class Reolink extends IPSModuleStrict
 
             $this->RegisterVariableInteger("Bright", "LED Helligkeit", "~Intensity.100", 1);
             $this->configureCameraAction("Bright");
-        } else {
+        } elseif (isset($disabled['EnableApiWhiteLed'])) {
             $this->UnregisterVariableIfExists("WhiteLed");
             $this->UnregisterVariableIfExists("Mode");
             $this->UnregisterVariableIfExists("Bright");
@@ -1675,22 +1719,22 @@ class Reolink extends IPSModuleStrict
         if ($this->ReadPropertyBoolean("EnableApiEmail")) {
             if (!IPS_VariableProfileExists("REOCAM.EmailInterval")) {
                 IPS_CreateVariableProfile("REOCAM.EmailInterval", 1);
+                IPS_SetVariableProfileValues("REOCAM.EmailInterval", 30, 1800, 0);
+                IPS_SetVariableProfileAssociation("REOCAM.EmailInterval", 30,   "30 Sek.",    "", -1);
+                IPS_SetVariableProfileAssociation("REOCAM.EmailInterval", 60,   "1 Minute",   "", -1);
+                IPS_SetVariableProfileAssociation("REOCAM.EmailInterval", 300,  "5 Minuten",  "", -1);
+                IPS_SetVariableProfileAssociation("REOCAM.EmailInterval", 600,  "10 Minuten", "", -1);
+                IPS_SetVariableProfileAssociation("REOCAM.EmailInterval", 1800, "30 Minuten", "", -1);
             }
-            IPS_SetVariableProfileValues("REOCAM.EmailInterval", 30, 1800, 0);
-            IPS_SetVariableProfileAssociation("REOCAM.EmailInterval", 30,   "30 Sek.",    "", -1);
-            IPS_SetVariableProfileAssociation("REOCAM.EmailInterval", 60,   "1 Minute",   "", -1);
-            IPS_SetVariableProfileAssociation("REOCAM.EmailInterval", 300,  "5 Minuten",  "", -1);
-            IPS_SetVariableProfileAssociation("REOCAM.EmailInterval", 600,  "10 Minuten", "", -1);
-            IPS_SetVariableProfileAssociation("REOCAM.EmailInterval", 1800, "30 Minuten", "", -1);
 
             if (!IPS_VariableProfileExists("REOCAM.EmailContent")) {
                 IPS_CreateVariableProfile("REOCAM.EmailContent", 1);
+                IPS_SetVariableProfileValues("REOCAM.EmailContent", 0, 3, 0);
+                IPS_SetVariableProfileAssociation("REOCAM.EmailContent", 0, "Text",             "", -1);
+                IPS_SetVariableProfileAssociation("REOCAM.EmailContent", 1, "Bild (ohne Text)", "", -1);
+                IPS_SetVariableProfileAssociation("REOCAM.EmailContent", 2, "Text + Bild",      "", -1);
+                IPS_SetVariableProfileAssociation("REOCAM.EmailContent", 3, "Text + Video",     "", -1);
             }
-            IPS_SetVariableProfileValues("REOCAM.EmailContent", 0, 3, 0);
-            IPS_SetVariableProfileAssociation("REOCAM.EmailContent", 0, "Text",             "", -1);
-            IPS_SetVariableProfileAssociation("REOCAM.EmailContent", 1, "Bild (ohne Text)", "", -1);
-            IPS_SetVariableProfileAssociation("REOCAM.EmailContent", 2, "Text + Bild",      "", -1);
-            IPS_SetVariableProfileAssociation("REOCAM.EmailContent", 3, "Text + Video",     "", -1);
 
             $this->RegisterVariableBoolean("EmailNotify", "E-Mail Alarm", "~Switch", 2);
             $this->configureCameraAction("EmailNotify");
@@ -1700,7 +1744,7 @@ class Reolink extends IPSModuleStrict
 
             $this->RegisterVariableInteger("EmailContent", $prefix . "E-Mail Inhalt", "REOCAM.EmailContent", 2);
             $this->configureCameraAction("EmailContent");
-        } else {
+        } elseif (isset($disabled['EnableApiEmail'])) {
             $this->UnregisterVariableIfExists("EmailNotify");
             $this->UnregisterVariableIfExists("EmailInterval");
             $this->UnregisterVariableIfExists("EmailContent");
@@ -1710,7 +1754,7 @@ class Reolink extends IPSModuleStrict
         if ($this->ReadPropertyBoolean("EnableApiPush")) {
             $this->RegisterVariableBoolean("PushNotify", "Push-Benachrichtigung", "~Switch", 2);
             $this->configureCameraAction("PushNotify");
-        } else {
+        } elseif (isset($disabled['EnableApiPush'])) {
             $this->UnregisterVariableIfExists("PushNotify");
         }
 
@@ -1718,7 +1762,7 @@ class Reolink extends IPSModuleStrict
         if ($this->ReadPropertyBoolean("EnableApiFTP")) {
             $this->RegisterVariableBoolean("FTPEnabled", "FTP", "~Switch", 3);
             $this->configureCameraAction("FTPEnabled");
-        } else {
+        } elseif (isset($disabled['EnableApiFTP'])) {
             $this->UnregisterVariableIfExists("FTPEnabled");
         }
 
@@ -1726,13 +1770,13 @@ class Reolink extends IPSModuleStrict
         if ($this->ReadPropertyBoolean("EnableApiSensitivity")) {
             if (!IPS_VariableProfileExists("REOCAM.Sensitivity50")) {
                 IPS_CreateVariableProfile("REOCAM.Sensitivity50", 1); // Integer
+                IPS_SetVariableProfileValues("REOCAM.Sensitivity50", 1, 50, 1);
             }
-            IPS_SetVariableProfileValues("REOCAM.Sensitivity50", 1, 50, 1);
 
             if (!IPS_VariableProfileExists("REOCAM.AiSensitivity100")) {
                 IPS_CreateVariableProfile("REOCAM.AiSensitivity100", 1); // Integer
+                IPS_SetVariableProfileValues("REOCAM.AiSensitivity100", 0, 100, 1);
             }
-            IPS_SetVariableProfileValues("REOCAM.AiSensitivity100", 0, 100, 1);
 
             $this->RegisterVariableBoolean("MdDetectionArea", "MD Bewegungserkennung", "~Switch", 4);
             $this->configureCameraAction("MdDetectionArea");
@@ -1748,7 +1792,7 @@ class Reolink extends IPSModuleStrict
 
             $this->RegisterVariableInteger("AiSensitivityAnimal", "AI Sensitivität Tier", "REOCAM.AiSensitivity100", 4);
             $this->configureCameraAction("AiSensitivityAnimal");
-        } else {
+        } elseif (isset($disabled['EnableApiSensitivity'])) {
             $this->UnregisterVariableIfExists("MdDetectionArea");
             $this->UnregisterVariableIfExists("MdSensitivity");
             $this->UnregisterVariableIfExists("AiSensitivityPerson");
@@ -1763,7 +1807,6 @@ class Reolink extends IPSModuleStrict
 
             if (!IPS_VariableProfileExists("REOCAM.SirenAction")) {
                 IPS_CreateVariableProfile("REOCAM.SirenAction", 1); // Integer
-                }
                 IPS_SetVariableProfileValues("REOCAM.SirenAction", 0, 100, 0);
                 IPS_SetVariableProfileAssociation("REOCAM.SirenAction", 100, "Start (manuell)", "", -1);
                 IPS_SetVariableProfileAssociation("REOCAM.SirenAction", 0,   "Stop",            "", -1);
@@ -1772,11 +1815,11 @@ class Reolink extends IPSModuleStrict
                 IPS_SetVariableProfileAssociation("REOCAM.SirenAction", 3,   "3× abspielen",    "", -1);
                 IPS_SetVariableProfileAssociation("REOCAM.SirenAction", 4,   "4× abspielen",    "", -1);
                 IPS_SetVariableProfileAssociation("REOCAM.SirenAction", 5,   "5× abspielen",    "", -1);
-            
+            }
             $this->RegisterVariableInteger("SirenAction", "Sirenenaktion", "REOCAM.SirenAction", 6);
             $this->configureCameraAction("SirenAction");
 
-        } else {
+        } elseif (isset($disabled['EnableApiSiren'])) {
             $this->UnregisterVariableIfExists("SirenEnabled");
             $this->UnregisterVariableIfExists("SirenAction");
         }
@@ -1785,14 +1828,14 @@ class Reolink extends IPSModuleStrict
         if ($this->ReadPropertyBoolean("EnableApiRecord")) {
             $this->RegisterVariableBoolean("RecEnabled", "Kameraaufzeichnung", "~Switch", 7);
             $this->configureCameraAction("RecEnabled");
-        } else {
+        } elseif (isset($disabled['EnableApiRecord'])) {
             $this->UnregisterVariableIfExists("RecEnabled");
         }
 
         // -------- PTZ (HTML Box) --------
         if ($this->ReadPropertyBoolean("EnableApiPTZ")) {
             $this->RegisterVariableString("PTZ_HTML", "PTZ", "~HTMLBox", 8);
-        } else {
+        } elseif (isset($disabled['EnableApiPTZ'])) {
             $this->UnregisterVariableIfExists("PTZ_HTML");
         }
 
@@ -1811,7 +1854,7 @@ class Reolink extends IPSModuleStrict
 
             $this->RegisterVariableBoolean("AutoTrackAnimal", "Auto-Tracking Tier", "~Switch", 5);
             $this->configureCameraAction("AutoTrackAnimal");
-        } else {
+        } elseif (isset($disabled['EnableApiAutoTracking'])) {
             $this->dbg('API-VARS', 'Entferne AutoTracking/AI Variablen');
             $this->UnregisterVariableIfExists("AutoTracking");
             $this->UnregisterVariableIfExists("AutoTrackPerson");
@@ -1829,7 +1872,7 @@ class Reolink extends IPSModuleStrict
         if ($this->ReadPropertyBoolean("EnableFirmwareVariables")) {
             $this->RegisterVariableBoolean("FirmwareUpdateAvailable", "Neue Firmware vorhanden", "~Switch", 12);
             $this->RegisterVariableString("FirmwareDownloadUrl", "Firmware Download", "~HTMLBox", 13);
-        } else {
+        } elseif (isset($disabled['EnableFirmwareVariables'])) {
             $this->UnregisterVariableIfExists("FirmwareUpdateAvailable");
             $this->UnregisterVariableIfExists("FirmwareDownloadUrl");
         }
@@ -1864,7 +1907,7 @@ class Reolink extends IPSModuleStrict
         // nicht durch initial/value-Dummywerte der Firmware überschrieben wird.
         $node = $preferInitial
             ? ($root['initial'][$nodeName] ?? $root['value'][$nodeName] ?? null)
-            : ($root['value'][$nodeName] ?? $root['initial'][$nodeName] ?? null);
+            : ($root['value'][$nodeName] ?? null);
 
         if (!is_array($node) || !isset($node['scope']) || !is_array($node['scope'])) {
             return null;
@@ -1980,9 +2023,11 @@ class Reolink extends IPSModuleStrict
             return null;
         }
 
-        $isV20 = isset($node['newSens']);
+        $isV20 = $this->apiVersionGet('sensitivityMd') === 'v20';
+        if ($isV20 && !is_array($node['newSens'] ?? null) && empty($node['sens'])) return null;
+        if (!$isV20 && empty($node['sens'])) return null;
         $sensDef = $isV20 ? (int)($node['newSens']['sensDef'] ?? 10) : null;
-        $segments = $this->mdSegments($isV20 ? ($node['newSens']['sens'] ?? []) : ($node['sens'] ?? []));
+        $segments = $this->mdSegments($isV20 ? ($node['newSens']['sens'] ?? $node['sens'] ?? []) : ($node['sens'] ?? []));
 
         return [
             'apiVer'   => $isV20 ? 'V20' : 'LEGACY',
@@ -2001,18 +2046,15 @@ class Reolink extends IPSModuleStrict
             return false;
         }
 
-        $segments = $st['segments'] ?: [[
-            'beginHour' => 0, 'beginMin' => 0,
-            'endHour' => 23, 'endMin' => 59,
-            'sensitivity' => $levelCam,
-        ]];
+        $segments = $st['segments'];
+        if (!$segments && !$st['isV20']) return false;
         foreach ($segments as &$segment) {
             $segment['sensitivity'] = $levelCam;
         }
         unset($segment);
 
         $payload = !empty($st['isV20'])
-            ? ['type' => 'md', 'useNewSens' => 1, 'newSens' => ['sensDef' => $levelCam, 'sens' => $segments], 'channel' => 0]
+            ? ['useNewSens' => 1, 'newSens' => ['sensDef' => $levelCam] + ($segments ? ['sens' => $segments] : []), 'channel' => 0]
             : ['type' => 'md', 'sens' => $segments, 'channel' => 0];
 
         $ok = $this->apiFeatureSet('sensitivityMd', $payload, 'SENS-SET');
@@ -2086,24 +2128,10 @@ class Reolink extends IPSModuleStrict
             return false;
         }
 
-        $node['ai_type'] = $aiType;
-        $node['sensitivity'] = $level;
-
-        $d = $this->apiDef('sensitivityAi');
-        if ($d === null) {
-            return false;
-        }
-
-        $res = $this->apiCall([[
-            'cmd'    => $d['set'],
-            'action' => (int)$d['actionSet'],
-            'param'  => [
-                'channel' => 0,
-                'AiAlarm' => $node
-            ]
+        if (!isset($node['sensitivity']) || ($node['ai_type'] ?? $aiType) !== $aiType) return false;
+        $ok = $this->apiFeatureSet('sensitivityAi', ['AiAlarm' => [
+            'channel' => $this->channel(), 'ai_type' => $aiType, 'sensitivity' => $level
         ]], 'AI-SENS-SET');
-
-        $ok = is_array($res) && (($res[0]['code'] ?? -1) === 0);
         if ($ok) {
             $this->SetValueIfChanged($ident, $level);
         }
@@ -2188,6 +2216,7 @@ class Reolink extends IPSModuleStrict
         $times = max(1, min(10, $times)); 
         $payload = [[
             "cmd"   => "AudioAlarmPlay",
+            "action" => 0,
             "param" => [
                 "alarm_mode" => "times",
                 "times"      => $times,
@@ -2204,8 +2233,9 @@ class Reolink extends IPSModuleStrict
     {
         $payload = [[
             "cmd"   => "AudioAlarmPlay",
+            "action" => 0,
             "param" => [
-                "alarm_mode"    => "manu",
+                "alarm_mode"    => "manul",
                 "manual_switch" => $on ? 1 : 0,
                 "channel"       => 0
             ]
@@ -2225,27 +2255,18 @@ class Reolink extends IPSModuleStrict
         $node = $this->apiFeatureNodeGet('aiCfg', 'AICFG');
         if (!$node) return [];
 
-        if ($masterEnabled === null) {
-            $masterEnabled = ((int)($node['aiTrack'] ?? $node['bSmartTrack'] ?? 0) === 1);
+        $payload = ['channel' => $this->channel()];
+        if ($masterEnabled !== null) {
+            // aiTrack may be a tracking method when bSmartTrack is present.
+            $key = isset($node['bSmartTrack']) ? 'bSmartTrack' : 'aiTrack';
+            if (!in_array($node[$key] ?? null, [0, 1, '0', '1', true, false], true)) return [];
+            $payload[$key] = (int)$masterEnabled;
+        } else {
+            if (!is_array($node['trackType'] ?? null) || !isset($node['trackType'][$trackKey])) return [];
+            $payload['trackType'] = $node['trackType'];
+            $payload['trackType'][$trackKey] = (int)$trackValue;
         }
-
-        $trackType = is_array($node['trackType'] ?? null)
-            ? $node['trackType']
-            : ['people' => 1, 'vehicle' => 0, 'dog_cat' => 0, 'face' => 0];
-
-        if ($trackKey !== null && in_array($trackKey, ['people', 'vehicle', 'dog_cat', 'face'], true)) {
-            $trackType[$trackKey] = $trackValue ? 1 : 0;
-        }
-
-        return [
-            'channel'      => 0,
-            'aiTrack'      => $masterEnabled ? 1 : 0,
-            'bSmartTrack'  => $masterEnabled ? 1 : 0,
-            'trackType'    => $trackType,
-            'AiDetectType' => is_array($node['AiDetectType'] ?? null)
-                ? $node['AiDetectType']
-                : ['people' => 1, 'vehicle' => 1, 'dog_cat' => 1, 'face' => 0],
-        ];
+        return $payload;
     }
 
     private function apiWriteAiCfgMasterPayloads(mixed $value): array

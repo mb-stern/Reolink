@@ -62,11 +62,20 @@ Die Webhook-Funktion erlaubt es, Ereignisse der Kamera (z. B. Bewegung, Person, 
 
 ## 2. Voraussetzungen
 
-- IP-Symcon **ab Version 8.2**  
-- Kamera muss **HTTP / HTTPS-Zugriff** zulassen  
-- Im Kameramenü unter *Push Notifications → Webhook* muss ein Eintrag möglich sein  
-- Aktuellste Firmware über das [Reolink Download-Center](https://reolink.com/de/download-center)  
-- Bei Kameras ohne Webhook kann **Polling** aktiviert werden (mit Latenz)
+IP-Symcon ab Version 8.2 und eine lokale Reolink-API werden benötigt. Modell, Hardwareversion und Firmware bestimmen, welche Dienste verfügbar sind. Siehe [Reolink-Kompatibilität](https://support.reolink.com/articles/900000617826-Which-Reolink-Products-Support-CGI-RTSP-ONVIF/) und [Porteinstellungen](https://support.reolink.com/articles/900000621783-How-to-Configure-Reolink-Ports-Settings/).
+
+| Ziel | Was muss eingeschaltet oder erreichbar sein? |
+|---|---|
+| Discovery | Gerät einschalten und mit dem lokalen Netz verbinden. IPv4-Broadcast von Symcon zum Gerät über UDP 2000 und Antworten an UDP 3000 zulassen. WLAN-Client-Isolation und VLAN-Grenzen können die Suche verhindern. ONVIF und Login sind für die Suche entbehrlich. |
+| API und Schnappschüsse | Unter **Netzwerk → Erweitert → Porteinstellungen** HTTPS (TCP 443) oder HTTP (TCP 80) aktivieren. Das Modul verwendet die Standardports. Passenden Dienst und lokales Konto mit den benötigten Rechten wählen. Am NVR zählen die Adresse und das Konto des Rekorders. |
+| Livebild | RTSP (TCP 554) an Kamera bzw. NVR einschalten. Bei Problemen zuerst den Substream testen. |
+| Erkennung | Gewünschte Erkennungsarten, Zonen und Zeitpläne am Gerät prüfen. In Symcon die Erkennungsvariablen einschalten. Bei Direktkameras Webhook oder Polling wählen, am NVR Polling. |
+| E-Mail, Push, FTP und Aufnahme | Empfänger, App, FTP-Ziel bzw. Speicher und Zeitpläne am Gerät einrichten. Am NVR zusätzlich den Hauptschalter prüfen. |
+| Webhook | Die Kamera muss den Symcon-Server unter der angezeigten Adresse erreichen können (lokal TCP 3777). Keine Portweiterleitung ins Internet einrichten. [Einrichtung](#7-webhook) |
+
+### Bestehende Installationen
+
+Bestehende Instanzen behalten IDs und Einstellungen. Die Suche zeigt auch manuell angelegte Kameras als **Eingerichtet** an. Sie ändert weder Zugangsdaten noch Adressen. Beim ersten Anwenden nach dem Update prüft das Modul die Befehlsvarianten erneut. Für jede Funktion mit zwei Varianten versucht es zuerst die neuere Leseabfrage, danach bei Bedarf Legacy. Dabei ändert es keine Kameraeinstellungen. Das ausdrückliche Abschalten einer zuvor aktiven Anzeigeoption kann die zugehörigen Variablen oder Archive entfernen.
 
 ---
 
@@ -85,15 +94,15 @@ Das Modul kann direkt über den **IP-Symcon Module Store** installiert werden.
 
 | Name | Beschreibung |
 |------|---------------|
-| **Webhook** | Wird automatisch erzeugt. Dieser Pfad muss exakt im Kamera-Menü unter *Push → Webhook* eingetragen werden. Der Menupunkt ist nur im Webinterface der Kamera ersichtlich. |
+| **Webhook** | Bei Direktkameras den Pfad prüfen und über die Schaltfläche oder manuell eintragen. |
 | **Instanz aktivieren** | Deaktiviert die Instanz temporär, um Fehlermeldungen zu vermeiden. |
-| **Instanz aktivieren** | Kommunikation kann zwischen HTTP und HTTPS gewählt werden. |
+| **HTTPS verwenden** | Den zum Gerät passenden Zugriff auswählen. |
 | **IP-Adresse** | IP-Adresse der Kamera. |
 | **Benutzername** | Benutzername für den Zugriff. |
-| **Passwort** | Passwort für den Zugriff. **Sonderzeichen wie + & @ : / ? # [ ] dürfen nicht verwendet werden**, da Reolink diese in URLs nicht korrekt verarbeitet. Verwende ausschließlich alphanumerische Zeichen. |
+| **Passwort** | Passwort des lokalen Gerätekontos. |
 | **Stream-Typ** | Auswahl zwischen *Mainstream* und *Substream*. Achtung: *Mainstream* ist oft H.265-codiert und kann von IP-Symcon nicht direkt angezeigt werden. |
 | **API-Funktionen** | Aktivieren der API-Funktionen für LED-Scheinwerfer, IR-Beleuchtung, E-Mail Alarm und PTZ-Steuerung, FTP-Upload, Sirene, Kameraaufzeichnung und Sensitivität der Bewegungserkennung. Eine Rücksetzung des API-Versins Cache ist möglich, falls die Firmware der Kamera nach einem Update die neue API unterstützt|
-| **Polling aktivieren** | Nur aktivieren, wenn die Kamera keinen Webhook unterstützt. |
+| **Polling aktivieren** | KI-Ereignisse für den gewählten Kanal abfragen. Bei neuen NVR-Instanzen über Discovery standardmässig aktiv. |
 | **Intelligente Bewegungserkennung** | Erstellt Variablen für Personen, Tiere, Fahrzeuge, Bewegung und Besucher. |
 | **Schnappschüsse anzeigen** | Zeigt den letzten Schnappschuss jeder Erkennungsart. |
 | **Bildarchive anzeigen** | Erstellt Archive mit Schnappschüssen; Anzeige über separate Verlinkung im WebFront. |
@@ -113,7 +122,7 @@ Das Modul kann direkt über den **IP-Symcon Module Store** installiert werden.
 
 In der Symcon-Gerätesuche **Reolink Discovery** öffnen. Falls der Eintrag fehlt, die Discovery-Instanz einmal anlegen. Die Suche verwendet den lokalen Reolink-Broadcast ohne ONVIF und ohne Login. Ein Gerät auswählen und über den Konfigurator anlegen. IP, Gerätetyp und Zugangsdaten vor Inbetriebnahme kontrollieren.
 
-- **Direkte Kamera** — „Alle erstellen“ legt die gefundenen Kameras ohne zusätzliche Auswahl an. Die IP wird übernommen. Zugangsdaten anschliessend je Instanz ergänzen.
+- **Direkte Kamera** — „Alle erstellen“ legt die gefundenen Kameras ohne zusätzliche Auswahl an. Die IP wird übernommen. Die UDP-Suche findet auch HTTPS-Geräte. Bei neuen Geräten prüft die Suche ohne Anmeldung, ob auf Port 443 ein HTTPS-Dienst antwortet. In diesem Fall ist HTTPS vorausgewählt. Die Prüfung authentifiziert das Gerät nicht. Adresse und Dienst vor Eingabe der Zugangsdaten kontrollieren. Zugangsdaten anschliessend je Instanz ergänzen.
 - **Rekorder** — Nur eine bekannte Modellkennung im Gerätefeld der LAN-Antwort aktiviert den experimentellen NVR-Modus, beispielsweise `RLN8-410` oder `RLN16-410`. Der frei gewählte Gerätename spielt keine Rolle. Fehlt die Kennung oder ist sie unbekannt, wird auch ein tatsächlicher Rekorder als direkte Kamera angeboten.
 - **Weitere Kameras am Rekorder** — Nach der Anmeldung liest die Instanz die Online-Kanäle per `GetChannelstatus`. Die Gerätesuche erneut öffnen. WLAN-, LAN- und PoE-Kameras stehen gemeinsam in einer flachen Liste. Bei NVR-Kanälen steht die Adresse des Rekorders in der IP-Spalte. Die Spalte **Zugriffsweg** zeigt beispielsweise „Über NVR · Kanal 03“ oder „Direkt“. Eine Kamera kann über beide Wege erreichbar sein. Für die direkte Einbindung genügt eine Instanz. Sie bietet noch nicht eingerichtete Kanäle einzeln an, auch wenn die Kameras am internen PoE-Netz hängen. Zugangsdaten je Instanz eingeben. Die Suche kopiert keine Passwörter. Verwendet werden höchstens 15 Minuten alte Kanaldaten. Über „Kameras am NVR suchen“ lässt sich die Liste aktualisieren.
 - **Wiedererkennung** — Bei Neuanlage über die native Suche speichert das Modul einen Hash aus der gemeldeten Kennung, ersatzweise der MAC-Adresse. Bei einer IP-Änderung die Adresse manuell prüfen und korrigieren. Ältere und manuell erstellte Instanzen werden über ihre IP zugeordnet. Am NVR zählt zusätzlich der Kanal. Ein Kameratausch am selben Anschluss ändert diese Zuordnung nicht.
@@ -151,7 +160,9 @@ Unter **API-Funktionen** die gewünschten Kamerafunktionen einschalten. Die Inst
 
 Das Modul unterscheidet bei V20 zwischen dem Hauptschalter `enable` und dem Kanalwert `scheduleEnable` mit `schedule.channel`. Bei älteren Varianten wird `schedule.enable` verwendet. Meldet die Firmware keinen passenden Kanalwert, bleibt der Kanalschalter gesperrt. Der Hauptschalter dient nie als Ersatz.
 
-Der Kanalstatus im Suchergebnis gilt für den Zeitpunkt der Suche. Alarm-Webhooks im NVR-Modus benötigen eine passende, nullbasierte Kanalnummer in `alarm.channel` oder `channel`. Bei fehlender Kanalnummer Polling verwenden. Bereits konfigurierte lokale Symcon-Automationen können weiterhin auf Erkennungen reagieren.
+**Ereignisse am NVR** — Reolink bietet [keinen zentralen NVR-Webhook](https://support.reolink.com/articles/46238508855193-Overview-of-Webhook-in-Reolink-Cameras/). Bei neu über Discovery erstellten NVR-Instanzen ist **Bewegungserkennung/Aufnahmen → Polling aktivieren** eingeschaltet. Das Intervall beträgt zunächst zwei Sekunden je Instanz. Bestehende Einstellungen bleiben erhalten. Das Modul fragt mit `GetAiState` Personen, Fahrzeuge und Tiere ab, soweit der Kanal diese unterstützt. Allgemeine Bewegung und Klingeln sind darin nicht enthalten. Sehr kurze Ereignisse können zwischen zwei Abfragen liegen. TCP-Push und ONVIF-Ereignisse sind derzeit nicht implementiert.
+
+Nach dem Schalten eines NVR-Zeitplans oder Hauptschalters liest das Modul die Einstellung erneut. Bei einer Abweichung wird kein anderer Schalter als Ersatz betätigt. Für die Sirene gilt bei V20 `Audio.enable` mit `schedule.channel`.
 
 ### Sicherheit und Intervalle
 
@@ -215,14 +226,17 @@ Je nach Konfiguration werden automatisch angelegt:
 
 ## 7. Webhook
 
-- Der Webhook wird bei Instanz-Erstellung automatisch registriert.  
-- Der vollständige Pfad wird im Formular angezeigt.  
-- Dieser muss in der Kamera unter *Push → Webhook* eingetragen werden.  
-- Unterstützt POST-Payloads der Reolink-API sowie zusätzliche Status-Updates.  
-- Funktioniert über **Symcon Connect** (extern) und **lokal**.  
-- Unter Linux wird automatisch die **korrekte lokale IP** ermittelt.
+Symcon registriert den lokalen Empfangspfad beim Erstellen der Instanz. Die Kamera wird nur auf ausdrücklichen Wunsch konfiguriert. [Reolink nennt unterstützte Kameras, Hardwareversionen und Firmware-Voraussetzungen](https://support.reolink.com/articles/46238508855193-Overview-of-Webhook-in-Reolink-Cameras/).
+
+1. Direktkamera mit Zugangsdaten und gewünschtem Schlüssel speichern. Die angezeigte IP muss aus dem Kameranetz erreichbar sein. Bei mehreren Netzwerkkarten oder Docker die Adresse besonders prüfen.
+2. **Fehlenden Webhook auf Kamera einrichten** wählen und bestätigen. Das Modul liest mit `GetWebHook` die Einträge. Ein vorhandener Pfad bleibt auch dann erhalten, wenn der Eintrag deaktiviert ist. Nur bei eindeutig freiem Platz sendet das Modul `SetWebHook` mit Standardinhalt und liest die Einstellung zurück.
+3. Ist die Liste nicht verfügbar oder der Pfad schon belegt, die Konfiguration am Gerät prüfen. Je nach Modell im Browser unter **Push-Benachrichtigungen → Webhook** oder in der App den vollständigen Link mit Standardinhalt eintragen. Push, Ereignistypen und Zeitplan am Gerät kontrollieren.
+4. Testmeldung auslösen und anschliessend eine echte Erkennung prüfen. Der gespeicherte Eintrag allein bestätigt die Zustellung noch nicht.
+
+**Schlüssel** — Die Schaltfläche verwendet die lokale HTTP-Adresse und hängt den gespeicherten Schlüssel URL-codiert als `?key=…` an. Er ist auf dem Gerät und möglicherweise in Protokollen sichtbar. Nur im vertrauenswürdigen Netz verwenden. Für eine abweichende Adresse oder einen HTTPS-Rückruf den Eintrag manuell konfigurieren. **HTTPS verwenden** betrifft die Verbindung von Symcon zur Kamera.
 
 ---
+
 ## 8. Erweiterte Instanzfunktionen
 
 - REOCAM_SetInstanceStatus (Beispiel: 'REOCAM_SetInstanceStatus (INSTANZ-ID, false);' deaktiviert die Instanz)
@@ -267,6 +281,11 @@ Die Boolean-Variable **Bewegungsmelder aktiv** ist nur eine Statusanzeige. Sie z
 ## 10. Versionen
 
 ### Version 3.3 (development)
+
+- Bestehende Instanzen in Discovery erkennen, bisherige Direktstreams und Profile beim Update erhalten.
+- HTTPS bei der Neuanlage prüfen und Polling für neue NVR-Kanäle einschalten.
+- V20 pro Funktion prüfen, Schreibparameter für Kamera und Rekorder trennen und NVR-Schalter zurücklesen.
+- Fehlende Webhooks auf unterstützten Direktkameras nach Bestätigung eintragen.
 
 - Experimentelle NVR-Kanalsuche, kamerabezogene Steuerung und getrennt freigebbare Rekordereinstellungen
 - API-Diagnose, gebündelte Abfragen, Geräteerkennung und konfigurierbare Ereignistimer

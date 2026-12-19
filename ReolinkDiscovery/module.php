@@ -21,6 +21,7 @@ class ReolinkDeviceSearch extends IPSModuleStrict
         if (time() - ($cache['time'] ?? 0) >= 15 && IPS_SemaphoreEnter($lock, 0)) {
             try {
                 $found = $this->discoverLan();
+                if ($found) $this->preferHttps($found, $this->existingDevices());
                 $cache = ['time' => time(), 'devices' => $found];
                 $this->WriteAttributeString('LastResults', json_encode($cache, JSON_INVALID_UTF8_SUBSTITUTE));
             } finally {
@@ -28,29 +29,69 @@ class ReolinkDeviceSearch extends IPSModuleStrict
             }
         }
         $devices = $cache['devices'] ?? [];
+        $known = $this->existingDevices();
         $message = !isset($cache['devices'])
             ? 'Suche läuft oder UDP-Port 3000 ist nicht verfügbar.'
             : ($devices ? 'Geräte prüfen und anlegen. Danach die Zugangsdaten je Instanz ergänzen.'
                 : 'Keine LAN-Antwort. Geräte können auch per IP eingerichtet werden.');
         return json_encode(['actions' => [
             ['type' => 'Label', 'caption' => $message],
+            ['type' => 'Label', 'caption' => count($known) . ' eingerichtete Instanzen. Bestehende Einstellungen bleiben unverändert.'],
             ['type' => 'Label', 'caption' => 'NVR experimentell. Kanäle aus der letzten Abfrage am eingerichteten Rekorder.'],
             ['type' => 'Configurator', 'name' => 'ReolinkDevices', 'caption' => 'Reolink-Kameras und NVR',
                 'discoveryInterval' => 300, 'rowCount' => 12,
                 'columns' => [
                     ['name' => 'name', 'caption' => 'Gerät', 'width' => '210px'],
                     ['name' => 'address', 'caption' => 'IP-Adresse', 'width' => '140px'],
-                    ['name' => 'connection', 'caption' => 'Zugriffsweg', 'width' => 'auto']
+                    ['name' => 'connection', 'caption' => 'Zugriffsweg', 'width' => '190px'],
+                    ['name' => 'state', 'caption' => 'Status', 'width' => 'auto']
                 ],
-                'values' => $this->deviceRows($devices, $this->existingDevices())]
+                'values' => $this->deviceRows($devices, $known)]
         ]], JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR);
+    }
+
+    // Only contact newly discovered endpoints. No credentials, redirects or login.
+    private function preferHttps(array &$devices, array $known): void
+    {
+        if (!function_exists('curl_multi_init')) return;
+        $ips = array_column($known, 'ip');
+        $keys = array_filter(array_column($known, 'key'));
+        $multi = curl_multi_init();
+        $handles = [];
+        try {
+            foreach ($devices as $ip => $device) {
+                if (in_array($ip, $ips, true) || in_array($device['key'], $keys, true)) continue;
+                if (!filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) continue;
+                $ch = curl_init('https://' . $ip . '/api.cgi');
+                curl_setopt_array($ch, [
+                    CURLOPT_NOBODY => true, CURLOPT_RETURNTRANSFER => true, CURLOPT_FOLLOWLOCATION => false,
+                    CURLOPT_PROXY => '', CURLOPT_CONNECTTIMEOUT_MS => 600, CURLOPT_TIMEOUT_MS => 1000,
+                    // A self-signed camera can advertise HTTPS. This does not authenticate it.
+                    CURLOPT_SSL_VERIFYPEER => false, CURLOPT_SSL_VERIFYHOST => 0
+                ]);
+                $handles[$ip] = $ch;
+                curl_multi_add_handle($multi, $ch);
+            }
+            $until = microtime(true) + 1.2;
+            do {
+                $status = curl_multi_exec($multi, $running);
+                if ($running && curl_multi_select($multi, 0.05) === -1) usleep(10000);
+            } while ($running && $status === CURLM_OK && microtime(true) < $until);
+            foreach ($handles as $ip => $ch) {
+                if (curl_getinfo($ch, CURLINFO_RESPONSE_CODE) >= 200) $devices[$ip]['https'] = true;
+            }
+        } finally {
+            foreach ($handles as $ch) curl_multi_remove_handle($multi, $ch);
+            curl_multi_close($multi);
+        }
     }
 
     private function existingDevices(): array
     {
         $known = [];
         foreach (IPS_GetInstanceListByModuleID(self::CAMERA) as $id) {
-            $ip = trim((string)IPS_GetProperty($id, 'CameraIP'));
+            $configuredIP = (string)IPS_GetProperty($id, 'CameraIP');
+            $ip = trim($configuredIP);
             if ($ip === '') continue;
             $nvr = (bool)IPS_GetProperty($id, 'ExperimentalNvr');
             $channels = [];
@@ -61,7 +102,8 @@ class ReolinkDeviceSearch extends IPSModuleStrict
                     $channels = [];
                 }
             }
-            $known[$id] = ['ip' => $ip, 'key' => (string)IPS_GetProperty($id, 'DiscoveryKey'),
+            $known[$id] = ['ip' => $ip, 'configuredIP' => $configuredIP, 'key' => (string)IPS_GetProperty($id, 'DiscoveryKey'),
+                'https' => (bool)IPS_GetProperty($id, 'UseHttps'), 'verifyTLS' => (bool)IPS_GetProperty($id, 'VerifyTLS'),
                 'name' => IPS_GetName($id), 'nvr' => $nvr, 'channel' => $nvr ? (int)IPS_GetProperty($id, 'Channel') : 0,
                 'channels' => is_array($channels) ? $channels : []];
         }
@@ -99,10 +141,14 @@ class ReolinkDeviceSearch extends IPSModuleStrict
                 $used[$id] = true;
                 $moved = $saved['ip'] !== $ip;
                 $rows[] = $this->existingRow($saved, $id, $ip, $moved ? 'IP geändert. Bisher ' . $saved['ip'] :
-                    ($saved['key'] === '' ? 'Über IP zugeordnet' : 'Kennung erkannt'));
+                    ($saved['key'] === '' ? 'IP erkannt' : 'Kennung erkannt'));
                 if ($saved['nvr']) {
                     $configured[$saved['channel']] = true;
-                    if (!$moved) $channels += $saved['channels'];
+                    if (!$moved) {
+                        $channels += $saved['channels'];
+                        $device['https'] = !empty($device['https']) || !empty($saved['https']);
+                        $device['verifyTLS'] = !empty($device['verifyTLS']) || !empty($saved['verifyTLS']);
+                    }
                 }
             }
             foreach ($channels as $number => $name) {
@@ -134,23 +180,29 @@ class ReolinkDeviceSearch extends IPSModuleStrict
 
     private function existingRow(array $saved, int $id, string $ip, string $state): array
     {
-        return ['name' => $saved['name'], 'address' => $saved['ip'] === $ip ? $ip : $ip . ' (neu)', 'instanceID' => $id, 'state' => $state,
+        return ['name' => $saved['name'], 'address' => $saved['ip'] === $ip ? $ip : $ip . ' (neu)', 'instanceID' => $id,
+            'state' => 'Eingerichtet · ' . $state,
             'kind' => 'Kamera',
             'connection' => $saved['nvr'] ? sprintf('Über NVR · Kanal %02d', $saved['channel'] + 1) : 'Direkt',
-            'create' => ['moduleID' => self::CAMERA, 'configuration' => ['CameraIP' => $saved['ip']]]];
+            'create' => ['moduleID' => self::CAMERA, 'configuration' => [
+                'CameraIP' => $saved['configuredIP'] ?? $saved['ip'], 'ExperimentalNvr' => $saved['nvr'],
+                'DiscoveryKey' => $saved['key']
+            ] + ($saved['nvr'] ? ['Channel' => $saved['channel']] : [])]];
     }
 
     private function newRow(array $device, string $name, ?int $channel = null): array
     {
         $kind = $channel === null && $device['nvr'] ? 'NVR' : 'Kamera';
+        $viaNvr = $channel !== null || $device['nvr'];
         $create = ['moduleID' => self::CAMERA, 'configuration' => [
             'CameraIP' => $device['ip'], 'DiscoveryKey' => $device['key'],
-            'ExperimentalNvr' => $channel !== null || $device['nvr'], 'Channel' => $channel ?? 0
+            'ExperimentalNvr' => $viaNvr, 'Channel' => $channel ?? 0, 'EnablePolling' => $viaNvr,
+            'UseHttps' => !empty($device['https']), 'VerifyTLS' => !empty($device['verifyTLS'])
         ]];
         return ['name' => $name, 'address' => $device['ip'], 'kind' => $kind, 'instanceID' => 0,
             'connection' => $channel !== null ? sprintf('Über NVR · Kanal %02d', $channel + 1)
                 : ($device['nvr'] ? 'NVR einrichten' : 'Direkt'),
-            'state' => 'Neu · Zugangsdaten ergänzen',
+            'state' => !empty($device['https']) ? 'Neu · HTTPS' : 'Neu · HTTP/HTTPS prüfen',
             'create' => $create];
     }
 }

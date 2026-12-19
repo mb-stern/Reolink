@@ -6,6 +6,66 @@ trait ReolinkApi
     // API / HTTP / Token
     // ---------------------------
 
+    private function cameraWebhooks(): ?array
+    {
+        $response = $this->apiCall([['cmd'=>'GetWebHook', 'action'=>0, 'param'=>['channel'=>0]]], 'HOOK-GET', true);
+        $value = $response[0]['value'] ?? [];
+        $slots = $value['WebHook'] ?? null;
+        if (($value['channel'] ?? 0) !== 0 || !is_array($slots) || !array_is_list($slots)) return null;
+        $indexed = [];
+        foreach ($slots as $slot) {
+            $id = $slot['index'] ?? null;
+            if (!is_int($id) || $id < 0 || isset($indexed[$id]) || ($slot['channel'] ?? 0) !== 0
+                || !in_array($slot['indexEnable'] ?? null, [-1,0,1], true)
+                || !is_string($slot['hookUrl'] ?? null)) return null;
+            $indexed[$id] = $slot;
+        }
+        return $indexed;
+    }
+
+    private function addCameraWebhook(): string
+    {
+        if (!$this->isActive() || $this->ReadPropertyBoolean('ExperimentalNvr')) return 'Nur für aktive Direktkameras verfügbar.';
+        $path = $this->ReadAttributeString('CurrentHook');
+        $url = $this->BuildWebhookFullUrl($path);
+        if ($path !== '/hook/reolink_' . $this->InstanceID || str_starts_with($url, 'http://127.')) {
+            return 'Lokale Symcon-Adresse nicht ermittelbar. Webhook manuell eintragen.';
+        }
+        $secret = $this->ReadPropertyString('WebhookSecret');
+        if ($secret !== '') $url .= '?key=' . rawurlencode($secret);
+        if (strlen($url) > 750) return 'Webhook-Adresse zu lang.';
+        $lock = 'REOCAM_HOOK_' . hash('sha256', trim($this->ReadPropertyString('CameraIP')));
+        if (!IPS_SemaphoreEnter($lock, 0)) return 'Einrichtung läuft bereits.';
+        try {
+            return $this->installMissingWebhook($url);
+        } finally {
+            IPS_SemaphoreLeave($lock);
+        }
+    }
+
+    private function installMissingWebhook(string $url): string
+    {
+        $slots = $this->cameraWebhooks();
+        if ($slots === null) return 'Webhook-Liste nicht lesbar. Firmware und Berechtigungen prüfen.';
+        $free = null;
+        foreach ($slots as $id => $slot) {
+            $target = trim($slot['hookUrl']);
+            if ($target !== '' && rtrim((string)parse_url($target, PHP_URL_PATH), '/') === parse_url($url, PHP_URL_PATH)) {
+                return $target === $url && $slot['indexEnable'] === 1
+                    ? 'Webhook bereits aktiv.' : 'Pfad bereits vorhanden. Adresse, Schlüssel und Aktivierung manuell prüfen.';
+            }
+            if ($target === '' && $slot['indexEnable'] === -1 && ($slot['hookBody'] ?? '') === '') $free ??= $id;
+        }
+        if ($free === null) return 'Kein eindeutig freier Platz. Keine Änderung.';
+        $slot = ['channel'=>0, 'index'=>$free, 'indexEnable'=>1, 'hookUrl'=>$url, 'bCustom'=>0, 'hookBody'=>''];
+        $res = $this->apiCall([['cmd'=>'SetWebHook', 'action'=>0, 'param'=>['WebHook'=>$slot]]], 'HOOK-SET', true);
+        if ($res === null) return 'Speichern nicht bestätigt. Webhook auf Kamera prüfen.';
+        $saved = $this->cameraWebhooks()[$free] ?? [];
+        return ($saved['hookUrl'] ?? null) === $url && ($saved['indexEnable'] ?? null) === 1
+            ? 'Webhook gespeichert. Ereignisse und Testmeldung in der Kamera prüfen.'
+            : 'Änderung nicht bestätigt. Webhook auf Kamera prüfen.';
+    }
+
     public function ResetApiCache(): void
     {
         $this->stopFeatureCheck();
@@ -413,7 +473,7 @@ trait ReolinkApi
                 foreach ($response ?? [] as $item) {
                     $value = $item['value'] ?? [];
                     $channels = [$value['channel'] ?? null];
-                    foreach (['Email','Push','Ftp','Rec','Audio','IrLights','WhiteLed','MdAlarm','Alarm','AiAlarm','ZoomFocus','PtzPreset'] as $key) {
+                    foreach (['Email','Push','Ftp','Rec','Audio','IrLights','WhiteLed','MdAlarm','Alarm','AiAlarm','AiCfg','ZoomFocus','PtzPreset'] as $key) {
                         $channels[] = $value[$key]['channel'] ?? null;
                         $channels[] = $value[$key]['schedule']['channel'] ?? null;
                     }
@@ -546,7 +606,9 @@ trait ReolinkApi
             $param = ['channel' => $this->channel()];
             if ($command === 'GetAlarm') $param['type'] = 'md';
             $result = $this->apiCall([['cmd' => $command, 'action' => $action, 'param' => $param]], 'PROBE', true);
-            if ($result !== null) {
+            $def = self::API_DEFS[$domain];
+            $key = $def['node'] ?? $def[$version === 'v20' ? 'nodeV20' : 'nodeLegacy'];
+            if (is_array($result[0]['value'][$key] ?? null) && $result[0]['value'][$key] !== []) {
                 $this->apiVersionSet($domain, $version);
                 return $version;
             }
@@ -655,15 +717,20 @@ trait ReolinkApi
             return false;
         }
 
-        if (in_array($domain, ['email', 'ftp', 'record', 'push', 'alarm'], true)) {
-            if (!str_ends_with($cmd, 'V20') || isset($nodeOrParam['schedule'])) {
-                $nodeOrParam['schedule']['channel'] = $this->channel();
-            }
-            if (!str_ends_with($cmd, 'V20') && isset($nodeOrParam['enable'])) {
-                $nodeOrParam['schedule']['enable'] = $nodeOrParam['enable'];
-                unset($nodeOrParam['enable']);
+        if (isset(self::NVR_SWITCHES[$domain]) || $domain === 'alarm') {
+            // NVR writes have their own channel and recorder guards.
+            if ($this->ReadPropertyBoolean('ExperimentalNvr')) return false;
+            unset($nodeOrParam['channel']);
+            if (isset($nodeOrParam['enable'])) {
+                if (!str_ends_with($cmd, 'V20')) {
+                    $nodeOrParam = ['schedule' => ['channel' => 0, 'enable' => $nodeOrParam['enable']]];
+                } elseif ($domain === 'alarm') {
+                    $nodeOrParam['schedule'] = ['channel' => 0];
+                }
             }
         }
+        if ($cmd === 'SetAlarm') $nodeOrParam['type'] = 'md';
+        if ($cmd === 'SetMdAlarm') unset($nodeOrParam['type']);
         $nodeName = $this->apiNodeName($domain);
         if ($nodeName === null || array_key_exists($nodeName, $nodeOrParam)) {
             $param = $nodeOrParam;
@@ -686,9 +753,9 @@ trait ReolinkApi
         $root = $res[0] ?? [];
 
         if ($nodeName === null) {
-            $node = $root['value'] ?? $root['initial'] ?? null;
+            $node = $root['value'] ?? null;
         } else {
-            $node = $root['value'][$nodeName] ?? $root['initial'][$nodeName] ?? null;
+            $node = $root['value'][$nodeName] ?? null;
         }
 
         return is_array($node) ? $node : null;
@@ -811,6 +878,14 @@ trait ReolinkApi
         if ($this->ReadPropertyBoolean('ExperimentalNvr') && (isset(self::NVR_SWITCHES[$domain]) || $domain === 'alarm')) {
             return $this->writeNvrSchedule($domain, $ident, $value);
         }
+        if (($ident === 'Bright' && ($value < 0 || $value > 100))
+            || ($ident === 'Mode' && !in_array($value, [0, 1, 2], true))
+            || ($ident === 'EmailContent' && ($value < 0 || $value > 3))) return false;
+        if ($domain === 'email' && in_array($ident, ['EmailInterval', 'EmailContent'], true)) {
+            $node = $this->apiFeatureGet('email', 'EMAIL-CHECK')[0]['value']['Email'] ?? null;
+            $data = is_array($node) ? $this->emailSetting($node, $ident, (int)$value) : null;
+            return $data !== null && $this->apiFeatureSet('email', $data, $topic);
+        }
         $cfg = self::API_WRITE_MAP[$domain][$ident] ?? null;
         if (!is_array($cfg)) {
             return false;
@@ -869,42 +944,32 @@ trait ReolinkApi
                 'onlyPicture' => 1,
                 'picture' => 2,
                 'video' => 3,
-            ][(string)$email['attachment']] ?? 0;
+            ][(string)$email['attachment']] ?? null;
         }
 
         return null;
     }
 
-    private function apiWriteEmailContentPayloads(int $mode): array
+    private function emailSetting(array $node, string $ident, int $value): ?array
     {
-        $m = max(0, min(3, $mode));
-        return [
-            [
-                'channel'        => 0,
-                'textType'       => in_array($m, [0, 2, 3], true) ? 1 : 0,
-                'attachmentType' => ($m === 1 ? 1 : ($m === 2 ? 1 : ($m === 3 ? 2 : 0))),
-            ],
-            [
-                'channel'    => 0,
-                'attachment' => match ($m) { 1 => 'onlyPicture', 2 => 'picture', 3 => 'video', default => '0' },
-            ],
-        ];
+        if ($ident === 'EmailInterval') {
+            $interval = $this->IntervalSecondsToString($value);
+            if ($interval === null) return null;
+            if (isset($node['interval'])) return ['interval' => $interval];
+            return isset($node['intervalSec']) ? ['intervalSec' => $value] : null;
+        }
+        if ($ident !== 'EmailContent' || $value < 0 || $value > 3) return null;
+        if (isset($node['textType'], $node['attachmentType'])) {
+            return ['textType' => $value === 1 ? 0 : 1, 'attachmentType' => [0, 1, 1, 2][$value]];
+        }
+        if (!isset($node['attachment'])) return null;
+        $none = (string)$node['attachment'] === '0' ? '0' : 'no';
+        return ['attachment' => [$none, 'onlyPicture', 'picture', 'video'][$value]];
     }
 
-
-    // V20 schaltet Push.enable. Legacy verwendet schedule.enable ohne die Tabelle zu ersetzen.
     private function apiWritePushPayloads(mixed $value): bool
     {
-        $enable = (bool)$value ? 1 : 0;
-
-        // Minimaler Payload für SetPushV20 / SetPush.
-        // apiFeatureSet kapselt diesen Knoten automatisch als ['Push' => ...].
-        $payload = [
-            'channel' => 0,
-            'enable'  => $enable,
-        ];
-
-        return $this->apiFeatureSet('push', $payload, 'PUSH-SET-ENABLE-ONLY');
+        return $this->apiFeatureSet('push', ['enable' => (int)(bool)$value], 'PUSH-SET');
     }
 
     private function irModeToInt(mixed $raw): ?int

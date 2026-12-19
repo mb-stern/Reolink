@@ -64,6 +64,8 @@ trait ReolinkMedia
     private function CreateOrUpdateArchives()
     {
         foreach (["Person","Tier","Fahrzeug","Bewegung","Besucher","Test"] as $cat) {
+            if ($cat === 'Test' && !$this->ReadPropertyBoolean('ShowTestElements')) continue;
+            if ($cat === 'Besucher' && !$this->ReadPropertyBoolean('ShowVisitorElements')) continue;
             $this->CreateOrGetArchiveCategory($cat);
         }
     }
@@ -154,7 +156,8 @@ trait ReolinkMedia
     private function CreateOrUpdateStream(string $ident, string $name)
     {
         $mediaID = @$this->GetIDForIdent($ident);
-        if (!IPS_MediaExists($mediaID)) {
+        $existing = $mediaID && IPS_MediaExists($mediaID);
+        if (!$existing) {
             $mediaID = IPS_CreateMedia(3);
             IPS_SetParent($mediaID, $this->InstanceID);
             IPS_SetIdent($mediaID, $ident);
@@ -162,15 +165,26 @@ trait ReolinkMedia
             IPS_SetPosition($mediaID, 10);
             IPS_SetMediaCached($mediaID, true);
         }
-        IPS_SetMediaFile($mediaID, $this->GetStreamURL(), false);
+        $file = $existing ? (string)IPS_GetMedia($mediaID)['MediaFile'] : '';
+        $url = $this->GetStreamURL($file);
+        if ($file !== $url) IPS_SetMediaFile($mediaID, $url, false);
     }
 
-    private function GetStreamURL(): string
+    private function GetStreamURL(string $existing = ''): string
     {
         $cameraIP = $this->ReadPropertyString("CameraIP");
         $username = rawurlencode($this->ReadPropertyString('Username'));
         $password = rawurlencode($this->ReadPropertyString('Password'));
         $stream = $this->ReadPropertyString('StreamType') === 'main' ? 'main' : 'sub';
+        // Keep the working RTSP path of pre-discovery cameras on upgrade.
+        if (!$this->ReadPropertyBoolean('ExperimentalNvr') && str_starts_with($existing, 'rtsp://')) {
+            $path = parse_url($existing, PHP_URL_PATH);
+            if ($path === null || $path === '/h264Preview_01_sub') {
+                $suffix = $stream === 'main' ? '' : '/h264Preview_01_sub';
+                return sprintf('rtsp://%s:%s@%s:554%s', urlencode($this->ReadPropertyString('Username')),
+                    urlencode($this->ReadPropertyString('Password')), $cameraIP, $suffix);
+            }
+        }
         return sprintf('rtsp://%s:%s@%s:554/Preview_%02d_%s', $username, $password, $cameraIP, $this->channel() + 1, $stream);
     }
 

@@ -33,8 +33,8 @@ trait ReolinkRuntime
         ];
         return ['type' => 'ExpansionPanel', 'caption' => 'Sicherheit und Intervalle', 'items' => [
             ['type' => 'CheckBox', 'name' => 'VerifyTLS', 'caption' => 'Bei HTTPS Zertifikat und Hostnamen prüfen'],
-            ['type' => 'PasswordTextBox', 'name' => 'WebhookSecret', 'caption' => 'Schlüssel für Alarm-Webhooks'],
-            ['type' => 'Label', 'caption' => 'Leer erlaubt Alarme ohne Schlüssel. Sonst X-Reolink-Key oder ?key=… senden. PTZ hat einen eigenen Schlüssel.'],
+            ['type' => 'PasswordTextBox', 'visible' => !$this->ReadPropertyBoolean('ExperimentalNvr'), 'name' => 'WebhookSecret', 'caption' => 'Schlüssel für Alarm-Webhooks'],
+            ['type' => 'Label', 'visible' => !$this->ReadPropertyBoolean('ExperimentalNvr'), 'caption' => 'Leer erlaubt Alarme ohne Schlüssel. Sonst X-Reolink-Key oder ?key=… senden. PTZ hat einen eigenen Schlüssel.'],
             ['type' => 'CheckBox', 'name' => 'LegacySnapshot', 'caption' => 'Snapshots mit Benutzer und Passwort in der URL statt Token (ältere Firmware)'],
             $number('ApiInterval', 'API-Intervall in Sekunden', 2, 3600),
             $number('BatchSize', 'Lesebefehle pro Anfrage (1 = einzeln)', 1, 5),
@@ -135,6 +135,12 @@ trait ReolinkRuntime
 
     private function configureRuntime(): void
     {
+        // Re-evaluate all old fallback decisions once, even on development
+        // installations that already have a recent connection hash.
+        if ($this->ReadAttributeString('ManagedOptions') === '{}') {
+            $this->WriteAttributeString('ApiVersionCache', '{}');
+            $this->WriteAttributeInteger('LastFeatureCheck', 0);
+        }
         if ($this->ReadAttributeString('PtzKey') === '') {
             $this->WriteAttributeString('PtzKey', bin2hex(random_bytes(32)));
         }

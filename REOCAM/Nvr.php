@@ -24,11 +24,13 @@ trait ReolinkNvr
         ]];
     }
 
-    private function registerRecorderSwitches(): void
+    private function registerRecorderSwitches(array $disabled = []): void
     {
         foreach (self::NVR_SWITCHES as $domain => [$local, $global, $title]) {
             if (!$this->ReadPropertyBoolean('ExperimentalNvr') || !$this->ReadPropertyBoolean(self::API_DEFS[$domain]['prop'])) {
-                $this->UnregisterVariableIfExists($global);
+                if (isset($disabled['ExperimentalNvr']) || isset($disabled[self::API_DEFS[$domain]['prop']])) {
+                    $this->UnregisterVariableIfExists($global);
+                }
                 continue;
             }
             $this->RegisterVariableBoolean($global, 'NVR · ' . $title . ' (alle Kanäle)', '~Switch', 100);
@@ -102,18 +104,12 @@ trait ReolinkNvr
             $data = ['schedule' => ['channel' => $this->channel()]];
             if (!$v20) $data['schedule']['enable'] = (int)(bool)$value;
             else $data[$domain === 'alarm' ? 'enable' : 'scheduleEnable'] = (int)(bool)$value;
-        } elseif ($ident === (self::NVR_SWITCHES[$domain][1] ?? null) && $v20 && isset($node['enable'])) {
+        } elseif ($ident === (self::NVR_SWITCHES[$domain][1] ?? null) && $v20
+            && in_array($node['enable'] ?? null, [0,1,'0','1',false,true], true)) {
             $data = ['enable' => (int)(bool)$value];
-        } elseif ($domain === 'email' && $ident === 'EmailInterval' && (isset($node['interval']) || isset($node['intervalSec']))) {
-            $interval = $this->IntervalSecondsToString((int)$value);
-            if ($interval === null) return false;
-            $data = isset($node['interval']) ? ['interval' => $interval] : ['intervalSec' => (int)$value];
-        } elseif ($domain === 'email' && $ident === 'EmailContent') {
-            if (isset($node['textType'], $node['attachmentType'])) $index = 0;
-            elseif (isset($node['attachment'])) $index = 1;
-            else return false;
-            $data = $this->apiWriteEmailContentPayloads((int)$value)[$index];
-            unset($data['channel']);
+        } elseif ($domain === 'email') {
+            $data = $this->emailSetting($node, $ident, (int)$value);
+            if ($data === null) return false;
         } else {
             return false;
         }
@@ -121,7 +117,25 @@ trait ReolinkNvr
         $cmd = $def[$v20 ? 'setV20' : 'setLegacy'];
         $result = $this->apiCall([['cmd' => $cmd, 'action' => $def['actionSet'], 'param' => [$name => $data]]],
             $global ? 'NVR-MASTER' : 'NVR-CHANNEL', false, $global);
-        return $result !== null;
+        if ($result === null) return false;
+
+        // A recorder can acknowledge a partial setting without applying it.
+        // Never retry a channel change as a recorder-wide write.
+        $after = $this->apiFeatureGet($domain, 'NVR-VERIFY')[0]['value'][$name] ?? null;
+        if (!is_array($after)) return false;
+        $this->updateNvrSchedule($domain, $after);
+        if (!$global) {
+            if ($v20 && $domain !== 'alarm' && isset($node['enable'])
+                && (string)($after['enable'] ?? '') !== (string)$node['enable']) return false;
+            return $this->nvrChannelValue($domain, $after) === (bool)$value;
+        }
+        if (isset($data['enable'])) {
+            return in_array($after['enable'] ?? null, [0,1,'0','1',false,true], true)
+                && (bool)$after['enable'] === (bool)$value;
+        }
+        $cfg = self::API_READ_MAP['email'][$ident];
+        $actual = $this->apiFirstMappedValue($after, $cfg);
+        return $actual !== null && $this->apiConvertReadValue($actual, $cfg['type']) === (int)$value;
     }
 
     private function nvrCommandAllowed(array $request, bool $global): bool
@@ -137,12 +151,14 @@ trait ReolinkNvr
             if (!is_array($node) || count($param) !== 1) return false;
             if ($global) {
                 if (!$this->ReadPropertyBoolean('EnableNvrWrites') || $domain === 'alarm') return false;
-                if (array_keys($node) === ['enable']) return $cmd === $def['setV20'];
+                if (array_keys($node) === ['enable']) return $cmd === $def['setV20'] && in_array($node['enable'], [0, 1], true);
                 return $domain === 'email' && in_array(array_keys($node), [['interval'], ['intervalSec'], ['textType','attachmentType'], ['attachment']], true);
             }
             if (($node['schedule']['channel'] ?? null) !== $this->channel()) return false;
-            if ($cmd === $def['setLegacy']) return count($node) === 1 && isset($node['schedule']['enable']);
-            return count($node) === 2 && isset($node[$domain === 'alarm' ? 'enable' : 'scheduleEnable']);
+            if ($cmd === $def['setLegacy']) return count($node) === 1 && count($node['schedule']) === 2
+                && in_array($node['schedule']['enable'] ?? null, [0, 1], true);
+            return count($node) === 2 && count($node['schedule']) === 1
+                && in_array($node[$domain === 'alarm' ? 'enable' : 'scheduleEnable'] ?? null, [0, 1], true);
         }
         if ($global) return false;
         $body = match ($cmd) {
@@ -150,10 +166,12 @@ trait ReolinkNvr
             'SetIrLights' => $param['IrLights'] ?? [],
             'SetMdAlarm' => $param['MdAlarm'] ?? [],
             'SetAlarm' => $param['Alarm'] ?? [],
-            'SetAiAlarm', 'SetAiCfg', 'AudioAlarmPlay' => $param,
+            'SetAiAlarm' => $param['AiAlarm'] ?? [],
+            'SetAiCfg', 'AudioAlarmPlay' => $param,
             'PtzCtrl', 'PtzPreset', 'SetPtzPreset', 'StartZoomFocus' => $param['PtzCtrl'] ?? $param['PtzPreset'] ?? $param['ZoomFocus'] ?? $param,
             default => []
         };
-        return ($body['channel'] ?? null) === $this->channel();
+        return is_array($body) && ($body === $param || count($param) === 1)
+            && ($body['channel'] ?? null) === $this->channel();
     }
 }
