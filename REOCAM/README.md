@@ -17,11 +17,12 @@
 
 ## 1. Funktionsumfang
 
-Dieses Modul integriert **Reolink-Kameras** vollständig in **IP-Symcon**, mit Schwerpunkt auf der **Webhook-Integration**.  
-Die Webhook-Funktion erlaubt es, Ereignisse der Kamera (z. B. Bewegung, Person, Tier, Fahrzeug, Besucher) in Echtzeit an IP-Symcon zu übertragen — ohne Polling und nahezu verzögerungsfrei. Dazu ist es wichtig, dass die Push-Benachrichtigung im Modul aktiviert ist.
+**Ab Version 4.0 bevorzugt das Modul TCP-Push für den Ereignisempfang.** Bei neuen Kameras und NVR-Kanälen prüft das Modul automatisch, ob der Medienport TCP 9000 erreichbar ist. Bei aktivem [TCP-Push](#tcp-push-experimentell) empfängt IP-Symcon Ereignisse direkt von der Kamera oder dem NVR. Dafür ist kein Webhook nötig.
+
+Bestehende Instanzen behalten beim Update ihren bisherigen Kommunikationsweg. Wer wechseln möchte, wählt in der Instanz unter **Ereignisempfang** die Option **TCP-Push** und übernimmt die Änderung.
 
 ### Hauptfunktionen
-- **Echtzeit-Verarbeitung über Webhook**: Auslösen bei Personen-, Tier-, Fahrzeug- und Bewegungsereignissen  
+- **Ereignisempfang** über TCP-Push oder Polling, bei Direktkameras auch über Webhook  
 - **Automatische Schnappschüsse** bei jeder erkannten Bewegung  
 - **Bildarchiv-Funktion** mit frei definierbarer Anzahl gespeicherter Bilder  
 - **Intelligente Bewegungserkennung** (Person, Tier, Fahrzeug, Besucher) als IP-Symcon-Variablen  

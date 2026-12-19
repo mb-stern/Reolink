@@ -8,6 +8,8 @@ Integration von Reolink-Kameras in IP-Symcon. Bei Verwendung mehrerer Reolink-Ka
 
 Der Schwerpunkt des Moduls liegt auf der intelligenten Bewegungserkennung für Personen, Tiere, Besucher und Fahrzeuge sowie der Verarbeitung dieser Ereignisse über TCP-Push, Webhook oder Polling. Zusätzlich stehen verschiedene Funktionen zur Kamerasteuerung und eine optionale Bewegungsmelder-/Lichtsteuerung zur Verfügung.
 
+**Ab Version 4.0 ist TCP-Push der bevorzugte Weg für den Ereignisempfang.** Neue Kameras und NVR-Kanäle nutzen [TCP-Push](REOCAM/README.md#tcp-push-experimentell), wenn der Medienport TCP 9000 erreichbar ist. Bestehende Instanzen behalten ihre bisherige Einstellung.
+
 Version 4.0 ergänzt die manuelle Aufnahme auf Kamera oder NVR, zusätzliche Bild- und Audioeinstellungen, Gerätedaten und eine automatische Doorbell-Erkennung. [Video am Visu-PC](REOCAM/README.md#videospeicher) ermöglicht eine Livevorschau über Symcon und lokale Aufnahmen per Start und Stopp.
 
 Das Modul kann unter anderem:
