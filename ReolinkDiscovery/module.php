@@ -30,7 +30,7 @@ class ReolinkDeviceSearch extends IPSModuleStrict
         $devices = $cache['devices'] ?? [];
         $message = !isset($cache['devices'])
             ? 'Suche läuft oder UDP-Port 3000 ist nicht verfügbar.'
-            : ($devices ? 'Gerät prüfen und anlegen. Danach Zugangsdaten und gegebenenfalls NVR-Modus einrichten.'
+            : ($devices ? 'Geräte prüfen und anlegen. Danach die Zugangsdaten je Instanz ergänzen.'
                 : 'Keine LAN-Antwort. Geräte können auch per IP eingerichtet werden.');
         return json_encode(['actions' => [
             ['type' => 'Label', 'caption' => $message],
@@ -40,32 +40,10 @@ class ReolinkDeviceSearch extends IPSModuleStrict
                 'columns' => [
                     ['name' => 'name', 'caption' => 'Gerät', 'width' => '210px'],
                     ['name' => 'address', 'caption' => 'IP-Adresse', 'width' => '140px'],
-                    ['name' => 'kind', 'caption' => 'Gerätetyp', 'width' => '120px'],
-                    ['name' => 'connection', 'caption' => 'Zugriffsweg', 'width' => '270px'],
-                    ['name' => 'state', 'caption' => 'Hinweis', 'width' => 'auto']
+                    ['name' => 'connection', 'caption' => 'Zugriffsweg', 'width' => 'auto']
                 ],
-                'values' => $this->groupRecorders($this->deviceRows($devices, $this->existingDevices()), $devices)]
+                'values' => $this->deviceRows($devices, $this->existingDevices())]
         ]], JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR);
-    }
-
-    private function groupRecorders(array $rows, array $devices): array
-    {
-        $result = [];
-        $parents = [];
-        foreach ($rows as $row) {
-            if (str_starts_with($row['connection'], 'Über NVR ')) {
-                $ip = $row['address'];
-                if (!isset($parents[$ip])) {
-                    $parents[$ip] = count($parents) + 1;
-                    $result[] = ['id' => $parents[$ip], 'expanded' => true,
-                        'name' => $devices[$ip]['name'] ?? 'Reolink NVR', 'kind' => 'NVR',
-                        'address' => $ip, 'connection' => 'Rekorder', 'state' => 'Kameras nach Kanal'];
-                }
-                $row['parent'] = $parents[$ip];
-            }
-            $result[] = $row;
-        }
-        return $result;
     }
 
     private function existingDevices(): array
@@ -107,12 +85,12 @@ class ReolinkDeviceSearch extends IPSModuleStrict
                 }
             }
             if ($conflict) {
-                $rows[] = ['name' => $device['name'], 'address' => $ip, 'kind' => 'Unklar', 'connection' => 'Zuordnung prüfen',
+                $rows[] = ['name' => $device['name'], 'address' => $ip, 'kind' => 'Unklar', 'connection' => 'Kennung oder IP doppelt – prüfen',
                     'state' => 'Kennung oder IP doppelt. Zuordnung prüfen.', 'instanceID' => 0];
                 continue;
             }
             if (!$matches) {
-                $rows[] = $this->newRow($device, 0, $device['name'], $device['nvr'] ? 'NVR' : 'Gerät');
+                $rows[] = $this->newRow($device, $device['name']);
                 continue;
             }
             $configured = [];
@@ -130,7 +108,7 @@ class ReolinkDeviceSearch extends IPSModuleStrict
             foreach ($channels as $number => $name) {
                 if (isset($configured[$number])) continue;
                 $device['nvr'] = true;
-                $rows[] = $this->newRow($device, (int)$number, $name, 'Kamera');
+                $rows[] = $this->newRow($device, $name, (int)$number);
             }
         }
         // A recorder may expose CGI but not answer the legacy LAN broadcast.
@@ -147,7 +125,7 @@ class ReolinkDeviceSearch extends IPSModuleStrict
         foreach ($offline as $group) {
             foreach ($group['channels'] as $number => $name) {
                 if (!isset($group['configured'][$number])) {
-                    $rows[] = $this->newRow($group['device'], (int)$number, $name, 'Kamera');
+                    $rows[] = $this->newRow($group['device'], $name, (int)$number);
                 }
             }
         }
@@ -156,26 +134,22 @@ class ReolinkDeviceSearch extends IPSModuleStrict
 
     private function existingRow(array $saved, int $id, string $ip, string $state): array
     {
-        return ['name' => $saved['name'], 'address' => $ip, 'instanceID' => $id, 'state' => $state,
+        return ['name' => $saved['name'], 'address' => $saved['ip'] === $ip ? $ip : $ip . ' (neu)', 'instanceID' => $id, 'state' => $state,
             'kind' => 'Kamera',
-            'connection' => $saved['nvr'] ? sprintf('Über NVR %s · Kanal %02d', $ip, $saved['channel'] + 1) : 'Direkt',
+            'connection' => $saved['nvr'] ? sprintf('Über NVR · Kanal %02d', $saved['channel'] + 1) : 'Direkt',
             'create' => ['moduleID' => self::CAMERA, 'configuration' => ['CameraIP' => $saved['ip']]]];
     }
 
-    private function newRow(array $device, int $channel, string $name, string $kind): array
+    private function newRow(array $device, string $name, ?int $channel = null): array
     {
+        $kind = $channel === null && $device['nvr'] ? 'NVR' : 'Kamera';
         $create = ['moduleID' => self::CAMERA, 'configuration' => [
             'CameraIP' => $device['ip'], 'DiscoveryKey' => $device['key'],
-            'ExperimentalNvr' => $device['nvr'], 'Channel' => $channel
+            'ExperimentalNvr' => $channel !== null || $device['nvr'], 'Channel' => $channel ?? 0
         ]];
-        // Some recorders announce only a user-assigned name.
-        if ($kind === 'Gerät') {
-            $recorder = $create;
-            $recorder['configuration']['ExperimentalNvr'] = true;
-            $create = ['Direkte Kamera' => $create, 'NVR (experimentell)' => $recorder];
-        }
         return ['name' => $name, 'address' => $device['ip'], 'kind' => $kind, 'instanceID' => 0,
-            'connection' => $kind === 'Kamera' ? sprintf('Über NVR %s · Kanal %02d', $device['ip'], $channel + 1) : 'Direkt',
+            'connection' => $channel !== null ? sprintf('Über NVR · Kanal %02d', $channel + 1)
+                : ($device['nvr'] ? 'NVR einrichten' : 'Direkt'),
             'state' => 'Neu · Zugangsdaten ergänzen',
             'create' => $create];
     }

@@ -189,9 +189,23 @@ $macCam = $parse(substr_replace($packet, str_repeat("\0", 32), 228, 32), $ip);
 assert($macCam && $macCam['key'] !== $cam['key']);
 $rows = $rowsFor([$ip=>$cam], []);
 assert($rows[0]['connection'] === 'Direkt');
-$direct = $rows[0]['create']['Direkte Kamera']['configuration'];
+$direct = $rows[0]['create']['configuration'];
 assert($direct['CameraIP'] === $ip && !$direct['ExperimentalNvr']);
-assert($rows[0]['create']['NVR (experimentell)']['configuration']['ExperimentalNvr']);
+// Batch creation must never offer a second configuration, even for ambiguous names.
+$ip2 = '192.0.2.8';
+$packet2 = substr_replace($packet, $ip2, 108, strlen($ip2));
+$packet2 = substr_replace($packet2, 'NVR RLN8-410', 132, 12);
+$packet2 = substr_replace($packet2, 'ZZZZZZ1234567890', 228, 16);
+foreach (['', 'IPC', 'RLN8-410X', 'NVR Eingang', 'RLC-810A'] as $reported) {
+    $second = $parse(substr_replace($packet2, $reported, 58, strlen($reported)), $ip2);
+    $batch = $rowsFor([$ip=>$cam, $ip2=>$second], []);
+    assert(count($batch) === 2);
+    foreach ($batch as $row) {
+        assert($row['kind'] === 'Kamera' && $row['connection'] === 'Direkt');
+        assert($row['create']['moduleID'] === $module['id']);
+        assert($row['create']['configuration']['ExperimentalNvr'] === false);
+    }
+}
 assert(!str_contains(json_encode($rows), 'ABCDEF1234567890') && !str_contains(json_encode($rows), 'Password'));
 $saved = $cam + ['channel'=>0,'channels'=>[]];
 $saved['ip'] = '192.0.2.9';
@@ -203,15 +217,16 @@ $dup = $rowsFor([$ip=>$cam, '192.0.2.8'=>$cam], []);
 assert(!isset($dup[0]['create']) && !isset($dup[1]['create']));
 $nvr = $parse(substr_replace($packet, 'RLN8-410', 58, 8), $ip);
 assert($nvr['nvr'] && $rowsFor([$ip=>$nvr], [])[0]['create']['configuration']['ExperimentalNvr']);
+assert($rowsFor([$ip=>$nvr], [])[0]['connection'] === 'NVR einrichten');
 $known = [77=> $nvr + ['channel'=>0, 'channels'=>[0=>'A', 1=>'B', 2=>'C']],
           78=> $nvr + ['channel'=>2, 'channels'=>[]]];
 foreach ([[$ip=>$nvr], []] as $devices) {
     $rows = $rowsFor($devices, $known);
-    assert($rows[0]['connection'] === 'Über NVR 192.0.2.7 · Kanal 01');
-    assert($rows[2]['connection'] === 'Über NVR 192.0.2.7 · Kanal 02');
-    $tree = (new ReflectionMethod($search, 'groupRecorders'))->invoke($search, $rows, $devices);
-    assert(count($tree) === 4 && $tree[0]['kind'] === 'NVR' && $tree[3]['parent'] === $tree[0]['id']);
+    assert($rows[0]['connection'] === 'Über NVR · Kanal 01');
+    assert($rows[2]['connection'] === 'Über NVR · Kanal 02');
+    foreach ($rows as $row) assert(!isset($row['parent']) && !isset($row['expanded']));
     assert(count($rows) === 3 && array_column($rows, 'instanceID') === [77,78,0]);
+    assert($rows[2]['create']['configuration']['ExperimentalNvr'] === true);
     assert($rows[2]['create']['configuration']['Channel'] === 1 && $rows[2]['name'] === 'B');
 }
 echo "Reolink checks passed\n";

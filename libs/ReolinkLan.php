@@ -3,6 +3,13 @@
 // Legacy local Reolink discovery. Protocol reference in the module README.
 trait ReolinkLan
 {
+    // Match the reported model only, never the user-defined display name.
+    private const NVR_MODELS = [
+        'RLN4-410', 'RLN4-211W', 'RLN4-210W', 'RLN4E', 'RLN8-410', 'RLN8-410-E',
+        'RLN16-410', 'RLN12W', 'RLN36', 'NVS4', 'NVS4E', 'NVS8', 'NVS12W',
+        'NVS16', 'NVS36', 'RP-PN8', 'RP-PN16', 'RP-PN64'
+    ];
+
     private function parseLanReply(string $packet, string $sender): ?array
     {
         if (strlen($packet) !== 388 || substr($packet, 104, 4) !== "\xaa\xaa\x00\x00") return null;
@@ -22,7 +29,7 @@ trait ReolinkLan
         $clean = static fn(string $s): string => trim(preg_replace('/[^\p{L}\p{N} ._-]/u', '', $s) ?? '');
         $label = $clean($field(132, 32));
         $model = $clean($field(58, 18));
-        $nvr = (bool)preg_match('/\b(?:NVR|RLN\d+|NVS\d+|RP-PN\d+)/i', $model . ' ' . $label);
+        $nvr = in_array(strtoupper($field(58, 18)), self::NVR_MODELS, true);
         return [
             'ip' => $sender, 'key' => hash('sha256', $identifier), 'nvr' => $nvr,
             'name' => $label ?: ($model ?: 'Reolink'), 'model' => $model
