@@ -66,34 +66,53 @@ class ReolinkDeviceSearch extends IPSModuleStrict
         if (!function_exists('curl_multi_init')) return;
         $ips = array_column($known, 'ip');
         $keys = array_filter(array_column($known, 'key'));
+        $pending = [];
+        foreach ($devices as $ip => $device) {
+            if (in_array($ip, $ips, true) || in_array($device['key'], $keys, true)) continue;
+            if (!empty($device['https']) || !filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) continue;
+            $pending[] = $ip;
+        }
+        if (!$pending) return;
+        $total = count($pending);
+        for ($attempt = 1; $attempt <= 2 && $pending; ++$attempt) {
+            $confirmed = $this->probeHttpsBatch($pending, 1000);
+            foreach ($confirmed as $ip) $devices[$ip]['https'] = true;
+            $pending = array_diff($pending, $confirmed);
+            $this->SendDebug('DISCOVERY', sprintf('HTTPS-Prüfung %d – %d von %d bestätigt, %d offen',
+                $attempt, $total - count($pending), $total, count($pending)), 0);
+        }
+    }
+
+    private function probeHttpsBatch(array $ips, int $timeoutMs): array
+    {
+        $confirmed = [];
         $multi = curl_multi_init();
         $handles = [];
         try {
-            foreach ($devices as $ip => $device) {
-                if (in_array($ip, $ips, true) || in_array($device['key'], $keys, true)) continue;
-                if (!filter_var($ip, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)) continue;
+            foreach ($ips as $ip) {
                 $ch = curl_init('https://' . $ip . '/api.cgi');
                 curl_setopt_array($ch, [
                     CURLOPT_NOBODY => true, CURLOPT_RETURNTRANSFER => true, CURLOPT_FOLLOWLOCATION => false,
-                    CURLOPT_PROXY => '', CURLOPT_CONNECTTIMEOUT_MS => 600, CURLOPT_TIMEOUT_MS => 1000,
+                    CURLOPT_PROXY => '', CURLOPT_CONNECTTIMEOUT_MS => $timeoutMs, CURLOPT_TIMEOUT_MS => $timeoutMs,
                     // A self-signed camera can advertise HTTPS. This does not authenticate it.
                     CURLOPT_SSL_VERIFYPEER => false, CURLOPT_SSL_VERIFYHOST => 0
                 ]);
                 $handles[$ip] = $ch;
                 curl_multi_add_handle($multi, $ch);
             }
-            $until = microtime(true) + 1.2;
+            $until = microtime(true) + $timeoutMs / 1000 + 0.1;
             do {
                 $status = curl_multi_exec($multi, $running);
                 if ($running && curl_multi_select($multi, 0.05) === -1) usleep(10000);
             } while ($running && $status === CURLM_OK && microtime(true) < $until);
             foreach ($handles as $ip => $ch) {
-                if (curl_getinfo($ch, CURLINFO_RESPONSE_CODE) >= 200) $devices[$ip]['https'] = true;
+                if (curl_getinfo($ch, CURLINFO_RESPONSE_CODE) >= 200) $confirmed[] = $ip;
             }
         } finally {
             foreach ($handles as $ch) curl_multi_remove_handle($multi, $ch);
             curl_multi_close($multi);
         }
+        return $confirmed;
     }
 
     private function existingDevices(): array

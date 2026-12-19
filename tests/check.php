@@ -11,6 +11,7 @@ function curl_setopt_array($ch, $a) {
     global $calls, $tls;
     $tls = [$a[CURLOPT_SSL_VERIFYPEER], $a[CURLOPT_SSL_VERIFYHOST]];
     if (!empty($a[CURLOPT_NOBODY])) {
+        assert($a[CURLOPT_CONNECTTIMEOUT_MS] === 1000 && $a[CURLOPT_TIMEOUT_MS] === 1000);
         assert(!$a[CURLOPT_FOLLOWLOCATION] && !isset($a[CURLOPT_POSTFIELDS]) && !str_contains($ch,'@'));
         return;
     }
@@ -27,7 +28,11 @@ function curl_multi_add_handle($multi, $ch) {}
 function curl_multi_exec($multi, &$running) { $running = 0; return CURLM_OK; }
 function curl_multi_remove_handle($multi, $ch) {}
 function curl_multi_close($multi) {}
-function curl_getinfo($ch, $option) { global $httpsStatus; return $httpsStatus[$ch] ?? 200; }
+function curl_getinfo($ch, $option) {
+    global $httpsStatus;
+    if (is_array($httpsStatus[$ch] ?? null)) return array_shift($httpsStatus[$ch]);
+    return $httpsStatus[$ch] ?? 200;
+}
 function curl_close($ch) {}
 function IPS_MediaExists($id) { return $id === 45678; }
 function IPS_GetMedia($id) { assert($id === 45678); return ['MediaFile'=>'rtsp://user:private@camera.local:554/h264Preview_01_sub']; }
@@ -566,11 +571,22 @@ $probe = new ReflectionMethod($search, 'preferHttps');
 $targets = [$ip=>$cam, $ip2=>$second];
 $count = count($urls);
 $probe->invokeArgs($search, [&$targets, [12345=>$manual]]);
-assert(count($urls) === $count + 1 && !isset($targets[$ip]['https']) && !isset($targets[$ip2]['https']));
+assert(count($urls) === $count + 2 && !isset($targets[$ip]['https']) && !isset($targets[$ip2]['https']));
 $probe->invokeArgs($search, [&$targets, []]);
 assert($targets[$ip]['https'] && !isset($targets[$ip2]['https']));
 $secure = $rowsFor($targets, []);
 assert($secure[0]['create']['configuration']['UseHttps']);
+assert(!$secure[1]['create']['configuration']['UseHttps']);
+// The first discovery run must retry only the slow camera before building rows.
+$httpsStatus = ['https://192.0.2.7/api.cgi'=>[0,401], 'https://192.0.2.8/api.cgi'=>[200]];
+$targets = [$ip=>$cam, $ip2=>$second];
+$offset = count($urls);
+$probe->invokeArgs($search, [&$targets, []]);
+assert(array_slice($urls, $offset) === ['https://192.0.2.7/api.cgi','https://192.0.2.8/api.cgi','https://192.0.2.7/api.cgi']);
+foreach ($rowsFor($targets, []) as $row) {
+    assert($row['state'] === 'Neu · HTTPS' && $row['create']['configuration']['UseHttps'] === true);
+}
+assert(str_contains(end($search->debug), 'HTTPS-Prüfung 2 – 2 von 2 bestätigt'));
 $known[77]['https'] = $known[77]['verifyTLS'] = true;
 $inherited = $rowsFor([$ip=>$nvr], $known)[2]['create']['configuration'];
 assert($inherited['UseHttps'] && $inherited['VerifyTLS'] && $inherited['Channel'] === 1);
