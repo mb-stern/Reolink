@@ -141,6 +141,10 @@ assert($rows['PTZ / Presets']['supported'] === 'Gemeldet');
 assert($rows['Zoom / Fokus']['supported'] === 'Unbekannt');
 assert($rows['FTP Upload']['version'] === 'Legacy' && $rows['E-Mail Alarm']['version'] === 'V20');
 assert($rows['Aufnahme / Record']['version'] === 'Offen');
+assert($rows['E-Mail Alarm']['readCmd'] === 'GetEmailV20' && $rows['E-Mail Alarm']['writeCmd'] === 'SetEmailV20');
+assert($rows['FTP Upload']['readCmd'] === 'GetFtp' && $rows['FTP Upload']['writeCmd'] === 'SetFtp');
+assert($rows['IR-Beleuchtung']['readCmd'] === 'GetIrLights' && $rows['IR-Beleuchtung']['writeCmd'] === 'SetIrLights');
+assert($rows['Aufnahme / Record']['readCmd'] === '–' && $rows['Aufnahme / Record']['writeCmd'] === '–');
 assert($list['rowCount'] === count($rows) && !str_contains($form, 'nicht gemeldet'));
 foreach (['ExperimentalNvr','FindLan','FindDevices','DiscoveredDevice','ShowNvr','ONVIF'] as $removed) assert(!str_contains($form, $removed));
 $r->p['ExperimentalNvr'] = false;
@@ -245,8 +249,11 @@ $r->p['EnableApiFTP'] = false;
 $r->RequestAction('ResetApiCache', true);
 assert($r->t['FeatureCheck'] === 1000 && !$queue);
 $call('apiVersionSet', 'email', 'v20');
+$versions = json_decode($r->a['ApiVersionCache'], true);
+$versions['record'] = ['ts'=>time(), 'ver'=>'legacy'];
+$r->a['ApiVersionCache'] = json_encode($versions);
 $start = count($calls);
-$queue = [['cmd'=>'GetAbility','code'=>0,'value'=>['Ability'=>['scheduleVersion'=>['ver'=>1]]]],
+$queue = [['cmd'=>'GetAbility','code'=>0,'value'=>['Ability'=>['scheduleVersion'=>['ver'=>0]]]],
     ['cmd'=>'GetFtpV20','code'=>1,'error'=>['rspCode'=>-3]]];
 foreach (['GetFtp','GetRecV20','GetAudioAlarmV20','GetWhiteLed','GetIrLights','GetMdAlarm',
           'GetAiAlarm','GetPushV20','GetAiCfg','GetPtzPreset','GetZoomFocus'] as $command) {
@@ -261,6 +268,13 @@ assert(!$queue && $r->t['FeatureCheck'] === 0 && $r->a['LastFeatureCheck'] > 0);
 $updated = json_decode($r->fields['ApiFeatureMatrix']['values'], true);
 assert(count($updated) === 12 && array_unique(array_column($updated, 'supported')) === ['Bestätigt']);
 assert($updated[1]['version'] === 'Legacy');
+assert(array_map(fn($batch) => $batch[0]['cmd'], array_slice($calls, $start, 4)) ===
+    ['GetAbility', 'GetFtpV20', 'GetFtp', 'GetRecV20']);
+assert($updated[2]['version'] === 'V20' && $updated[2]['readCmd'] === 'GetRecV20');
+assert($updated[6]['readCmd'] === 'GetMdAlarm' && $updated[6]['writeCmd'] === 'SetMdAlarm');
+$countBefore = count($calls);
+assert($call('apiCmd', 'ftp', 'set') === 'SetFtp' && $call('apiCmd', 'record', 'set') === 'SetRecV20');
+assert(count($calls) === $countBefore);
 foreach (array_slice($calls, $start) as $requests) {
     foreach ($requests as $request) assert(str_starts_with($request['cmd'], 'Get') && $request['cmd'] !== 'GetEmailV20');
 }

@@ -730,8 +730,9 @@ class Reolink extends IPSModuleStrict
                         ],
                         ['type' => 'Label', 'name' => 'FeatureProgress', 'caption' => $this->featureProgress()],
                         $this->apiFeatureList(),
-                        ['type' => 'Label', 'caption' => 'Standard = fester Befehl. V20 und Legacy sind alternative Befehle. Offen = Variante noch nicht ermittelt.'],
+                        ['type' => 'Label', 'caption' => 'V20 wird zuerst geprüft. Legacy ist der Rückfall. Standard = fester Befehl. Offen = noch ungeklärt.'],
                         ['type' => 'Label', 'caption' => 'Bestätigt = erfolgreich gelesen. Gemeldet = Geräteangabe. Unbekannt = bisher kein Nachweis.'],
+                        ['type' => 'Label', 'caption' => 'Die Prüfung liest nur. Schreiben zeigt den zugehörigen Befehl. Für PTZ-Bewegungen wird PtzCtrl verwendet.'],
                     ],
                 ],
                 [
@@ -1270,8 +1271,8 @@ class Reolink extends IPSModuleStrict
     private function featureDefinitions(): array
     {
         $features = self::API_DEFS;
-        $features['presets'] = ['label' => 'PTZ / Presets', 'get' => 'GetPtzPreset'];
-        $features['zoom'] = ['label' => 'Zoom / Fokus', 'get' => 'GetZoomFocus'];
+        $features['presets'] = ['label' => 'PTZ / Presets', 'get' => 'GetPtzPreset', 'set' => 'SetPtzPreset'];
+        $features['zoom'] = ['label' => 'Zoom / Fokus', 'get' => 'GetZoomFocus', 'set' => 'StartZoomFocus'];
         return $features;
     }
 
@@ -1282,9 +1283,11 @@ class Reolink extends IPSModuleStrict
         $features = $this->featureDefinitions();
         $rows = [];
         foreach ($features as $domain => $def) {
+            $version = null;
             $variant = 'Standard';
             if (!empty($def['versioned'])) {
-                $variant = match ($this->apiVersionGet($domain)) {
+                $version = $this->apiVersionGet($domain);
+                $variant = match ($version) {
                     'v20' => 'V20', 'legacy' => 'Legacy', default => 'Offen'
                 };
                 $confirmed = $variant !== 'Offen';
@@ -1295,16 +1298,20 @@ class Reolink extends IPSModuleStrict
             $rows[] = [
                 'label' => $def['label'],
                 'supported' => $confirmed ? 'Bestätigt' : ($reported ? 'Gemeldet' : 'Unbekannt'),
-                'version' => $variant
+                'version' => $variant,
+                'readCmd' => $this->resolveApiCommand($def, 'get', $version) ?? '–',
+                'writeCmd' => $this->resolveApiCommand($def, 'set', $version) ?? '–'
             ];
         }
         return [
             'type' => 'List', 'name' => 'ApiFeatureMatrix', 'caption' => 'Erkannte API-Funktionen',
             'rowCount' => count($rows),
             'columns' => [
-                ['caption' => 'Funktion', 'name' => 'label', 'width' => '220px'],
-                ['caption' => 'Erkennung', 'name' => 'supported', 'width' => '120px'],
-                ['caption' => 'Befehlsvariante', 'name' => 'version', 'width' => '150px']
+                ['caption' => 'Funktion', 'name' => 'label', 'width' => '165px'],
+                ['caption' => 'Erkennung', 'name' => 'supported', 'width' => '100px'],
+                ['caption' => 'Variante', 'name' => 'version', 'width' => '85px'],
+                ['caption' => 'Lesen', 'name' => 'readCmd', 'width' => '155px'],
+                ['caption' => 'Schreiben', 'name' => 'writeCmd', 'width' => '155px']
             ],
             'values' => $rows
         ];

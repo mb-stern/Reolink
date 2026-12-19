@@ -513,12 +513,14 @@ trait ReolinkApi
         }
 
         $ver = $map[$domain]['ver'] ?? null;
-        return in_array($ver, ['v20', 'legacy', 'unsupported'], true) ? $ver : null;
+        // Older builds sometimes selected Legacy without trying V20 first.
+        if ($ver === 'legacy' && empty($map[$domain]['v20First'])) return null;
+        return in_array($ver, ['v20', 'legacy'], true) ? $ver : null;
     }
 
     private function apiVersionSet(string $domain, string $ver): void
     {
-        if (!in_array($ver, ['v20', 'legacy', 'unsupported'], true)) {
+        if (!in_array($ver, ['v20', 'legacy'], true)) {
             return;
         }
 
@@ -528,26 +530,8 @@ trait ReolinkApi
             $map = [];
         }
 
-        $map[$domain] = ['ver' => $ver, 'ts' => time()];
+        $map[$domain] = ['ver' => $ver, 'ts' => time(), 'v20First' => true];
         $this->WriteAttributeString('ApiVersionCache', json_encode($map));
-    }
-
-    private function apiScheduleVersionFromAbility(): ?int
-    {
-        $ability = $this->apiGetAbilityCached();
-        if (empty($ability)) {
-            return null;
-        }
-
-        if (isset($ability['scheduleVersion']) && is_scalar($ability['scheduleVersion'])) {
-            return (int)$ability['scheduleVersion'];
-        }
-
-        if (isset($ability['scheduleVersion']['ver'])) {
-            return (int)$ability['scheduleVersion']['ver'];
-        }
-
-        return null;
     }
 
     private function apiProbe(string $domain, string $cmdV20, string $cmdLegacy, int $action): string
@@ -558,7 +542,6 @@ trait ReolinkApi
         }
 
         $versions = ['v20' => $cmdV20, 'legacy' => $cmdLegacy];
-        if ($this->apiScheduleVersionFromAbility() === 0) $versions = array_reverse($versions, true);
         foreach ($versions as $version => $command) {
             $param = ['channel' => $this->channel()];
             if ($command === 'GetAlarm') $param['type'] = 'md';
@@ -584,22 +567,21 @@ trait ReolinkApi
             return null;
         }
 
-        if (empty($d['versioned'])) {
-            return $d[$mode] ?? null; // get oder set
-        }
+        $ver = empty($d['versioned']) ? null
+            : $this->apiProbe($domain, $d['getV20'], $d['getLegacy'], (int)$d['actionGet']);
+        return $this->resolveApiCommand($d, $mode, $ver);
+    }
 
-        $ver = $this->apiProbe($domain, $d['getV20'], $d['getLegacy'], (int)$d['actionGet']);
-        if ($ver === 'unsupported') {
-            return null;
-        }
-
-        if ($mode === 'get') {
-            return ($ver === 'v20') ? $d['getV20'] : $d['getLegacy'];
-        }
-        if ($mode === 'set') {
-            return ($ver === 'v20') ? $d['setV20'] : $d['setLegacy'];
-        }
-        return null;
+    // Also used by the configuration form without probing the device.
+    private function resolveApiCommand(array $def, string $mode, ?string $version): ?string
+    {
+        if (!in_array($mode, ['get', 'set'], true)) return null;
+        if (empty($def['versioned'])) return $def[$mode] ?? null;
+        return match ($version) {
+            'v20' => $def[$mode . 'V20'],
+            'legacy' => $def[$mode . 'Legacy'],
+            default => null
+        };
     }
 
     private function apiNodeName(string $domain): ?string
