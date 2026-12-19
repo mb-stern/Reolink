@@ -53,22 +53,15 @@ function IPS_GetInstanceList() { return [12345,99901,99902]; }
 function IPS_HasChanges($id) { global $pendingIO; return $pendingIO ?? false; }
 function IPS_InstanceExists($id) { return in_array($id,[12345,99901,99902],true); }
 function IPS_GetInstance($id) {
-    global $module,$connected,$socketID,$foreignIO,$sharing;
+    global $module,$connected,$socketID,$foreignIO;
     return ['ModuleInfo'=>['ModuleID'=>$id===99902?'{3CFF0FD9-E306-41DB-9B5A-9D06D38576C3}':($id===99901 && !empty($foreignIO)?'other':$module['id'])],
-         'InstanceChanged'=>123,'InstanceStatus'=>$connected?102:104, 'ConnectionID'=>$id===12345 || ($id===99901 && ($sharing ?? true)) ? ($socketID ?? 0) : 0];
+        'InstanceStatus'=>$connected?102:104, 'ConnectionID'=>$socketID ?? 0];
 }
 function REOCAM_ChannelState($id,$channel) {
     global $receiver;
     assert($id === $receiver->InstanceID);
     return $receiver->ChannelState($channel);
 }
-function IPS_GetConfiguration($id) { return '{"Port":9000}'; }
-function IPS_GetParent($id) { return 0; }
-function IPS_GetChildrenIDs($id) { global $ioChildren; return $ioChildren ?? []; }
-function IPS_GetReferenceList($id) { global $ioReferences; return $ioReferences ?? []; }
-function IPS_GetLinkList() { return []; }
-function IPS_DisconnectInstance($id) { global $socketID; assert($id===12345); $socketID=0; return true; }
-function IPS_DeleteInstance($id) { global $sockets,$socketID; assert($id===99902 && !$socketID); $sockets=[]; return true; }
 function IPS_CreateInstance($moduleID) {
     global $sockets,$createdIO;
     assert($moduleID === '{3CFF0FD9-E306-41DB-9B5A-9D06D38576C3}' && !$sockets);
@@ -276,13 +269,7 @@ $r->p['ExperimentalNvr'] = false;
 $directForm = $r->GetConfigurationForm();
 assert(!str_contains($directForm, 'EnableNvrWrites'));
 assert(!str_contains($directForm,'TCP 9000 offen') && !str_contains($directForm,'SocketHint') && str_contains($directForm,'EventMode') && !str_contains($directForm,'EnableTcpPush') && !str_contains($directForm,'UseHttps'));
-$r->RequestAction('PreviewEvents','webhook');
-assert($r->fields['PushAdvice']['visible']);
-$r->RequestAction('PreviewEvents','tcp');
-assert(!$r->fields['PushAdvice']['visible']);
 $r->SetBuffer('PortCheck', json_encode(['host'=>'camera.local','ts'=>time(),'open'=>false]));
-$r->RequestAction('PreviewEvents','poll');
-assert(!$r->fields['PushAdvice']['visible']);
 assert($call('portOpen') === false);
 $items = array_column($call('eventDetails','tcp',false,'url'),null,'name');
 assert($items['RetryPort']['visible'] && !$items['EventStatus']['visible']);
@@ -478,19 +465,6 @@ assert(str_contains($call('installMissingWebhook',$target), 'gespeichert'));
 $write = $calls[count($calls)-2][0];
 assert($write['cmd'] === 'SetWebHook' && $write['param']['WebHook']['index'] === 1);
 assert($write['param']['WebHook']['hookUrl'] === $target && !str_contains(implode($r->debug),'not-for-logs'));
-assert($call('ownedHook',$added) && !$call('ownedHook',$used));
-$modified=array_replace($added,['hookBody'=>'custom']);
-assert(!$call('ownedHook',$modified));
-assert($call('setHookEnabled',$modified,0)==='Webhook unverändert.' && !$queue);
-$disabledHook=array_replace($added,['indexEnable'=>0]);
-$queue=[$success,$slots([$used,$disabledHook])];
-assert($call('setHookEnabled',$added,0)==='Webhook deaktiviert.' && !$queue);
-assert($calls[count($calls)-2][0]['param']['WebHook']['indexEnable']===0);
-$queue=[$slots([$used,$disabledHook]),$success,$slots([$used,$added])];
-$priorMode=$r->p['EventMode'];
-$r->p['EventMode']='webhook';
-assert($call('installMissingWebhook',$target)==='Webhook wieder aktiviert.' && !$queue);
-$r->p['EventMode']=$priorMode;
 $queue = ['invalid JSON'];
 $call('pollGroup', ['IR', 'WhiteLed']);
 assert($r->a['BatchRetry'] > time() && !$queue);
@@ -737,10 +711,10 @@ $invoke('configureEvents');
 assert($invoke('eventMode') === 'webhook' && !$new->t['PollingTimer']);
 $new->RequestAction('PreviewEvents','poll');
 assert($new->fields['PollingInterval']['visible'] && !$new->fields['WebhookFull']['visible']);
-assert(array_column($invoke('eventOptions'), 'caption') === ['TCP-Push – Client Socket bei Bedarf erstellen','Webhook','Polling']);
+assert(array_column($invoke('eventOptions'), 'caption') === ['TCP-Push','Webhook','Polling']);
 $new->p['ExperimentalNvr'] = true;
 $invoke('configureEvents');
-assert(array_column($invoke('eventOptions'), 'caption') === ['TCP-Push · Socket fehlt','Polling','TCP-Push – Client Socket bei Bedarf erstellen']);
+assert(array_column($invoke('eventOptions'), 'caption') === ['TCP-Push','Polling']);
 assert($invoke('eventMode') === 'tcp' && $new->t['PollingTimer'] === 1000);
 $new->p['EventMode'] = 'poll';
 $new->SetBuffer('PortCheck',json_encode(['host'=>$ip,'ts'=>time(),'open'=>true]));

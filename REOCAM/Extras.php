@@ -173,6 +173,10 @@ trait ReolinkExtras
         }
         if ($this->selected('LocalVideo')) {
             $this->RegisterVariableString('LocalVideo','Video aufzeichnen','~HTMLBox',125);
+            $videoId = $this->GetIDForIdent('LocalVideo');
+            if ($videoId && IPS_GetName($videoId) === 'Video am Visu-PC') {
+                IPS_SetName($videoId, 'Video aufzeichnen');
+            }
             $key = $this->ReadAttributeString('VideoReadKey');
             if ($key === '') {
                 $key = bin2hex(random_bytes(32));

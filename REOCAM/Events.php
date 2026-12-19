@@ -28,10 +28,7 @@ trait ReolinkEvents
         return [
             ['type'=>'Label', 'name'=>'TransportStatus', 'visible'=>!$this->UsesHttps(), 'caption'=>$this->transportLabel()],
             ['type'=>'Select', 'name'=>'EventMode', 'caption'=>'Ereignisempfang', 'options'=>$options,
-                'onChange'=>'IPS_RequestAction($id, "AskEventMode", json_encode([$EventMode, $CameraIP]));'],
-            ['type'=>'Label','name'=>'PushAdvice','visible'=>$mode !== 'tcp' && $this->portOpen() === true,
-                'caption'=>'TCP-Port 9000 ist erreichbar. Wir empfehlen den Wechsel auf TCP-Push.'],
-            ...$this->eventSetupFields(),
+                'onChange'=>'IPS_RequestAction($id, "PreviewEvents", $EventMode);'],
             ...$this->eventDetails($mode, $nvr, $url)
         ];
     }
@@ -48,15 +45,6 @@ trait ReolinkEvents
         foreach ($choices as $key => $caption) {
             // Keep old boolean settings until a different option is explicitly applied.
             $options[] = ['caption'=>$caption, 'value'=>$mode === $key ? $this->ReadPropertyString('EventMode') : $key];
-        }
-        if (!IPS_GetInstance($this->InstanceID)['ConnectionID']) {
-            $caption = 'TCP-Push – Client Socket bei Bedarf erstellen';
-            if ($mode === 'tcp') {
-                $options[0]['caption'] = 'TCP-Push · Socket fehlt';
-                $options[] = ['caption'=>$caption, 'value'=>'setup'];
-            } else {
-                $options[0]['caption'] = $caption;
-            }
         }
         return $options;
     }
@@ -86,7 +74,6 @@ trait ReolinkEvents
     private function previewEvents(string $choice): void
     {
         $mode = $choice === 'default' ? $this->eventMode() : $choice;
-        $this->UpdateFormField('PushAdvice','visible',$mode !== 'tcp' && $this->portOpen() === true);
         $this->UpdateFormField('PollingInterval', 'visible', $mode === 'poll');
         $retry = $this->needsPortRetry($mode);
         $this->UpdateFormField('RetryPort', 'visible', $retry);
@@ -228,7 +215,6 @@ trait ReolinkEvents
 
     private function configureEvents(): void
     {
-        $this->SetBuffer('PauseHookAfterPush', '');
         $this->SetBuffer('PushStatus', '');
         $this->SetBuffer('PushFallback', '');
         $this->SetBuffer('HandshakeTimeouts', '');
@@ -268,10 +254,76 @@ trait ReolinkEvents
         $this->showEventStatus('TCP-Push wird verbunden.');
     }
 
+    private function namePushSocket(int $id, bool $created = false): void
+    {
+        if (!$id || $this->GetBuffer('NamedSocket') === (string)$id) return;
+        try {
+            $host = trim($this->ReadPropertyString('CameraIP'));
+            if ($host === '' || IPS_GetInstance($id)['ModuleInfo']['ModuleID'] !== self::PUSH_SOCKET
+                || IPS_GetProperty($id,'Host') !== $host || IPS_GetProperty($id,'Port') !== 9000) return;
+            $name = trim(IPS_GetName($id));
+            if ($name === '' || ($created && $name === 'Client Socket')) {
+                // A shared recorder socket must not carry an individual channel name.
+                $device = $this->ReadPropertyBoolean('ExperimentalNvr')
+                    ? 'NVR · ' . $host : (trim(IPS_GetName($this->InstanceID)) ?: $host);
+                if (!IPS_SetName($id, 'Reolink · ' . $device)) return;
+            }
+            $this->SetBuffer('NamedSocket', (string)$id);
+        } catch (Throwable $e) {
+            $this->debugState('TCP','name',"Name für Client Socket #$id konnte nicht gesetzt werden");
+        }
+    }
+
     private function attachSocket(): bool
     {
-        // Timers may use an assigned parent, but never create, rename or reassign one.
-        return (bool)IPS_GetInstance($this->InstanceID)['ConnectionID'];
+        $parent = IPS_GetInstance($this->InstanceID)['ConnectionID'];
+        if ($parent) {
+            $this->namePushSocket($parent);
+            return true;
+        }
+        $retry = $this->GetBuffer('SocketMiss') === '1' && !$this->GetBuffer('PushFallback');
+        if (!$this->portOpen() && !($retry && $this->portOpen(true))) return false;
+        $host = trim($this->ReadPropertyString('CameraIP'));
+        $lock = 'REOCAM_Socket_' . md5(strtolower($host));
+        if (!IPS_SemaphoreEnter($lock, 0)) return false;
+        try {
+            return $this->connectSocket($host);
+        } finally {
+            IPS_SemaphoreLeave($lock);
+        }
+    }
+
+    private function connectSocket(string $host): bool
+    {
+        if (IPS_GetInstance($this->InstanceID)['ConnectionID']) return true;
+        $matches = [];
+        foreach (IPS_GetInstanceListByModuleID(self::PUSH_SOCKET) as $id) {
+            if (IPS_GetProperty($id, 'Host') === $host && IPS_GetProperty($id, 'Port') === 9000) {
+                $matches[] = $id;
+            }
+        }
+        if (!$matches) {
+            $id = IPS_CreateInstance(self::PUSH_SOCKET);
+            if (!$id) return false;
+            $configured = false;
+            try {
+                $configured = IPS_SetProperty($id, 'Host', $host) && IPS_SetProperty($id, 'Port', 9000)
+                    && IPS_SetProperty($id, 'Open', true) && IPS_ApplyChanges($id);
+            } finally {
+                if (!$configured) IPS_DeleteInstance($id);
+            }
+            if (!$configured) return false;
+            $this->namePushSocket($id, true);
+            $matches[] = $id;
+        }
+        if (count($matches) !== 1) {
+            $this->debugState('TCP', 'attach', count($matches) . ' passende Client Sockets für TCP 9000 – eindeutige Zuordnung fehlt');
+            return false;
+        }
+        $ok = IPS_ConnectInstance($this->InstanceID, $matches[0]);
+        if ($ok) $this->namePushSocket($matches[0]);
+        $this->debugState('TCP', 'attach', 'Client Socket #' . $matches[0] . ($ok ? ' zugeordnet' : ' – Zuordnung fehlgeschlagen'));
+        return $ok;
     }
 
     private function consumePush(): bool
@@ -335,7 +387,6 @@ trait ReolinkEvents
                     $this->dbg('TCP', $this->debugChannel() . ' – Ereignisabonnement aktiv. Polling beendet.');
                 }
                 $this->showEventStatus('TCP-Push bestätigt.' . $this->observedEvents());
-                if ($this->GetBuffer('PauseHookAfterPush') !== '') $this->pauseConfirmedHook();
                 return;
             }
             if ($this->GetBuffer('PushFallback') !== '1') return;
