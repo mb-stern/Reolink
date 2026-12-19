@@ -149,6 +149,15 @@ Vor jedem Neustart muss die Kamera über die API erreichbar sein und sich als Di
 2. Die Vorschau bleibt stumm. Bei **mit Ton** wird die aktive Audiospur des Streams mitgespeichert. Ohne verfügbare Audiospur entsteht ein stummer Clip. Unter HTTPS in Chrome oder Edge optional **Zielordner wählen**. **Start** drücken, die Ansicht geöffnet lassen und mit **Stopp** die WebM-Datei abschliessen. Bei Trennung der Quelle endet die Aufnahme ebenfalls.
 3. Ohne Ordnerwahl oder bei HTTP wird der Clip im Arbeitsspeicher des Browsers gesammelt und ab etwa 128 MiB automatisch beendet. Der Browser speichert ihn als Download. Für eine Pfadauswahl pro Clip in den Browsereinstellungen die Nachfrage nach dem Speicherort aktivieren. Blockiert die Visu den automatischen Download, den angezeigten Downloadlink verwenden.
 
+**Wenn die Visu die Kamerakachel isoliert** kann der eingebaute Recorder den Stream nicht lesen. In Edge oder Chrome am Visu-PC steht dafür die experimentelle [Browser-Erweiterung](VisuRecorder) zur Verfügung.
+
+1. Den Ordner `REOCAM/VisuRecorder` aus dem Repository auf dem PC speichern oder die ZIP der Erweiterung entpacken.
+2. In `edge://extensions` oder `chrome://extensions` den Entwicklermodus einschalten. **Entpackte Erweiterung laden** wählen und den Ordner mit `manifest.json` öffnen.
+3. In der Visu **Kamera Stream** öffnen und das laufende Bild sichtbar lassen. Im Browser unter Erweiterungen **Reolink · Video am Visu-PC** anklicken. Die Recorder-Kachel selbst kann geschlossen bleiben.
+4. Vorschau und Tonstatus prüfen. Bei mehreren sichtbaren Kameras den Stream auswählen. Mit **Start** und **Stopp** lokal aufnehmen und erst nach dem Speichern schliessen.
+
+Die Erweiterung erhält nach dem Klick vorübergehend Zugriff auf den aktuellen Tab. Sie benötigt ein zugängliches Videoelement mit laufendem MediaStream. Eine als Canvas dargestellte Kamera oder ein Stream in einem fremden, isolierten Frame ist darüber nicht verfügbar.
+
 Clips werden nicht auf Symcon gespeichert. Der Recorder baut keine eigene Verbindung zur Kamera auf. Das Protokoll der Kamera-API ist davon unabhängig.
 
 ### Reolink Discovery

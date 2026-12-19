@@ -173,8 +173,10 @@ trait ReolinkExtras
         }
         if ($this->selected('LocalVideo')) {
             $this->RegisterVariableString('LocalVideo','Video am Visu-PC','~HTMLBox',125);
-            $this->SetValueIfChanged('LocalVideo', str_replace('__MEDIA_ID__',
-                (string)(int)$this->GetIDForIdent('StreamURL'), file_get_contents(__DIR__ . '/LocalVideo.html')));
+            $this->SetValueIfChanged('LocalVideo', str_replace('__RECORDER_SCRIPT__',
+                str_replace('__MEDIA_ID__', (string)(int)$this->GetIDForIdent('StreamURL'),
+                    file_get_contents(__DIR__ . '/VisuRecorder/recorder.js')),
+                file_get_contents(__DIR__ . '/LocalVideo.html')));
         } elseif (isset($disabled['LocalVideo'])) {
             $this->UnregisterVariableIfExists('LocalVideo');
         }

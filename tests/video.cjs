@@ -2,7 +2,7 @@
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const fs = require('node:fs');
-const source = fs.readFileSync(__dirname+'/../REOCAM/LocalVideo.html','utf8').split('<script>')[1].split('</script>')[0];
+const source = fs.readFileSync(__dirname+'/../REOCAM/VisuRecorder/recorder.js','utf8');
 const ui = {};
 let recorded, refresh;
 class Track {
@@ -52,8 +52,9 @@ let clicked=0;
 ui.preview={readyState:3,paused:false,async play(){}};
 ui.download={replaceChildren(link){this.link=link;}};
 const context={
-    document:{getElementById:id=>ui[id]??={},querySelectorAll:()=>tiles,
-        createElement:()=>({click(){clicked++;}})},
+    document:{getElementById:()=>null,querySelectorAll:()=>tiles,body:{append(){}},
+        createElement:()=>({style:{},remove(){},attachShadow:()=>({getElementById:id=>ui[id]??={}}),click(){clicked++;}})},
+    removeEventListener(){},
     isSecureContext:true,Blob,MediaStream:Stream,
     URL:{createObjectURL:()=> 'blob:clip',revokeObjectURL(){}},
     MediaRecorder:Recorder,addEventListener(){},
@@ -120,6 +121,23 @@ function open(){
     assert(ui.start.disabled && !ui.hint.hidden);
     context.parent={get document(){throw Error('blocked');}};
     open();
-    assert.match(ui.hint.textContent,/keinen Zugriff/);
+    assert.match(ui.hint.textContent,/Fehler/);
+    context.parent={get document(){throw Object.assign(Error(),{name:'SecurityError'});}};
+    open();
+    assert.match(ui.hint.textContent,/isoliert/);
+    context.chrome={runtime:{id:'extension'}};
+    tile.isConnected=true;
+    tile.srcObject=camera;
+    tiles=[tile];
+    open();
+    await flush();
+    assert(!ui.close.hidden && !ui.start.disabled && ui.preview.srcObject===camera);
+    await ui.start.onclick();
+    assert.equal(recorded.getAudioTracks().length,1);
+    ui.stop.onclick();
+    await flush();
+    ui.close.onclick();
+    assert.equal(clicked,2);
+    assert.equal(picture.readyState,'live');
     console.log('Live stream, audio, camera selection, disconnect and local recording passed');
 })().catch(e=>{console.error(e);process.exitCode=1;});
