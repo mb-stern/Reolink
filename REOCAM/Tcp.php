@@ -50,17 +50,36 @@ trait ReolinkTcp
         return $owner;
     }
 
+    private function displayRetry(bool $retry): void
+    {
+        $flag = $retry ? '1' : '0';
+        if ($this->GetBuffer('PortRetryVisible') === $flag) return;
+        $this->SetBuffer('PortRetryVisible', $flag);
+        $this->UpdateFormField('RetryPort', 'visible', $retry);
+        $this->UpdateFormField('EventStatus', 'visible', !$retry);
+    }
+
     public function Maintain(): void
     {
+        if (!$this->isActive()) return;
+        if (!$this->UsesTcpPush()) {
+            if ($this->newSetup() && $this->ReadPropertyString('EventMode') === 'default') {
+                $this->checkConnection($this->ReadPropertyString('CameraIP'), true);
+            }
+            return;
+        }
         $this->locked(function () {
             if (!$this->isActive() || !$this->UsesTcpPush()) return;
             if (!$this->attachSocket() || !$this->validSocket()) {
                 $this->debugState('TCP', 'socket', 'Client Socket nicht verbunden oder Adresse bzw. Port unpassend');
                 $this->SetBuffer('Receiver', '');
                 if ($this->GetBuffer('Phase') !== '') $this->resetSession();
-                $this->showEventStatus('Symcon Client Socket mit passender IP und Port 9000 verbinden und öffnen. Polling aktiv.');
+                $retry = $this->portOpen() === false;
+                $this->displayRetry($retry);
+                $this->showEventStatus('Client Socket nicht verbunden. Polling aktiv.');
                 return;
             }
+            $this->displayRetry(false);
             $socket = IPS_GetInstance($this->InstanceID)['ConnectionID'];
             $owner = $this->socketOwner();
             $this->debugState('TCP', 'socket', "Client Socket #$socket verbunden – Empfang über Instanz #$owner");

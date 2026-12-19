@@ -23,11 +23,17 @@ if (!function_exists('openssl_encrypt') || !function_exists('simplexml_load_stri
     return;
 }
 foreach ([[],[99902,99903]] as $sockets) {
+    $receiver->SetBuffer('PortCheck', json_encode(['host'=>'camera.local','ts'=>time(),'open'=>!empty($sockets)]));
     $receiver->Maintain();
     assert(!$socketID && !$receiver->sent && str_contains($receiver->GetBuffer('PushStatus'),'Polling aktiv'));
 }
-$sockets = [99902];
+$sockets = [];
+$receiver->SetBuffer('PortCheck', json_encode(['host'=>'camera.local','ts'=>time(),'open'=>true]));
 $receiver->Maintain();
+assert($createdIO === ['Host'=>'camera.local','Port'=>9000,'Open'=>true]);
+assert(!$receiver->fields['RetryPort']['visible']);
+$socketID = 0;
+assert((new ReflectionMethod($receiver, 'attachSocket'))->invoke($receiver) && $sockets === [99902]);
 assert($socketID === 99902 && $receiver->GetBuffer('Receiver') === '12345');
 assert(strlen($receiver->sent[0]) === 20);
 $encode = new ReflectionMethod($receiver, 'loginEncoding');

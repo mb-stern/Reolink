@@ -36,6 +36,9 @@ trait ReolinkRuntime
             'minimum' => $min, 'maximum' => $max
         ];
         return ['type' => 'ExpansionPanel', 'caption' => 'Sicherheit und Intervalle', 'items' => [
+            ...($this->ReadPropertyBoolean('ExperimentalNvr') ? [] : [
+                ['type'=>'PasswordTextBox', 'name'=>'WebhookSecret', 'caption'=>'Webhook-Schlüssel (optional)']
+            ]),
             ['type' => 'CheckBox', 'name' => 'VerifyTLS', 'caption' => 'Bei HTTPS Zertifikat und Hostnamen prüfen'],
             ['type' => 'CheckBox', 'name' => 'LegacySnapshot', 'caption' => 'Snapshots mit Benutzer und Passwort in der URL statt Token (ältere Firmware)'],
             $number('ApiInterval', 'API-Intervall in Sekunden', 2, 3600),

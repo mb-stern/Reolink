@@ -55,6 +55,24 @@ function REOCAM_ChannelState($id,$channel) {
     assert($id === $receiver->InstanceID);
     return $receiver->ChannelState($channel);
 }
+function IPS_CreateInstance($moduleID) {
+    global $sockets,$createdIO;
+    assert($moduleID === '{3CFF0FD9-E306-41DB-9B5A-9D06D38576C3}' && !$sockets);
+    $sockets = [99902];
+    $createdIO = [];
+    return 99902;
+}
+function IPS_SetProperty($id,$key,$value) {
+    global $createdIO;
+    assert($id === 99902 && is_array($createdIO));
+    $createdIO[$key] = $value;
+    return true;
+}
+function IPS_ApplyChanges($id) {
+    global $createdIO;
+    assert($id === 99902 && $createdIO === ['Host'=>'camera.local','Port'=>9000,'Open'=>true]);
+    return true;
+}
 function IPS_ConnectInstance($id,$parent) {
     global $socketID;
     assert($id === 12345 && $parent === 99902 && !$socketID);
@@ -239,9 +257,18 @@ foreach (['ExperimentalNvr','FindLan','FindDevices','DiscoveredDevice','ShowNvr'
 $r->p['ExperimentalNvr'] = false;
 $directForm = $r->GetConfigurationForm();
 assert(!str_contains($directForm, 'EnableNvrWrites'));
-assert(str_contains($directForm,'TCP 9000 offen') && str_contains($directForm,'EventMode') && !str_contains($directForm,'EnableTcpPush') && !str_contains($directForm,'UseHttps'));
+assert(!str_contains($directForm,'TCP 9000 offen') && !str_contains($directForm,'SocketHint') && str_contains($directForm,'EventMode') && !str_contains($directForm,'EnableTcpPush') && !str_contains($directForm,'UseHttps'));
 $r->SetBuffer('PortCheck', json_encode(['host'=>'camera.local','ts'=>time(),'open'=>false]));
-assert(str_contains($call('pushPortStatus'), 'nicht erreichbar'));
+assert($call('portOpen') === false);
+$items = array_column($call('eventDetails','tcp',false,'url'),null,'name');
+assert($items['RetryPort']['visible'] && !$items['EventStatus']['visible']);
+$items = array_column($call('eventDetails','webhook',false,'url'),null,'name');
+assert(array_keys(array_filter($items, static fn($field)=>$field['visible'])) === ['WebhookFull','SendWebhook']);
+assert($items['SendWebhook']['caption'] === 'Webhook an Kamera senden');
+$r->RequestAction('AddCameraWebhook', 'different.local');
+assert($r->fields['WebhookResult']['visible'] && str_contains($r->fields['WebhookResult']['caption'], 'übernehmen'));
+$r->RequestAction('PreviewEvents','poll');
+assert(!$r->fields['SendWebhook']['visible'] && !$r->fields['WebhookResult']['visible']);
 assert(str_contains($directForm, 'Kamera-IP') && !str_contains($directForm, 'ScanNvr') && !str_contains($directForm, 'ExperimentalNvr'));
 $r->p['ExperimentalNvr'] = true;
 $r->ResetApiCache();
@@ -259,7 +286,7 @@ $r->a['ManagedOptions'] = json_encode($options);
 assert(!$call('disabledOptions', $options));
 $options['ShowSnapshots'] = false;
 assert($call('disabledOptions', $options) === ['ShowSnapshots'=>true]);
-assert(str_contains($form, 'NVR ohne Webhook') && !str_contains($form, 'AddCameraWebhook') && str_contains($directForm, 'AddCameraWebhook'));
+assert(!str_contains($form, 'SendWebhook') && !str_contains($form, 'AddCameraWebhook') && str_contains($directForm, 'AddCameraWebhook'));
 $r->RequestAction('AddCameraWebhook',true);
 assert(str_contains($r->fields['WebhookResult']['caption'], 'Direktkameras') && !$queue);
 // Isolate channel writes even when the NVR reports a different master state.
@@ -670,7 +697,7 @@ $new->SetBuffer('PortCheck',json_encode(['host'=>$ip,'ts'=>time(),'open'=>false]
 $invoke('configureEvents');
 assert($invoke('eventMode') === 'webhook' && !$new->t['PollingTimer']);
 $new->RequestAction('PreviewEvents','poll');
-assert($new->fields['PollingInterval']['visible'] && !$new->fields['WebhookSettings']['visible']);
+assert($new->fields['PollingInterval']['visible'] && !$new->fields['WebhookFull']['visible']);
 assert(array_column($invoke('eventOptions'), 'caption') === ['TCP-Push','Webhook','Polling']);
 $new->p['ExperimentalNvr'] = true;
 $invoke('configureEvents');

@@ -454,7 +454,7 @@ class Reolink extends IPSModuleStrict
         $this->SetTimerInterval("ApiRequestTimer", max(2, min(3600, $this->ReadPropertyInteger('ApiInterval'))) * 1000);
         $this->ExecuteApiRequests(true);
         $this->UpdateFormField('TransportStatus', 'caption', $this->transportLabel());
-        $this->UpdateFormField('ConnectionResult', 'caption', 'Gespeicherte Verbindung mit „Verbindung prüfen“ testen.');
+        $this->UpdateFormField('TransportStatus', 'visible', !$this->UsesHttps());
         $this->UpdateFormField('EventMode', 'options', json_encode($this->eventOptions()));
         $this->previewEvents($this->eventMode());
         $cached = json_decode($this->ReadAttributeString('DevInfoCache'), true);
@@ -509,12 +509,14 @@ class Reolink extends IPSModuleStrict
                 $this->checkConnection((string)$Value);
                 return;
             case 'CheckPushPort':
-                $this->UpdateFormField('PushPort', 'caption', $this->pushPortStatus(true));
+                $this->checkConnection(is_string($Value) ? $Value : $this->ReadPropertyString('CameraIP'), true);
                 return;
             case 'AddCameraWebhook':
-                $message = $this->addCameraWebhook();
+                $message = is_string($Value) && trim($Value) !== trim($this->ReadPropertyString('CameraIP'))
+                    ? 'Neue Adresse zuerst übernehmen.' : $this->addCameraWebhook();
                 $this->dbg('WEBHOOK', $message);
                 $this->UpdateFormField('WebhookResult', 'caption', $message);
+                $this->UpdateFormField('WebhookResult', 'visible', true);
                 return;
             case 'ScanNvr':
                 if (is_string($Value) && trim($Value) !== trim($this->ReadPropertyString('CameraIP'))) {

@@ -26,7 +26,7 @@ trait ReolinkEvents
         $mode = $this->eventMode();
         $options = $this->eventOptions();
         return [
-            ['type'=>'Label', 'name'=>'TransportStatus', 'caption'=>$this->transportLabel()],
+            ['type'=>'Label', 'name'=>'TransportStatus', 'visible'=>!$this->UsesHttps(), 'caption'=>$this->transportLabel()],
             ['type'=>'Select', 'name'=>'EventMode', 'caption'=>'Ereignisempfang', 'options'=>$options,
                 'onChange'=>'IPS_RequestAction($id, "PreviewEvents", $EventMode);'],
             ...$this->eventDetails($mode, $nvr, $url)
@@ -51,27 +51,23 @@ trait ReolinkEvents
 
     private function eventDetails(string $mode, bool $nvr, string $url): array
     {
+        $retry = $this->needsPortRetry($mode);
         return [
-            ['type'=>'Label', 'name'=>'PushPort', 'caption'=>$this->pushPortStatus()],
-            ['type'=>'Label', 'name'=>'SocketHint', 'visible'=>$mode === 'tcp',
-                'caption'=>'Symcon Client Socket auf Port 9000 verwenden. Bis zur Bestätigung läuft Polling.'],
+            ['type'=>'Button', 'name'=>'RetryPort', 'visible'=>$retry,
+                'caption'=>'TCP 9000 nicht erreichbar – erneut prüfen',
+                'onClick'=>'IPS_RequestAction($id, "CheckPushPort", $CameraIP);'],
             ['type'=>'NumberSpinner', 'name'=>'PollingInterval', 'caption'=>'Polling-Intervall', 'suffix'=>'Sekunden',
                 'minimum'=>2, 'maximum'=>3600, 'visible'=>$mode === 'poll'],
-            ...($nvr ? [['type'=>'Label','caption'=>'NVR ohne Webhook. Der Empfang gilt für den gewählten Kanal.']] : [
-                ['type'=>'ColumnLayout', 'name'=>'WebhookSettings', 'visible'=>$mode === 'webhook', 'items'=>[
-                    ['type'=>'Label', 'name'=>'WebhookFull', 'caption'=>'Webhook-Pfad: ' . $url],
-                    ['type'=>'PasswordTextBox', 'name'=>'WebhookSecret', 'caption'=>'Schlüssel für Alarm-Webhooks'],
-                    ['type'=>'Label','caption'=>'Leer erlaubt Alarme ohne Schlüssel. Sonst X-Reolink-Key oder ?key=… senden.'],
-                    ['type'=>'Button', 'caption'=>'Fehlenden Webhook auf Kamera einrichten',
-                        'confirm'=>'Gespeicherte Kamera verwenden und angezeigte HTTP-Adresse eintragen? Ein konfigurierter Webhook-Schlüssel wird in der URL mitgesendet und ist auf der Kamera sichtbar.',
-                        'onClick'=>'IPS_RequestAction($id, "AddCameraWebhook", true);'],
-                    ['type'=>'Label', 'name'=>'WebhookResult', 'caption'=>'Zuerst Einstellungen übernehmen und die Adresse prüfen.']
-                ]]
+            ...($nvr ? [] : [
+                ['type'=>'Label', 'name'=>'WebhookFull', 'visible'=>$mode === 'webhook', 'caption'=>'Webhook-Pfad: ' . $url],
+                ['type'=>'Button', 'name'=>'SendWebhook', 'visible'=>$mode === 'webhook',
+                    'caption'=>'Webhook an Kamera senden',
+                    'confirm'=>$this->ReadPropertyString('WebhookSecret') === '' ? '' : 'Der gespeicherte Schlüssel wird in der Webhook-Adresse mitgesendet. Fortfahren?',
+                    'onClick'=>'IPS_RequestAction($id, "AddCameraWebhook", $CameraIP);'],
+                ['type'=>'Label', 'name'=>'WebhookResult', 'visible'=>false, 'caption'=>'']
             ]),
-            ['type'=>'Button', 'caption'=>'Verbindung prüfen', 'onClick'=>'IPS_RequestAction($id, "CheckConnection", $CameraIP);',
-                'confirm'=>$this->UsesHttps() ? '' : 'Gespeicherte Verbindung prüfen und bei erfolgreicher HTTPS-Anmeldung auf HTTPS wechseln?'],
-            ['type'=>'Label', 'name'=>'ConnectionResult', 'caption'=>'Änderungen vor dem Prüfen übernehmen. Geprüft werden die gespeicherten Daten.'],
-            ['type'=>'Label', 'name'=>'EventStatus', 'caption'=>$this->eventStatus()]
+            ['type'=>'Label', 'name'=>'ConnectionResult', 'caption'=>'', 'visible'=>false],
+            ['type'=>'Label', 'name'=>'EventStatus', 'visible'=>!$retry && $mode === 'tcp', 'caption'=>$this->eventStatus()]
         ];
     }
 
@@ -79,31 +75,44 @@ trait ReolinkEvents
     {
         $mode = $choice === 'default' ? $this->eventMode() : $choice;
         $this->UpdateFormField('PollingInterval', 'visible', $mode === 'poll');
-        $this->UpdateFormField('SocketHint', 'visible', $mode === 'tcp');
+        $retry = $this->needsPortRetry($mode);
+        $this->UpdateFormField('RetryPort', 'visible', $retry);
+        $this->UpdateFormField('EventStatus', 'visible', !$retry && $mode === 'tcp');
         if (!$this->ReadPropertyBoolean('ExperimentalNvr')) {
-            $this->UpdateFormField('WebhookSettings', 'visible', $mode === 'webhook');
+            $this->UpdateFormField('WebhookFull', 'visible', $mode === 'webhook');
+            $this->UpdateFormField('SendWebhook', 'visible', $mode === 'webhook');
+            $this->UpdateFormField('WebhookResult', 'visible', false);
         }
-        $this->UpdateFormField('EventStatus', 'caption', $mode === $this->eventMode() ? $this->eventStatus() : 'Auswahl mit Übernehmen aktivieren.');
+        $this->UpdateFormField('EventStatus', 'caption', $mode === $this->eventMode() ? $this->eventStatus() : '');
     }
 
-    private function checkConnection(string $address): void
+    private function needsPortRetry(string $mode): bool
+    {
+        return $mode === 'tcp' && $this->portOpen() === false;
+    }
+
+    private function checkConnection(string $address, bool $portOnly = false): void
     {
         if (!$this->isActive() || trim($address) !== trim($this->ReadPropertyString('CameraIP'))
             || trim($address) === '' || $this->ReadPropertyString('Username') === '' || $this->ReadPropertyString('Password') === '') {
             $this->UpdateFormField('ConnectionResult', 'caption', 'Zuerst Adresse und Zugangsdaten übernehmen und Instanz aktivieren.');
             return;
         }
-        $this->UpdateFormField('PushPort', 'caption', $this->pushPortStatus(true));
-        if ($this->newSetup() && $this->ReadPropertyString('EventMode') === 'default') {
-            $port = json_decode($this->GetBuffer('PortCheck'), true);
-            if (!empty($port['open']) !== $this->UsesTcpPush()) {
+        $open = $this->portOpen(true);
+        if ($portOnly && !$open && !$this->UsesTcpPush()) return;
+        if ($open !== null && $this->newSetup() && $this->ReadPropertyString('EventMode') === 'default') {
+            if ($open !== $this->UsesTcpPush()) {
                 $this->SetTimerInterval('Maintain', 0);
                 $this->resetSession();
                 $this->configureEvents();
             }
             $this->UpdateFormField('EventMode', 'options', json_encode($this->eventOptions()));
-            $this->previewEvents($this->eventMode());
         }
+        $this->previewEvents($this->eventMode());
+        if ($this->UsesTcpPush() && $this->portOpen() && function_exists('openssl_decrypt') && function_exists('simplexml_load_string')) {
+            $this->Maintain();
+        }
+        if ($portOnly) return;
         $previous = $this->ReadAttributeString('ApiTransport');
         $wasHttp = !$this->UsesHttps();
         if ($wasHttp) $this->checkTransport(true);
@@ -114,6 +123,7 @@ trait ReolinkEvents
             $this->WriteAttributeString('ApiTransport', $previous);
             $this->clearTransportToken();
         }
+        $this->UpdateFormField('TransportStatus', 'visible', !$this->UsesHttps());
         $this->UpdateFormField('TransportStatus', 'caption', $this->transportLabel());
         $channel = '';
         if ($dev && $this->ReadPropertyBoolean('ExperimentalNvr')) {
@@ -137,24 +147,23 @@ trait ReolinkEvents
         $this->SetTimerInterval('TokenRenewalTimer', 0);
     }
 
-    private function pushPortStatus(bool $refresh = false): string
+    private function portOpen(bool $refresh = false): ?bool
     {
         $host = trim($this->ReadPropertyString('CameraIP'));
         if (!$this->isActive() || $host === '' || $this->ReadPropertyString('Username') === ''
-            || $this->ReadPropertyString('Password') === '') return 'TCP 9000 · Zuerst Zugangsdaten übernehmen und Instanz aktivieren.';
+            || $this->ReadPropertyString('Password') === '') return null;
         if (!filter_var($host, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)
-            && !filter_var($host, FILTER_VALIDATE_DOMAIN, FILTER_FLAG_HOSTNAME)) return 'TCP 9000 · IPv4-Adresse oder Hostname erforderlich.';
+            && !filter_var($host, FILTER_VALIDATE_DOMAIN, FILTER_FLAG_HOSTNAME)) return null;
         $cached = json_decode($this->GetBuffer('PortCheck'), true);
         if ($refresh || ($cached['host'] ?? '') !== $host || time() - ($cached['ts'] ?? 0) >= 300) {
-            if (!function_exists('stream_socket_client')) return 'TCP 9000 · Portprüfung nicht verfügbar.';
+            if (!function_exists('stream_socket_client')) return null;
             $connection = @stream_socket_client('tcp://' . $host . ':9000', $errno, $error, 0.7);
             $cached = ['host'=>$host, 'ts'=>time(), 'open'=>is_resource($connection)];
             if ($connection) fclose($connection);
             $this->SetBuffer('PortCheck', json_encode($cached));
         }
         $this->debugState('TCP', 'port', $cached['open'] ? 'Port 9000 erreichbar' : 'Port 9000 nicht erreichbar');
-        return $cached['open'] ? 'TCP 9000 offen. Ereignisempfang separat prüfen.'
-            : 'TCP 9000 nicht erreichbar. Medienport und Firewall prüfen.';
+        return (bool)$cached['open'];
     }
 
     private function eventStatus(): string
@@ -167,7 +176,8 @@ trait ReolinkEvents
                 default => 'Ereignisempfang ausgeschaltet.'
             };
         }
-        return $this->GetBuffer('PushStatus') ?: 'TCP-Push noch nicht bestätigt. Polling aktiv.';
+        $status = $this->GetBuffer('PushStatus');
+        return str_starts_with($status, 'TCP-Push bestätigt.') ? 'TCP-Push verbunden' : ($status ?: 'TCP-Push wird verbunden.');
     }
 
     private function confirmReceipt(string $message): void
@@ -182,7 +192,7 @@ trait ReolinkEvents
         if ($this->GetBuffer('PushStatus') === $message) return;
         $this->dbg(str_contains($message, 'Polling aktiv') ? 'FALLBACK' : 'TCP', $this->debugChannel() . ' – ' . $message);
         $this->SetBuffer('PushStatus', $message);
-        $this->UpdateFormField('EventStatus', 'caption', $message);
+        $this->UpdateFormField('EventStatus', 'caption', $this->eventStatus());
     }
 
     private function configureEvents(): void
@@ -195,18 +205,18 @@ trait ReolinkEvents
         $this->SetBuffer('Receiver', '');
         $this->SetBuffer('EventReceipt', '');
         if ($this->newSetup() && $this->ReadPropertyString('EventMode') === 'default') {
-            $this->UpdateFormField('PushPort', 'caption', $this->pushPortStatus());
-            $port = json_decode($this->GetBuffer('PortCheck'), true);
-            $pending = $this->ReadPropertyString('Username') === '' || $this->ReadPropertyString('Password') === '';
-            $open = ($port['host'] ?? '') === trim($this->ReadPropertyString('CameraIP')) && !empty($port['open']);
+            $open = $this->portOpen();
             $fallback = $this->ReadPropertyBoolean('ExperimentalNvr') ? 'poll' : 'webhook';
-            $this->SetBuffer('AutoEvent', ($pending || $open) ? 'tcp' : $fallback);
+            $this->SetBuffer('AutoEvent', $open === false ? $fallback : 'tcp');
         }
         $push = $this->UsesTcpPush();
         $poll = $this->eventMode() === 'poll';
         $this->SetTimerInterval('PollingTimer', $push ? 1000 :
             ($poll ? max(1, $this->ReadPropertyInteger('PollingInterval')) * 1000 : 0));
         if (!$push) {
+            if ($this->newSetup() && $this->ReadPropertyString('EventMode') === 'default') {
+                $this->SetTimerInterval('Maintain', 60000);
+            }
             $this->debugState('POLLING', 'config', $this->eventStatus());
             return;
         }
@@ -219,19 +229,45 @@ trait ReolinkEvents
             return;
         }
         $this->SetTimerInterval('Maintain', 5000);
-        $this->showEventStatus('TCP-Push wird geprüft. Polling aktiv.');
+        $this->showEventStatus('TCP-Push wird verbunden.');
     }
 
     private function attachSocket(): bool
     {
         // Respect the connection selected by Symcon. Never change another I/O's settings.
         if (IPS_GetInstance($this->InstanceID)['ConnectionID']) return true;
+        if (!$this->portOpen()) return false;
         $host = trim($this->ReadPropertyString('CameraIP'));
+        $lock = 'REOCAM_Socket_' . md5(strtolower($host));
+        if (!IPS_SemaphoreEnter($lock, 0)) return false;
+        try {
+            return $this->connectSocket($host);
+        } finally {
+            IPS_SemaphoreLeave($lock);
+        }
+    }
+
+    private function connectSocket(string $host): bool
+    {
+        if (IPS_GetInstance($this->InstanceID)['ConnectionID']) return true;
         $matches = [];
         foreach (IPS_GetInstanceListByModuleID(self::PUSH_SOCKET) as $id) {
             if (IPS_GetProperty($id, 'Host') === $host && IPS_GetProperty($id, 'Port') === 9000) {
                 $matches[] = $id;
             }
+        }
+        if (!$matches) {
+            $id = IPS_CreateInstance(self::PUSH_SOCKET);
+            if (!$id) return false;
+            $configured = false;
+            try {
+                $configured = IPS_SetProperty($id, 'Host', $host) && IPS_SetProperty($id, 'Port', 9000)
+                    && IPS_SetProperty($id, 'Open', true) && IPS_ApplyChanges($id);
+            } finally {
+                if (!$configured) IPS_DeleteInstance($id);
+            }
+            if (!$configured) return false;
+            $matches[] = $id;
         }
         if (count($matches) !== 1) {
             $this->debugState('TCP', 'attach', count($matches) . ' passende Client Sockets für TCP 9000 – eindeutige Zuordnung fehlt');
@@ -306,7 +342,7 @@ trait ReolinkEvents
     {
         if ($this->UsesTcpPush()) {
             if ($this->consumePush()) {
-                $this->showEventStatus('TCP-Push für diesen Kanal bestätigt. Polling in Bereitschaft.' . $this->observedEvents());
+                $this->showEventStatus('TCP-Push bestätigt.' . $this->observedEvents());
                 return;
             }
             if ((int)$this->GetBuffer('Receiver')) {
