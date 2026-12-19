@@ -2,6 +2,7 @@
 
 require_once __DIR__ . '/MotionLighting.php';
 require_once __DIR__ . '/Runtime.php';
+require_once __DIR__ . '/Events.php';
 require_once __DIR__ . '/Nvr.php';
 require_once __DIR__ . '/Media.php';
 require_once __DIR__ . '/Api.php';
@@ -9,7 +10,7 @@ require_once __DIR__ . '/Ptz.php';
 
 class Reolink extends IPSModuleStrict
 {
-    use ReolinkMotionLighting;
+    use ReolinkMotionLighting, ReolinkEvents;
     use ReolinkNvr, ReolinkRuntime, ReolinkMedia, ReolinkApi, ReolinkPtz;
     /**
      * Zentrale API-Definitionen.
@@ -284,6 +285,7 @@ class Reolink extends IPSModuleStrict
 
         // Polling
         $this->RegisterPropertyBoolean("EnablePolling", false);
+        $this->RegisterPropertyBoolean('EnableTcpPush', false);
         $this->RegisterPropertyInteger("PollingInterval", 2);
 
         // API-Feature-Schalter
@@ -407,12 +409,7 @@ class Reolink extends IPSModuleStrict
         if ($options['ShowTestElements']) { $this->CreateTestElements(); } elseif (isset($disabled['ShowTestElements'])) { $this->RemoveTestElements(); }
         if ($options['ShowVisitorElements']) { $this->CreateVisitorElements(); } elseif (isset($disabled['ShowVisitorElements'])) { $this->RemoveVisitorElements(); }
 
-        if ($this->ReadPropertyBoolean("EnablePolling")) {
-            $interval = max(1, (int)$this->ReadPropertyInteger("PollingInterval"));
-            $this->SetTimerInterval("PollingTimer", $interval * 1000);
-        } else {
-            $this->SetTimerInterval("PollingTimer", 0);
-        }
+        $this->configureEvents();
 
         $this->CreateOrUpdateApiVariablesUnified($disabled);
         $this->WriteAttributeString('ManagedOptions', json_encode($options));
@@ -460,6 +457,9 @@ class Reolink extends IPSModuleStrict
         }
 
         switch ($Ident) {
+            case 'CheckPushPort':
+                $this->UpdateFormField('PushPort', 'caption', $this->pushPortStatus(true));
+                return;
             case 'AddCameraWebhook':
                 $message = $this->addCameraWebhook();
                 $this->UpdateFormField('WebhookResult', 'caption', $message);
@@ -687,7 +687,7 @@ class Reolink extends IPSModuleStrict
                                     'type'    => 'Label',
                                     'name'    => 'WebhookFull',
                                     'caption' => $this->ReadPropertyBoolean('ExperimentalNvr')
-                                        ? 'NVR ohne Webhook. Ereignisse über Polling pro Kamerakanal abrufen.'
+                                        ? 'NVR ohne Webhook. TCP-Push oder Polling unter Bewegungserkennung/Aufnahmen wählen.'
                                         : 'Webhook-Pfad: ' . $webhookFull
                                 ],
                                 ...($this->ReadPropertyBoolean('ExperimentalNvr') ? [] : [
@@ -779,12 +779,23 @@ class Reolink extends IPSModuleStrict
                     'type'    => 'ExpansionPanel',
                     'caption' => 'Bewegungserkennung/Aufnahmen',
                     'items'   => [
+                        ['type'=>'Label', 'name'=>'PushPort', 'caption'=>$this->pushPortStatus()],
+                        ['type'=>'Button', 'caption'=>'TCP-Port 9000 erneut prüfen',
+                            'onClick'=>'IPS_RequestAction($id, "CheckPushPort", true);'],
                         [
                             'type'    => 'CheckBox',
+                            'name' => 'EnableTcpPush',
+                            'caption' => 'TCP-Push bevorzugen (experimentell, automatischer Rückfall auf Polling)'
+                        ],
+                        ['type'=>'Label', 'name'=>'EventStatus', 'caption'=>$this->eventStatus()],
+                        ['type'=>'Label', 'caption'=>'Bei aktiviertem TCP-Push legt Symcon einen Empfänger und Client Socket je Gerät und Konto an.'],
+                        [
+                            'type' => 'CheckBox',
+                            'visible' => !$this->ReadPropertyBoolean('EnableTcpPush'),
                             'name'    => 'EnablePolling',
                             'caption' => $this->ReadPropertyBoolean('ExperimentalNvr')
                                 ? 'Polling für diesen NVR-Kanal aktivieren (Person, Fahrzeug, Tier)'
-                                : 'Polling aktivieren (für Kameras ohne Webhook-Unterstützung)'
+                                : 'Polling aktivieren (ohne TCP-Push und Webhook)'
                         ],
                         [
                             'type'    => 'NumberSpinner',
@@ -1597,14 +1608,14 @@ class Reolink extends IPSModuleStrict
 
     public function Polling(): void
     {
-        if (!$this->isActive() || !$this->ReadPropertyBoolean("EnablePolling")) {
+        if (!$this->isActive() || (!$this->ReadPropertyBoolean("EnablePolling") && !$this->ReadPropertyBoolean("EnableTcpPush"))) {
             $this->SetTimerInterval("PollingTimer", 0);
             return;
         }
         $lock = 'REOCAM_' . $this->InstanceID . '_AiPoll';
         if (!IPS_SemaphoreEnter($lock, 0)) return;
         try {
-            $this->pollAiState();
+            $this->receiveOrPoll();
         } finally {
             IPS_SemaphoreLeave($lock);
         }
@@ -1630,11 +1641,11 @@ class Reolink extends IPSModuleStrict
 
     private function PollingUpdateState(string $type, int $state)
     {
-        $mapping = [ "dog_cat" => "Tier", "people" => "Person", "vehicle" => "Fahrzeug" ];
+        $mapping = [ "dog_cat" => "Tier", "people" => "Person", "vehicle" => "Fahrzeug", "motion" => "Bewegung", "visitor" => "Besucher" ];
         if (!isset($mapping[$type])) return;
 
         $ident = $mapping[$type];
-        if ($state === 1) $this->MotionLightingCameraDetection($ident);
+        if ($state === 1 && in_array($type, ['dog_cat','people','vehicle'], true)) $this->MotionLightingCameraDetection($ident);
         $variableID = @$this->GetIDForIdent($ident);
         if (!$variableID) return;
 

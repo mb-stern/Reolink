@@ -69,7 +69,7 @@ IP-Symcon ab Version 8.2 und eine lokale Reolink-API werden benötigt. Modell, H
 | Discovery | Gerät einschalten und mit dem lokalen Netz verbinden. IPv4-Broadcast von Symcon zum Gerät über UDP 2000 und Antworten an UDP 3000 zulassen. WLAN-Client-Isolation und VLAN-Grenzen können die Suche verhindern. ONVIF und Login sind für die Suche entbehrlich. |
 | API und Schnappschüsse | Unter **Netzwerk → Erweitert → Porteinstellungen** HTTPS (TCP 443) oder HTTP (TCP 80) aktivieren. Das Modul verwendet die Standardports. Passenden Dienst und lokales Konto mit den benötigten Rechten wählen. Am NVR zählen die Adresse und das Konto des Rekorders. |
 | Livebild | RTSP (TCP 554) an Kamera bzw. NVR einschalten. Bei Problemen zuerst den Substream testen. |
-| Erkennung | Gewünschte Erkennungsarten, Zonen und Zeitpläne am Gerät prüfen. In Symcon die Erkennungsvariablen einschalten. Bei Direktkameras Webhook oder Polling wählen, am NVR Polling. |
+| Erkennung | Gewünschte Erkennungsarten, Zonen und Zeitpläne am Gerät prüfen. In Symcon die Erkennungsvariablen einschalten. Bei Direktkameras Webhook, TCP-Push oder Polling wählen. Am NVR stehen TCP-Push und Polling zur Verfügung. |
 | E-Mail, Push, FTP und Aufnahme | Empfänger, App, FTP-Ziel bzw. Speicher und Zeitpläne am Gerät einrichten. Am NVR zusätzlich den Hauptschalter prüfen. |
 | Webhook | Die Kamera muss den Symcon-Server unter der angezeigten Adresse erreichen können (lokal TCP 3777). Keine Portweiterleitung ins Internet einrichten. [Einrichtung](#7-webhook) |
 
@@ -160,9 +160,21 @@ Unter **API-Funktionen** die gewünschten Kamerafunktionen einschalten. Die Inst
 
 Das Modul unterscheidet bei V20 zwischen dem Hauptschalter `enable` und dem Kanalwert `scheduleEnable` mit `schedule.channel`. Bei älteren Varianten wird `schedule.enable` verwendet. Meldet die Firmware keinen passenden Kanalwert, bleibt der Kanalschalter gesperrt. Der Hauptschalter dient nie als Ersatz.
 
-**Ereignisse am NVR** — Reolink bietet [keinen zentralen NVR-Webhook](https://support.reolink.com/articles/46238508855193-Overview-of-Webhook-in-Reolink-Cameras/). Bei neu über Discovery erstellten NVR-Instanzen ist **Bewegungserkennung/Aufnahmen → Polling aktivieren** eingeschaltet. Das Intervall beträgt zunächst zwei Sekunden je Instanz. Bestehende Einstellungen bleiben erhalten. Das Modul fragt mit `GetAiState` Personen, Fahrzeuge und Tiere ab, soweit der Kanal diese unterstützt. Allgemeine Bewegung und Klingeln sind darin nicht enthalten. Sehr kurze Ereignisse können zwischen zwei Abfragen liegen. TCP-Push und ONVIF-Ereignisse sind derzeit nicht implementiert.
+**Ereignisse am NVR** — Reolink bietet [keinen zentralen NVR-Webhook](https://support.reolink.com/articles/46238508855193-Overview-of-Webhook-in-Reolink-Cameras/). Bei neu über Discovery erstellten NVR-Instanzen ist **Bewegungserkennung/Aufnahmen → Polling aktivieren** eingeschaltet. Das Intervall beträgt zunächst zwei Sekunden je Instanz. Bestehende Einstellungen bleiben erhalten. Das Modul fragt mit `GetAiState` Personen, Fahrzeuge und Tiere ab, soweit der Kanal diese unterstützt. Allgemeine Bewegung und Klingeln sind darin nicht enthalten. Sehr kurze Ereignisse können zwischen zwei Abfragen liegen. Bei neuen NVR-Instanzen versucht das Modul zuerst TCP-Push. ONVIF-Ereignisse sind nicht implementiert.
 
 Nach dem Schalten eines NVR-Zeitplans oder Hauptschalters liest das Modul die Einstellung erneut. Bei einer Abweichung wird kein anderer Schalter als Ersatz betätigt. Für die Sirene gilt bei V20 `Audio.enable` mit `schedule.channel`.
+
+### TCP-Push (experimentell)
+
+Unter **Bewegungserkennung/Aufnahmen** zeigt die Instanz die Erreichbarkeit des [Reolink-Medienports](https://support.reolink.com/articles/900000628846-What-is-the-Media-Port-for-Reolink-Cameras/) an. Er heisst je nach Firmware auch **Basic Service Port** und ist üblicherweise auf TCP 9000 voreingestellt. Den Port nur im lokalen Netz für Symcon freigeben. **TCP-Port 9000 erneut prüfen** prüft die gespeicherte Adresse. Ein erreichbarer Port allein belegt keine Unterstützung für Ereignisse.
+
+1. Bei Direktkameras und bisherigen Installationen bleibt TCP-Push zunächst aus. Bei neuen NVR-Kanälen über Discovery sind TCP-Push und Polling als Rückfall voreingestellt.
+2. **TCP-Push bevorzugen** einschalten und übernehmen. Symcon erstellt für die Adresse und das lokale Konto einen [Client Socket](https://www.symcon.de/de/service/dokumentation/modulreferenz/io/clientsocket/) und eine Empfangsinstanz. Kanäle desselben Rekorders und Kontos teilen die Verbindung. OpenSSL und SimpleXML sind erforderlich. Der TCP-Dienst verwendet sein eigenes Protokoll, unabhängig von der HTTP/HTTPS-Auswahl.
+3. Eine Erkennung auslösen. Das Formular zeigt pro Kanal den Empfangsstatus und die tatsächlich seit dem letzten Anwenden über TCP beobachteten Ereignisarten. Unterstützt werden Person, Tier, Fahrzeug, allgemeine Bewegung und Klingeln, sofern das Gerät diese Daten liefert. Die App-Push-Einstellung und der Webhook werden dabei nicht geändert.
+4. Bis eine KI-Statusmeldung für den Kanal vorliegt, bei Verbindungsverlust und nach zwei Minuten ohne Kanalmeldung läuft die KI-Abfrage über `GetAiState`. Sie erfasst Personen, Fahrzeuge und Tiere. Alarmmeldungen werden lokal einmal pro Sekunde verarbeitet. Der TCP-Empfänger bleibt für neue Meldungen bereit.
+5. Einen funktionierenden Webhook erst nach dem Praxistest manuell deaktivieren. Paralleler Empfang kann zu doppelten Auslösungen führen. Bei ausgeschaltetem TCP-Push gilt wieder die gespeicherte Polling-Einstellung. Gemeinsam genutzte Empfangsinstanzen werden nicht automatisch gelöscht.
+
+Das Protokoll orientiert sich an [reolink_aio](https://github.com/starkillerOG/reolink_aio/tree/main/reolink_aio/baichuan). Die Unterstützung hängt von Modell, Firmware und Konto ab. Protokoll und Rückfall wurden mit simulierten Antworten geprüft. Ein Hardwaretest steht aus.
 
 ### Sicherheit und Intervalle
 
@@ -281,6 +293,8 @@ Die Boolean-Variable **Bewegungsmelder aktiv** ist nur eine Statusanzeige. Sie z
 ## 10. Versionen
 
 ### Version 3.3 (development)
+
+- Experimenteller TCP-Ereignisempfang für Direktkameras und NVR-Kanäle mit Portprüfung und automatischem KI-Polling als Rückfall.
 
 - Bestehende Instanzen in Discovery erkennen, bisherige Direktstreams und Profile beim Update erhalten.
 - HTTPS bei der Neuanlage prüfen und Polling für neue NVR-Kanäle einschalten.

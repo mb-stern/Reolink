@@ -1,0 +1,18 @@
+{
+    "id": "{5C7ACF8C-9004-4B60-BA87-BCF3CBDB1E92}",
+    "name": "ReolinkEventReceiver",
+    "type": 3,
+    "vendor": "Reolink",
+    "aliases": [
+        "Reolink TCP-Push (experimentell)"
+    ],
+    "parentRequirements": [
+        "{79827379-F36E-4ADA-8A95-5F8D1DC92FA9}"
+    ],
+    "childRequirements": [],
+    "implemented": [
+        "{018EF6B5-AB94-40C6-AA53-46943E824ACF}"
+    ],
+    "prefix": "REOPUSH",
+    "url": "https://github.com/mb-stern/Reolink/tree/development/REOCAM"
+}

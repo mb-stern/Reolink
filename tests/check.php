@@ -32,8 +32,20 @@ function curl_close($ch) {}
 function IPS_MediaExists($id) { return $id === 45678; }
 function IPS_GetMedia($id) { assert($id === 45678); return ['MediaFile'=>'rtsp://user:private@camera.local:554/h264Preview_01_sub']; }
 function IPS_VariableProfileExists($name) { return true; }
-function IPS_GetInstanceListByModuleID($guid) { global $module; assert($guid === $module['id']); return [12345]; }
-function IPS_GetProperty($id, $key) { global $installed; return $installed[$key]; }
+function IPS_GetInstanceListByModuleID($guid) { global $module, $receiverModule; if ($guid === ($receiverModule['id'] ?? '')) return [99901]; assert($guid === $module['id']); return [12345]; }
+function IPS_InstanceExists($id) { return in_array($id,[12345,99901,99902],true); }
+function IPS_GetInstance($id) {
+    global $receiverModule,$connected;
+    return ['ModuleInfo'=>['ModuleID'=>$id===99902?'{3CFF0FD9-E306-41DB-9B5A-9D06D38576C3}':$receiverModule['id']],
+        'InstanceStatus'=>$connected?102:104, 'ConnectionID'=>99902];
+}
+function REOPUSH_ChannelState($id,$channel) { global $receiver; assert($id===99901); return $receiver->ChannelState($channel); }
+function IPS_GetProperty($id, $key) {
+    global $installed,$receiver;
+    if ($id===99901) return $receiver->p[$key];
+    if ($id===99902) return $key==='Host' ? 'camera.local' : 9000;
+    return $installed[$key];
+}
 function IPS_GetName($id) { return 'Bestehender Eingang'; }
 function IPS_GetKernelRunlevel() { return KR_READY; }
 function IPS_SemaphoreEnter($name, $timeout) { return true; }
@@ -45,6 +57,10 @@ function IPS_SetHidden($id, $state) { global $hidden; $hidden[$id] = $state; }
 class IPSModuleStrict
 {
     public $InstanceID = 12345, $a = [], $p = [], $t = [], $debug = [], $fields = [], $timers = [];
+    public $buffers = [], $sent = [];
+    public function SetBuffer($key,$s) { $this->buffers[$key] = $s; }
+    public function GetBuffer($key) { return $this->buffers[$key] ?? ''; }
+    public function SendDataToParent($s) { $this->sent[] = hex2bin(json_decode($s,true)['Buffer']); }
     public function Create(): void {}
     public function ApplyChanges(): void {}
     public function SetStatus($status) { assert($status === 102); }
@@ -80,6 +96,7 @@ foreach ($r->timers as $script) {
     assert(preg_match('/REOCAM_(\w+)\(/', $script, $match) && is_callable([$r, $match[1]]));
 }
 $call = static fn($name, ...$args) => (new ReflectionMethod($r, $name))->invoke($r, ...$args);
+$r->SetBuffer('PortCheck', json_encode(['host'=>'camera.local','ts'=>time(),'open'=>true]));
 assert(!$r->p['ExperimentalNvr'] && $call('channel') === 0);
 $r->p = array_replace($r->p, ['EnablePolling'=>true, 'PollingInterval'=>4, 'ShowSnapshots'=>false,
     'CameraIP'=>'camera.local', 'Username'=>'user', 'Password'=>'private', 'VerifyTLS'=>true, 'UseHttps'=>true]);
@@ -184,6 +201,9 @@ foreach (['ExperimentalNvr','FindLan','FindDevices','DiscoveredDevice','ShowNvr'
 $r->p['ExperimentalNvr'] = false;
 $directForm = $r->GetConfigurationForm();
 assert(!str_contains($directForm, 'EnableNvrWrites'));
+assert(str_contains($directForm,'TCP 9000 offen') && str_contains($directForm,'EnableTcpPush'));
+$r->SetBuffer('PortCheck', json_encode(['host'=>'camera.local','ts'=>time(),'open'=>false]));
+assert(str_contains($call('pushPortStatus'), 'nicht erreichbar'));
 assert(str_contains($directForm, 'Kamera-IP') && !str_contains($directForm, 'ScanNvr') && !str_contains($directForm, 'ExperimentalNvr'));
 $r->p['ExperimentalNvr'] = true;
 $r->ResetApiCache();
@@ -491,6 +511,7 @@ foreach ([[$ip=>$nvr], []] as $devices) {
     assert(count($rows) === 3 && array_column($rows, 'instanceID') === [77,78,0]);
     assert($rows[2]['create']['configuration']['ExperimentalNvr'] === true);
     assert($rows[2]['create']['configuration']['EnablePolling'] === true);
+    assert($rows[2]['create']['configuration']['EnableTcpPush'] === true);
     assert(!isset($rows[0]['create']['configuration']['EnablePolling']));
     assert($rows[2]['create']['configuration']['Channel'] === 1 && $rows[2]['name'] === 'B');
 }
@@ -520,7 +541,7 @@ assert($inherited['UseHttps'] && $inherited['VerifyTLS'] && $inherited['Channel'
 // stream replacement, property write or camera SET is permitted by these mocks.
 $upgrade = new Reolink();
 $upgrade->Create();
-assert(!$upgrade->p['EnablePolling'] && $upgrade->p['PollingInterval'] === 2);
+assert(!$upgrade->p['EnableTcpPush'] && !$upgrade->p['EnablePolling'] && $upgrade->p['PollingInterval'] === 2);
 foreach ($upgrade->p as $key=>$default) {
     if (str_starts_with($key, 'Enable') || str_starts_with($key, 'Show')) $upgrade->p[$key] = false;
 }
@@ -539,4 +560,5 @@ assert(json_decode($upgrade->a['ApiVersionCache'], true)['push']['ver'] === 'v20
 foreach (array_slice($calls, $start) as $batch) {
     foreach ($batch as $req) assert(in_array($req['cmd'], ['Login','GetDevInfo','GetPushV20'], true));
 }
+require __DIR__ . '/events.php';
 echo "Reolink checks passed\n";

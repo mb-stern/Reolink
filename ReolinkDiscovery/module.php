@@ -197,6 +197,7 @@ class ReolinkDeviceSearch extends IPSModuleStrict
         $create = ['moduleID' => self::CAMERA, 'configuration' => [
             'CameraIP' => $device['ip'], 'DiscoveryKey' => $device['key'],
             'ExperimentalNvr' => $viaNvr, 'Channel' => $channel ?? 0, 'EnablePolling' => $viaNvr,
+            'EnableTcpPush' => $viaNvr,
             'UseHttps' => !empty($device['https']), 'VerifyTLS' => !empty($device['verifyTLS'])
         ]];
         return ['name' => $name, 'address' => $device['ip'], 'kind' => $kind, 'instanceID' => 0,
