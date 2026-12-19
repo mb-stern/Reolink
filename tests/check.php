@@ -642,22 +642,73 @@ foreach ($inputs['LoginTarget']['options'] as $option) $targets[explode(' · ',$
 $nvrFields=(new ReflectionMethod($loginSearch,'credentialFields'))->invoke($loginSearch,$multi);
 assert(str_contains(json_encode($nvrFields),'NVR (neue Kan'));
 assert(count($nvrFields[0]['items'][0]['options'])===4);
-assert(!isset($targets[$ip]) && isset($targets[$ip2],$targets['Alle neuen Geräte']));
+assert(!isset($targets[$ip]) && isset($targets[$ip2],$targets['Alle aufgeführten Adressen']));
 $loginRows=static fn()=>json_decode($loginSearch->fields['ReolinkDevices']['values'],true);
 $pass='  beispiel-"&$ä  ';
+$authenticatedCamera=['cmd'=>'GetDevInfo','code'=>0,'value'=>['DevInfo'=>['type'=>'IPC','model'=>'E Series E540']]];
+$logout=['cmd'=>'Logout','code'=>0,'value'=>['rspCode'=>200]];
 $priorCalls=count($calls);
+$queue=[$login,$authenticatedCamera,$logout];
 $loginSearch->RequestAction('PrepareLogin',json_encode([$targets[$ip2],'user',$pass]));
 $prepared=$loginRows();
-assert($prepared[1]['create']['configuration']['Password']===$pass);
-assert(!isset($prepared[0]['create']['configuration']['Username']) && !isset($prepared[2]['create']['configuration']['Username']));
+assert(!$queue && count($calls)===$priorCalls+3);
+assert($prepared[2]['create']['configuration']['Password']===$pass && $prepared[2]['model']==='E Series E540');
+assert(!isset($prepared[0]['create']['configuration']['Username']) && !isset($prepared[1]['create']['configuration']['Username']));
 assert(!str_contains(json_encode([$loginSearch->a,$loginSearch->debug,$loginSearch->GetConfigurationForm()]),'beispiel-'));
 assert($loginSearch->fields['LoginPassword']['value']==='');
-$loginSearch->RequestAction('PrepareLogin',json_encode([$targets['Alle neuen Geräte'],'shared',$pass]));
+$queue=[$login,$authenticatedCamera,$logout,$login,$authenticatedCamera,$logout];
+$loginSearch->RequestAction('PrepareLogin',json_encode([$targets['Alle aufgeführten Adressen'],'shared',$pass]));
 $prepared=$loginRows();
 assert(!isset($prepared[0]['create']['configuration']['Password']));
 assert($prepared[1]['create']['configuration']['Username']==='shared' && $prepared[2]['create']['configuration']['Password']===$pass);
+// An authenticated recorder replaces the provisional host row with occupied channels only.
+$nvrInfo=['cmd'=>'GetDevInfo','code'=>0,'value'=>['DevInfo'=>['type'=>'NVR','model'=>'RLN8-410']]];
+$channelStatus=['cmd'=>'GetChannelstatus','code'=>0,'value'=>['status'=>[
+    ['channel'=>2,'name'=>'Garten','online'=>1,'typeInfo'=>'RLC-810A'],
+    ['channel'=>0,'name'=>'Eingang','online'=>1],
+    ['channel'=>1,'name'=>'Camera 2','online'=>0],
+    ['channel'=>3,'online'=>0,'uid'=>'private-camera-uid','model'=>'Duo WiFi'],
+    ['channel'=>2,'online'=>0,'typeInfo'=>'stale'],
+    ['channel'=>64,'online'=>1],['channel'=>true,'online'=>1]
+]]];
+$detail=['cmd'=>'GetChnTypeInfo','code'=>0,'value'=>['channel'=>0,'typeInfo'=>'Video Doorbell WiFi']];
+$queue=[$login,$nvrInfo,$channelStatus,$detail,$logout,$login,$nvrInfo,$channelStatus,$detail,$logout];
+$loginSearch->RequestAction('PrepareLogin',json_encode([$targets['Alle aufgeführten Adressen'],'shared',$pass]));
+$probed=$loginRows();
+assert(!$queue && count($probed)===7 && $probed[0]===$linked[0]);
+assert(array_column(array_slice($probed,1,3),'model')===['Video Doorbell WiFi','RLC-810A','Duo WiFi']);
+assert(str_contains($probed[3]['state'],'Offline') && str_contains($probed[2]['connection'],'03'));
+foreach (array_slice($probed,1) as $i=>$entry) {
+    $cfg=$entry['create']['configuration'];
+    assert($cfg['CameraIP']===($i<3?$ip2:$third['ip']) && $cfg['Channel']===[0,2,3][$i%3]);
+    assert($cfg['ExperimentalNvr'] && $cfg['EnableTcpPush'] && $cfg['Password']===$pass);
+    assert(json_decode($cfg['DiscoveryInfo'],true)['model']===$entry['model']);
+}
+assert(!str_contains(json_encode($probed),'private-camera-uid'));
+assert(!str_contains(json_encode($probed),'SECRET') && !str_contains(implode($loginSearch->debug),'beispiel-'));
+$authenticatedRows=new ReflectionMethod($loginSearch,'authenticatedRows');
+$queue=[$login,$nvrInfo,$channelStatus,$logout];
+[$partial]=$authenticatedRows->invoke($loginSearch,$rowsFor([$ip=>$nvr],$known),$known,$ip,'shared',$pass);
+assert(!$queue && array_column($partial,'instanceID')===[77,78,0]);
+assert($partial[2]['create']['configuration']['Channel']===3);
+assert(!isset($partial[0]['create']['configuration']['Password']) && !isset($partial[1]['create']['configuration']['Password']));
+$queue=[['cmd'=>'Login','code'=>1],$login,$nvrInfo,['code'=>1],$logout];
+$loginSearch->RequestAction('PrepareLogin',json_encode([$targets['Alle aufgeführten Adressen'],'shared',$pass]));
+$failed=$loginRows();
+assert(!$queue && end($calls)[0]['cmd']==='Logout');
+assert(!isset($failed[1]['create']) && !isset($failed[2]['create']) && !str_contains(json_encode($failed),'beispiel-'));
+// Never retry a failed HTTPS login via HTTP. Do not turn vacant NVR ports into instances.
+$dual=array_replace($second,['https'=>true,'http'=>true]);
+$queue=[['code'=>1]];
+[$denied]=$authenticatedRows->invoke($loginSearch,$rowsFor([$ip2=>$dual],[]),[],'*','user',$pass);
+assert(!$queue && end($urls)==="https://$ip2/api.cgi?cmd=Login" && !isset($denied[0]['create']));
+$queue=[$login,$nvrInfo,['code'=>0,'value'=>['status'=>[['channel'=>0,'online'=>0,'name'=>'Camera 1']]]],$logout];
+[$vacant]=$authenticatedRows->invoke($loginSearch,$rowsFor([$ip2=>$dual],[]),[],'*','user',$pass);
+assert(!$queue && !isset($vacant[0]['create']) && end($calls)[0]['cmd']==='Logout');
 $loginSearch->RequestAction('ClearLogin',true);
 assert(!str_contains(json_encode($loginRows()),'Password'));
+assert(!$queue);
+$priorCalls=count($calls);
 $loginSearch->a['LastResults']=json_encode(['time'=>time(),'devices'=>[$ip2=>array_replace($second,['key'=>'changed'])]]);
 $loginSearch->RequestAction('PrepareLogin',json_encode([$targets[$ip2],'user',$pass]));
 assert(!str_contains(json_encode($loginRows()),'Password') && count($calls)===$priorCalls);

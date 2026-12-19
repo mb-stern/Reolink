@@ -2,9 +2,11 @@
 
 require_once __DIR__ . '/../libs/ReolinkLan.php';
 
+require_once __DIR__ . '/AuthenticatedDiscovery.php';
+
 class ReolinkDeviceSearch extends IPSModuleStrict
 {
-    use ReolinkLan;
+    use ReolinkLan, AuthenticatedDiscovery;
 
     private const CAMERA = '{37A9DF25-CC0D-6EAB-1E0A-18EEB0D09E99}';
 
@@ -47,7 +49,7 @@ class ReolinkDeviceSearch extends IPSModuleStrict
         return json_encode(['actions' => [
             ['type' => 'Label', 'caption' => $message],
             ['type' => 'Label', 'caption' => count($known) . ' eingerichtete Instanzen. Bestehende Einstellungen bleiben unverändert.'],
-            ['type' => 'Label', 'caption' => 'NVR experimentell. Kanäle aus der letzten Abfrage am eingerichteten Rekorder.'],
+            ['type' => 'Label', 'caption' => 'NVR experimentell. Mit Zugangsdaten lassen sich Kameras direkt am Rekorder abfragen.'],
             ...$this->credentialFields($rows),
             ['type' => 'Configurator', 'name' => 'ReolinkDevices', 'caption' => 'Reolink-Kameras und NVR',
                 'discoveryInterval' => 300, 'rowCount' => 12,
@@ -63,14 +65,21 @@ class ReolinkDeviceSearch extends IPSModuleStrict
         ]], JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR);
     }
 
+    private function loginCandidate(array $row): bool
+    {
+        $cfg = $row['create']['configuration'] ?? null;
+        if (!$cfg || $cfg['CameraIP'] !== $row['address']) return false;
+        return $row['instanceID'] === 0 || ($cfg['ExperimentalNvr'] && !str_contains($row['state'],'IP geändert'));
+    }
+
     // Bind each choice to the device identities shown when this form was opened.
     private function credentialTargets(array $rows): array
     {
         $groups = [];
         foreach ($rows as $row) {
-            if ($row['instanceID'] !== 0 || !isset($row['create']['configuration'])) continue;
+            if (!$this->loginCandidate($row)) continue;
             $cfg = $row['create']['configuration'];
-            $groups[$cfg['CameraIP']][] = [$cfg['DiscoveryKey'], $cfg['ExperimentalNvr'], $cfg['Channel']];
+            $groups[$cfg['CameraIP']][] = [$cfg['DiscoveryKey'], $cfg['ExperimentalNvr'], $cfg['Channel'], $row['instanceID'], $row['communication']];
         }
         ksort($groups);
         $targets = [];
@@ -86,9 +95,9 @@ class ReolinkDeviceSearch extends IPSModuleStrict
         $targets = $this->credentialTargets($rows);
         if (!$targets) return [];
         $options = [['caption'=>'Gerät wählen','value'=>'']];
-        $labels = ['*'=>'Alle neuen Geräte'];
+        $labels = ['*'=>'Alle aufgeführten Adressen'];
         foreach ($rows as $row) {
-            if ($row['instanceID'] !== 0 || !isset($row['create']['configuration'])) continue;
+            if (!$this->loginCandidate($row)) continue;
             $cfg = $row['create']['configuration'];
             $ip = $cfg['CameraIP'];
             $labels[$ip] = $ip . ' · ' . ($cfg['ExperimentalNvr'] ? 'NVR (neue Kanäle)' : $row['name']);
@@ -100,9 +109,9 @@ class ReolinkDeviceSearch extends IPSModuleStrict
             ['type'=>'Select','name'=>'LoginTarget','caption'=>'Gerät oder Rekorder','options'=>$options],
             ['type'=>'ValidationTextBox','name'=>'LoginUser','caption'=>'Benutzername'],
             ['type'=>'PasswordTextBox','name'=>'LoginPassword','caption'=>'Passwort'],
-            ['type'=>'Label','caption'=>'Bei unterschiedlichen Konten die Geräte einzeln vormerken und jeweils direkt erstellen.'],
+            ['type'=>'Label','caption'=>'Nur geprüfte Adressen auswählen. Die Anmeldung erfolgt sofort. Bei HTTP werden Zugangsdaten unverschlüsselt übertragen.'],
             ['type'=>'RowLayout','items'=>[
-                ['type'=>'Button','caption'=>'Zugangsdaten vormerken',
+                ['type'=>'Button','caption'=>'Geräte abfragen und Zugangsdaten vormerken',
                     'onClick'=>'IPS_RequestAction($id, "PrepareLogin", json_encode([$LoginTarget, $LoginUser, $LoginPassword]));'],
                 ['type'=>'Button','caption'=>'Vormerkung entfernen',
                     'onClick'=>'IPS_RequestAction($id, "ClearLogin", true);']
@@ -115,7 +124,8 @@ class ReolinkDeviceSearch extends IPSModuleStrict
     {
         if (!in_array($Ident, ['PrepareLogin','ClearLogin'], true)) return;
         $cache = json_decode($this->ReadAttributeString('LastResults'), true);
-        $rows = $this->deviceRows($cache['devices'] ?? [], $this->existingDevices());
+        $known = $this->existingDevices();
+        $rows = $this->deviceRows($cache['devices'] ?? [], $known);
         $message = 'Keine Zugangsdaten vorgemerkt.';
         if ($Ident === 'PrepareLogin') {
             $input = is_string($Value) ? json_decode($Value,true) : null;
@@ -126,15 +136,14 @@ class ReolinkDeviceSearch extends IPSModuleStrict
                 $this->UpdateFormField('LoginStatus','caption','Gerät, Benutzername und Passwort prüfen. Bei geänderter Geräteliste die Suche neu öffnen. Die bisherige Vormerkung bleibt bestehen.');
                 return;
             }
-            $count = 0;
-            foreach ($rows as $index => $row) {
-                if ($row['instanceID'] !== 0 || !isset($row['create']['configuration'])) continue;
-                if ($target !== '*' && $row['create']['configuration']['CameraIP'] !== $target) continue;
-                $rows[$index]['create']['configuration'] += ['Username'=>$user,'Password'=>$password];
-                $rows[$index]['state'] .= ' · Zugangsdaten vorgemerkt';
-                $count++;
+            $lock = 'REOCAM_Query_' . $this->InstanceID;
+            if (!IPS_SemaphoreEnter($lock, 0)) return;
+            try {
+                $this->UpdateFormField('LoginStatus','caption','Geräte und NVR-Kanäle werden abgefragt …');
+                [$rows,$message] = $this->authenticatedRows($rows,$known,$target,$user,$password);
+            } finally {
+                IPS_SemaphoreLeave($lock);
             }
-            $message = ($count === 1 ? 'Für eine neue Instanz vorgemerkt.' : 'Für '.$count.' neue Instanzen vorgemerkt.') . ' Jetzt die markierten Geräte erstellen.';
         }
         // Only the current form receives the creation values. No credentials in LastResults or debug.
         $this->UpdateFormField('ReolinkDevices','values',json_encode($rows,JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE));
