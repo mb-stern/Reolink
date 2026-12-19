@@ -102,7 +102,7 @@ trait ReolinkExtras
             ['type'=>'Button','caption'=>'Kamera jetzt neu starten',
                 'confirm'=>'Die Kamera an der gespeicherten Adresse neu starten? Livebild und Aufnahmen werden unterbrochen.',
                 'onClick'=>'IPS_RequestAction($id, "RebootCamera", true);'],
-            ['type'=>'Label','name'=>'RebootResult','caption'=>''],
+            ['type'=>'Label','name'=>'RebootResult','caption'=>$this->restartState()['message'] ?? ''],
             ['type'=>'Select','name'=>'RebootSchedule','caption'=>'Automatischer Neustart','options'=>[
                 ['caption'=>'Aus','value'=>'off'], ['caption'=>'Täglich','value'=>'daily'],
                 ['caption'=>'Wöchentlich am Montag','value'=>'weekly'],
@@ -116,7 +116,10 @@ trait ReolinkExtras
     public function CheckCameraRestart(): void
     {
         $result = $this->cameraRestart(false, time());
-        if ($result !== '') $this->dbg('REBOOT', $result);
+        if ($result !== '') {
+            $this->dbg('REBOOT', $result);
+            $this->UpdateFormField('RebootResult','caption',$result);
+        }
     }
 
     private function restartDue(int $now): bool
@@ -130,6 +133,73 @@ trait ReolinkExtras
         };
     }
 
+    private function directCameraInfo(array $device): bool
+    {
+        $known = false;
+        foreach (['type','exactType'] as $field) {
+            $type = $device[$field] ?? '';
+            if ($type === '') continue;
+            if (!is_string($type) || !in_array(strtoupper(trim($type)), ['IPC','WIFI_SOLO_IPC'], true)) return false;
+            $known = true;
+        }
+        $model = $device['model'] ?? '';
+        return $known && is_string($model) && !preg_match('/^(?:Reolink[ _-]*)?(?:RLN|NVR|Home[ _-]*Hub)/i',trim($model));
+    }
+
+    private function restartState(): array
+    {
+        $state = json_decode($this->ReadAttributeString('RestartMonitor'), true);
+        return ($state['host'] ?? null) === $this->ReadPropertyString('CameraIP')
+            && !$this->ReadPropertyBoolean('ExperimentalNvr') ? $state : [];
+    }
+
+    // Reuse the locked API timer. Never send credentials while the web service is down.
+    private function monitorRestart(int $now): bool
+    {
+        $state = $this->restartState();
+        if (empty($state['pending'])) return false;
+        $elapsed = $now - $state['start'];
+        if ($elapsed >= 300 || $elapsed < 0) {
+            $state['pending'] = false;
+            $state['message'] = 'Erreichbarkeit nach Neustart nicht bestätigt. Bitte Kamera prüfen.';
+        } else {
+            $ch = curl_init($this->apiBase().'/api.cgi');
+            $verify = $this->ReadPropertyBoolean('VerifyTLS');
+            curl_setopt_array($ch, [
+                CURLOPT_NOBODY=>true, CURLOPT_RETURNTRANSFER=>true, CURLOPT_FOLLOWLOCATION=>false,
+                CURLOPT_PROXY=>'', CURLOPT_CONNECTTIMEOUT_MS=>1000, CURLOPT_TIMEOUT_MS=>1000,
+                CURLOPT_SSL_VERIFYPEER=>$verify, CURLOPT_SSL_VERIFYHOST=>$verify ? 2 : 0
+            ]);
+            curl_exec($ch);
+            $available = curl_errno($ch) === 0 && curl_getinfo($ch,CURLINFO_RESPONSE_CODE) >= 200;
+            curl_close($ch);
+            $this->checkTimerGeneration();
+            if (!$available) {
+                $state['offline'] = true;
+                $this->SetValueIfChanged('KameraOnline',false);
+                $this->SetValueIfChanged('ApiOnline',false);
+            } elseif ($state['offline'] || $elapsed >= 20) {
+                $answer = $this->apiCall([['cmd'=>'GetDevInfo']], 'REBOOT', true);
+                $dev = $answer[0]['value']['DevInfo'] ?? null;
+                if (is_array($dev) && $this->directCameraInfo($dev)) {
+                    $state['pending'] = false;
+                    $at = time();
+                    $state['message'] = $state['offline']
+                        ? sprintf('Wieder erreichbar am %s nach %d Sekunden.',date('d.m.Y H:i:s',$at),$at-$state['start'])
+                        : 'API erreichbar am '.date('d.m.Y H:i:s',$at).'. Keine Unterbrechung gemessen.';
+                }
+            }
+            if ($state['pending']) $state['message'] = 'Bitte warten, bis die Kamera wieder erreichbar ist … ('.$elapsed.' s)';
+        }
+        $this->checkTimerGeneration();
+        if (($this->restartState()['start'] ?? null) === $state['start']) {
+            $this->WriteAttributeString('RestartMonitor',json_encode($state));
+            $this->UpdateFormField('RebootResult','caption',$state['message']);
+            if (!$state['pending']) $this->dbg('REBOOT',$state['message']);
+        }
+        return $state['pending'];
+    }
+
     private function cameraRestart(bool $manual, int $now): string
     {
         if (!$this->isActive() || $this->ReadPropertyBoolean('ExperimentalNvr')) return 'Nur für aktive Direktkameras verfügbar.';
@@ -137,6 +207,10 @@ trait ReolinkExtras
         $lock = 'REOCAM_Restart_' . $this->InstanceID;
         if (!IPS_SemaphoreEnter($lock, 0)) return 'Neustart wird bereits geprüft.';
         try {
+            $state = $this->restartState();
+            if (!empty($state['pending']) && $now >= $state['start'] && $now - $state['start'] < 300) {
+                return $manual ? $state['message'] : '';
+            }
             $last = $this->ReadAttributeInteger('LastRebootAttempt');
             if ($now - $last < 120 || (!$manual && date('Y-m-d',$last) === date('Y-m-d',$now))) {
                 return $manual ? 'Bitte zwei Minuten bis zum nächsten Versuch warten.' : '';
@@ -145,16 +219,21 @@ trait ReolinkExtras
             $host = $this->ReadPropertyString('CameraIP');
             $reply = $this->apiCall([['cmd'=>'GetDevInfo']], 'REBOOT', true);
             $device = $reply[0]['value']['DevInfo'] ?? [];
-            $types = array_filter([$device['type'] ?? '', $device['exactType'] ?? '']);
-            if (!$types || array_diff($types,['IPC']) || preg_match('/^(?:RLN|NVR|Home Hub)/i', $device['model'] ?? '')
-                || $this->ReadPropertyBoolean('ExperimentalNvr') || $this->ReadPropertyString('CameraIP') !== $host) {
+            if (!is_array($device) || !$device) return 'Gerätedaten nicht abrufbar. Neustart abgebrochen.';
+            if (!$this->directCameraInfo($device) || $this->ReadPropertyBoolean('ExperimentalNvr')
+                || $this->ReadPropertyString('CameraIP') !== $host) {
+                $this->dbg('REBOOT','Gerätetyp nicht bestätigt',array_intersect_key($device,array_flip(['type','exactType','model'])));
                 return 'Keine Direktkamera bestätigt. Neustart abgebrochen.';
             }
             $this->WriteAttributeInteger('LastRebootAttempt', $now);
             $reply = $this->apiCall([['cmd'=>'Reboot']], 'REBOOT', true);
             if (($reply[0]['value']['rspCode'] ?? null) !== 200) return 'Neustart nicht bestätigt. Verbindung und Rechte prüfen.';
             $this->invalidateToken($this->ReadAttributeString('ApiToken'));
-            return 'Kamera hat den Neustart bestätigt. Sie ist kurz nicht erreichbar.';
+            $message = 'Neustart bestätigt. Bitte warten, bis die Kamera wieder erreichbar ist …';
+            $this->WriteAttributeString('RestartMonitor',json_encode([
+                'host'=>$host,'start'=>time(),'pending'=>true,'offline'=>false,'message'=>$message
+            ]));
+            return $message;
         } finally {
             IPS_SemaphoreLeave($lock);
         }

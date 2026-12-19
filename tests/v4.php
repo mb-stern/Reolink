@@ -166,11 +166,41 @@ foreach (['daily','weekly','monthly'] as $period) {
 $v4->p['ExperimentalNvr']=true;
 assert(str_contains($invoke4('cameraRestart',true,$when),'Direktkameras') && !$queue);
 $v4->p['ExperimentalNvr']=false;
-foreach ([[],['type'=>'NVR'],['type'=>'IPC','exactType'=>'HOMEHUB']] as $dev4) {
+foreach ([[],['type'=>'NVR'],['type'=>'IPC','exactType'=>'HOMEHUB'],['type'=>'IPC','exactType'=>'WIFI_NVR'],
+    ['type'=>'IPC','exactType'=>'unknown'],['type'=>'IPC','model'=>'Reolink Home Hub'],['type'=>'IPC','model'=>'RLN8-410']] as $dev4) {
     $queue=[['code'=>0,'value'=>['DevInfo'=>$dev4]]];
     assert(str_contains($invoke4('cameraRestart',true,$when),'abgebrochen') && !$queue);
 }
 $queue=[['code'=>0,'value'=>['DevInfo'=>['type'=>'IPC']]],['cmd'=>'Reboot','code'=>0,'value'=>['rspCode'=>200]]];
 assert(str_contains($invoke4('cameraRestart',false,$when),'bestätigt') && !$queue);
 assert(end($calls)===[['cmd'=>'Reboot']] && $invoke4('cameraRestart',false,$when+1)==='');
+assert($invoke4('directCameraInfo',['type'=>'IPC','exactType'=>'WIFI_SOLO_IPC']));
+$devWifi=['code'=>0,'value'=>['DevInfo'=>['type'=>'IPC','exactType'=>'WIFI_SOLO_IPC','model'=>'E Series E540']]];
+$v4->a['RestartMonitor']='';
+$v4->a['LastRebootAttempt']=0;
+$v4->a['ApiToken']='test';
+$v4->a['ApiTokenExpiresAt']=time()+500;
+$queue=[$devWifi,['cmd'=>'Reboot','code'=>0,'value'=>['rspCode'=>200]]];
+$v4->RequestAction('RebootCamera',true);
+assert(!$queue && str_contains($v4->fields['RebootResult']['caption'],'Bitte warten'));
+$watch=$invoke4('restartState');
+assert($watch['pending'] && !$watch['offline']);
+$watch['start']=time()-35;
+$v4->a['RestartMonitor']=json_encode($watch);
+$probeErrors=[$invoke4('apiBase').'/api.cgi'=>7];
+assert($invoke4('monitorRestart',time()) && $invoke4('restartState')['offline']);
+assert(str_contains($v4->fields['RebootResult']['caption'],'Bitte warten'));
+$probeErrors=[];
+$queue=[$login,$devWifi];
+assert(!$invoke4('monitorRestart',time()) && !$queue);
+assert(str_contains($v4->fields['RebootResult']['caption'],'Wieder erreichbar am'));
+assert(str_contains($invoke4('restartForm')['items'][1]['caption'],'Sekunden'));
+assert(!$invoke4('monitorRestart',time()));
+$v4->a['RestartMonitor']=json_encode($watch);
+$queue=[$devWifi];
+assert(!$invoke4('monitorRestart',time()) && !$queue);
+assert(str_contains($v4->fields['RebootResult']['caption'],'Keine Unterbrechung'));
+$v4->a['RestartMonitor']=json_encode($watch);
+assert(!$invoke4('monitorRestart',$watch['start']+300) && !$queue);
+assert(str_contains($v4->fields['RebootResult']['caption'],'nicht bestätigt'));
 echo "4.0 features and beta 3.2 compatibility checks passed\n";

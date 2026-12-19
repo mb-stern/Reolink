@@ -329,6 +329,7 @@ class Reolink extends IPSModuleStrict
         $this->RegisterPropertyString('RebootSchedule', 'off');
         $this->RegisterPropertyInteger('RebootHour', 4);
         $this->RegisterAttributeInteger('LastRebootAttempt', 0);
+        $this->RegisterAttributeString('RestartMonitor', '');
         $this->RegisterTimer('RebootCheck', 0, 'REOCAM_CheckCameraRestart($_IPS["TARGET"]);');
         $this->RegisterTimer('Maintain', 0, 'REOCAM_Maintain($_IPS[\'TARGET\']);');
         $this->RegisterTimer('FeatureCheck', 0, 'REOCAM_CheckNextFeature($_IPS[\'TARGET\']);');

@@ -345,6 +345,7 @@ trait ReolinkApi
                 return;
             }
             $this->WriteAttributeInteger('ExecLastTs', $now);
+            if ($this->monitorRestart($now)) return;
             $online = @$this->GetIDForIdent('ApiOnline');
             $wasOffline = $online && !GetValue($online);
             $this->UpdateOnlineStatus();
