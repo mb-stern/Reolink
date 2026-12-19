@@ -21,7 +21,12 @@ function curl_errno($ch) { global $probeErrors; return $probeErrors[$ch] ?? 0; }
 function REOCAM_UsesTcpPush($id) { global $upgrade,$secondChannel; return ($id === 12345 ? $upgrade : $secondChannel)->UsesTcpPush(); }
 function curl_exec($ch) {
     if (str_ends_with($ch, '/api.cgi')) return '';
-    global $queue;
+    global $queue, $duringRequest;
+    if (isset($duringRequest)) {
+        $callback = $duringRequest;
+        $duringRequest = null;
+        $callback();
+    }
     if (!$queue) throw new RuntimeException('Unexpected request');
     $item = array_shift($queue);
     return is_string($item) ? $item : json_encode(array_is_list($item) ? $item : [$item]);
@@ -90,7 +95,7 @@ function IPS_GetProperty($id, $key) {
 function IPS_GetName($id) { return 'Bestehender Eingang'; }
 function IPS_GetKernelRunlevel() { return KR_READY; }
 function IPS_SemaphoreEnter($name, $timeout) { return true; }
-function IPS_SemaphoreLeave($name) {}
+function IPS_SemaphoreLeave($name) { global $released; $released[] = $name; }
 function GetValue($id) { global $values; return $values[$id === 42 ? 'Person' : $id] ?? false; }
 function IPS_GetVariable($id) { global $actions; return ['VariableAction'=>$actions[$id] ?? 0]; }
 function IPS_GetObject($id) { global $hidden; return ['ObjectIsHidden'=>$hidden[$id] ?? false]; }
@@ -720,5 +725,30 @@ assert($new->fields['DevLine3']['caption'] === 'Build: 123');
 assert($new->fields['DevLine4']['caption'] === 'Seriennr.: example');
 $new->RequestAction('CheckConnection','other.local');
 assert(str_contains($new->fields['ConnectionResult']['caption'],'übernehmen'));
+// Module replacement during an in-flight timer must not process the old response.
+$stale = clone $upgrade;
+$stale->p['EnablePolling'] = true;
+$stale->p['EventMode'] = 'poll';
+$stale->a['ApiToken'] = 'old';
+$stale->a['ApiTokenExpiresAt'] = time()+90;
+$beforeValues = $values;
+$beforeDebug = $stale->debug;
+$queue = [$on];
+$duringRequest = static fn() => $stale->SetBuffer('TimerGeneration','replacement');
+$released = [];
+$stale->Polling();
+assert(!$queue && $values === $beforeValues && $stale->debug === $beforeDebug);
+assert(in_array('REOCAM_12345_AiPoll',$released,true));
+$stale->a['ApiToken'] = '';
+$queue = [$login];
+$duringRequest = static fn() => $stale->SetBuffer('TimerGeneration','next');
+$released = [];
+$stale->Polling();
+assert(!$queue && $stale->a['ApiToken'] === '');
+assert(in_array('REOCAM_12345_GetToken',$released,true) && in_array('REOCAM_12345_AiPoll',$released,true));
+$queue = [$login,$on];
+$stale->Polling();
+assert(!$queue && $stale->a['ApiToken'] === 'SECRET');
+$values = $beforeValues;
 require __DIR__ . '/events.php';
 echo "Reolink checks passed\n";

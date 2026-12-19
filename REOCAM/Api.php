@@ -112,6 +112,11 @@ trait ReolinkApi
     // One missing feature per tick. Share the regular API lock, but never wait for it.
     public function CheckNextFeature(): void
     {
+        $this->runApiTimer(fn() => $this->checkFeatureTick());
+    }
+
+    private function checkFeatureTick(): void
+    {
         $lock = "REOCAM_{$this->InstanceID}_Exec";
         if (!IPS_SemaphoreEnter($lock, 0)) return;
         try {
@@ -156,6 +161,8 @@ trait ReolinkApi
                 $this->SetTimerInterval('FeatureCheck', 1000);
             }
             $this->refreshFeatureTable();
+        } catch (ReolinkTimerExpired $e) {
+            throw $e;
         } catch (Throwable $e) {
             $this->stopFeatureCheck();
             $this->dbg('PROBE', 'Funktionsprüfung abgebrochen', get_class($e));
@@ -165,6 +172,11 @@ trait ReolinkApi
     }
 
     public function GetToken(): void
+    {
+        $this->runApiTimer(fn() => $this->renewApiToken());
+    }
+
+    private function renewApiToken(): void
     {
         if (!$this->isActive()) {
             $this->dbg('TOKEN', 'Abgebrochen: Instanz inaktiv');
@@ -187,8 +199,9 @@ trait ReolinkApi
             return;
         }
 
-        $this->WriteAttributeBoolean("TokenRefreshing", true);
         try {
+            $this->checkTimerGeneration();
+            $this->WriteAttributeBoolean("TokenRefreshing", true);
             $current = $this->ReadAttributeString('ApiToken');
             if ($current !== '' && $current !== $previousToken && $this->ReadAttributeInteger('ApiTokenExpiresAt') > time()) return;
             $url = $this->apiBase() . "/api.cgi?cmd=Login";
@@ -215,6 +228,7 @@ trait ReolinkApi
                 CURLOPT_TIMEOUT        => 8
             ]);
             $response = curl_exec($ch);
+            $this->checkTimerGeneration();
             if (!$response) {
                 $this->recordApi($start, false, false);
                 $err = curl_errno($ch);
@@ -249,7 +263,7 @@ trait ReolinkApi
             $this->SetTimerInterval("TokenRenewalTimer", max(1, intdiv($lease * 5, 6)) * 1000);
             $this->dbg('TOKEN', 'Anmeldung erfolgreich – Erneuerung geplant');
         } finally {
-            $this->WriteAttributeBoolean("TokenRefreshing", false);
+            if ($this->timerAvailable()) $this->WriteAttributeBoolean("TokenRefreshing", false);
             if (function_exists('IPS_SemaphoreLeave')) {
                 IPS_SemaphoreLeave($semName);
             }
@@ -287,6 +301,11 @@ trait ReolinkApi
 
     public function ExecuteApiRequests(bool $force = false)
     {
+        $this->runApiTimer(fn() => $this->executeApiTick($force));
+    }
+
+    private function executeApiTick(bool $force): void
+    {
         if (!$this->isActive()) {
             return;
         }
@@ -300,6 +319,7 @@ trait ReolinkApi
         }
 
         try {
+            $this->checkTimerGeneration();
             $last = (int)$this->ReadAttributeInteger('ExecLastTs');
             $now  = time();
 
@@ -442,6 +462,7 @@ trait ReolinkApi
         ]);
 
         $raw = curl_exec($ch);
+        $this->checkTimerGeneration();
         if (!$raw) {
             $errno = curl_errno($ch);
             $this->debugState('API', $commands, "$commands – cURL-Fehler $errno");
@@ -529,7 +550,7 @@ trait ReolinkApi
                 if (($item['code'] ?? null) !== 0 || ($item['value']['rspCode'] ?? 200) !== 200) $ok = false;
                 if (($item['error']['rspCode'] ?? null) === -6) $auth = true;
             }
-            if ($this->ReadPropertyBoolean('ExperimentalNvr')) {
+            if ($nvr) {
                 foreach ($response ?? [] as $item) {
                     $value = $item['value'] ?? [];
                     $channels = [$value['channel'] ?? null];

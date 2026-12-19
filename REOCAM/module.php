@@ -9,6 +9,8 @@ require_once __DIR__ . '/Media.php';
 require_once __DIR__ . '/Api.php';
 require_once __DIR__ . '/Ptz.php';
 
+final class ReolinkTimerExpired extends RuntimeException {}
+
 class Reolink extends IPSModuleStrict
 {
     use ReolinkMotionLighting, ReolinkEvents, ReolinkTcp;
@@ -267,6 +269,7 @@ class Reolink extends IPSModuleStrict
     public function Create(): void
     {
         parent::Create();
+        $this->SetBuffer('TimerGeneration', bin2hex(random_bytes(12)));
         $this->CreateMotionLighting();
         $this->registerRuntime();
 
@@ -409,6 +412,8 @@ class Reolink extends IPSModuleStrict
     public function ApplyChanges(): void
     {
         parent::ApplyChanges();
+        $this->SetBuffer('TimerGeneration', bin2hex(random_bytes(12)));
+        $this->WriteAttributeBoolean('TokenRefreshing', false);
         $this->SetTimerInterval('Maintain', 0);
         $this->resetSession();
         $this->stopFeatureCheck();
@@ -1567,7 +1572,48 @@ class Reolink extends IPSModuleStrict
     // Polling (AI State)
     // ---------------------------
 
+    // An HTTP request may outlive its PHP module interface during a library reload.
+    private ?string $timerGeneration = null;
+
+    private function timerAvailable(): bool
+    {
+        if ($this->timerGeneration === null) return true;
+        if (IPS_GetKernelRunlevel() !== KR_READY || !IPS_InstanceExists($this->InstanceID)) return false;
+        // The ID can already refer to a replacement while the old interface is gone.
+        return @$this->GetBuffer('TimerGeneration') === $this->timerGeneration;
+    }
+
+    private function checkTimerGeneration(): void
+    {
+        if (!$this->timerAvailable()) throw new ReolinkTimerExpired();
+    }
+
+    private function runApiTimer(callable $action): void
+    {
+        if ($this->timerGeneration !== null) {
+            $this->checkTimerGeneration();
+            $action();
+            return;
+        }
+        if (IPS_GetKernelRunlevel() !== KR_READY || !IPS_InstanceExists($this->InstanceID)) return;
+        $generation = @$this->GetBuffer('TimerGeneration');
+        if (!is_string($generation) || $generation === '') return;
+        $this->timerGeneration = $generation;
+        try {
+            $action();
+        } catch (ReolinkTimerExpired $e) {
+            // Only the replacement instance may process subsequent responses.
+        } finally {
+            $this->timerGeneration = null;
+        }
+    }
+
     public function Polling(): void
+    {
+        $this->runApiTimer(fn() => $this->pollEvents());
+    }
+
+    private function pollEvents(): void
     {
         if (!$this->isActive() || !in_array($this->eventMode(), ['poll','tcp'], true)) {
             $this->SetTimerInterval("PollingTimer", 0);
@@ -1576,6 +1622,7 @@ class Reolink extends IPSModuleStrict
         $lock = 'REOCAM_' . $this->InstanceID . '_AiPoll';
         if (!IPS_SemaphoreEnter($lock, 0)) return;
         try {
+            $this->checkTimerGeneration();
             $this->receiveOrPoll();
         } finally {
             IPS_SemaphoreLeave($lock);
@@ -1584,6 +1631,7 @@ class Reolink extends IPSModuleStrict
 
     private function pollAiState(): void
     {
+        $this->checkTimerGeneration();
         $response = $this->apiCall([[
             'cmd' => 'GetAiState',
             'action' => 0,
