@@ -186,12 +186,13 @@ assert($call('authorizedHook', true) && $r->a['ApiToken'] === '');
 assert(in_array('PTZ', $call('buildApiPollingQueue'), true));
 assert(!$r->p['EnableNvrWrites']);
 $queue = [$login, ['cmd'=>'GetChannelstatus', 'code'=>0, 'value'=>['status'=>[
-    ['channel'=>2, 'name'=>'Garten', 'online'=>1], ['channel'=>5, 'name'=>'Hof', 'online'=>0], ['channel'=>-1]
+    ['channel'=>2, 'name'=>'Garten', 'online'=>1, 'typeInfo'=>'RLC-810A'], ['channel'=>5, 'name'=>'Hof', 'online'=>0], ['channel'=>-1]
 ]]]];
 $r->RequestAction('ScanNvr', true);
 $options = json_decode($r->fields['Channel']['options'], true);
+assert($r->DiscoveryModels() === [2=>'RLC-810A']);
 assert($r->DiscoveryChannels() === [2 => 'Garten']);
-assert(count($options) === 64 && $options[0]['value'] === 2 && str_contains($options[0]['caption'], 'Garten (online'));
+assert(count($options) === 64 && $options[0]['value'] === 2 && str_contains($options[0]['caption'], 'Garten · RLC-810A (online'));
 assert(str_contains($options[1]['caption'], 'Hof (offline') && $r->p['Channel'] === 2);
 assert(str_ends_with($call('GetStreamURL'), '/Preview_03_sub'));
 assert($call('apiCall', [['cmd'=>'SetPushV20']]) === null && !$queue);
@@ -512,6 +513,8 @@ foreach (['', 'IPC', 'RLN8-410X', 'NVR Eingang', 'RLC-810A'] as $reported) {
     $second = $parse(substr_replace($packet2, $reported, 58, strlen($reported)), $ip2);
     $batch = $rowsFor([$ip=>$cam, $ip2=>$second], []);
     assert(count($batch) === 2);
+    assert($batch[1]['model'] === (in_array($reported, ['', 'IPC'], true) ? '–' : $reported));
+    assert($batch[0]['communication'] === 'Unbestätigt' && !$batch[0]['create']['configuration']['UseHttps']);
     foreach ($batch as $row) {
         assert($row['kind'] === 'Kamera' && $row['connection'] === 'Direkt');
         assert($row['create']['moduleID'] === $module['id']);
@@ -538,10 +541,12 @@ $nvr = $parse(substr_replace($packet, 'RLN8-410', 58, 8), $ip);
 assert($nvr['nvr'] && $rowsFor([$ip=>$nvr], [])[0]['create']['configuration']['ExperimentalNvr']);
 assert($rowsFor([$ip=>$nvr], [])[0]['connection'] === 'NVR einrichten');
 assert($rowsFor([$ip=>$nvr], [])[0]['create']['configuration']['EnablePolling']);
-$known = [77=> $nvr + ['channel'=>0, 'channels'=>[0=>'A', 1=>'B', 2=>'C']],
+assert($rowsFor([$ip=>$nvr], [])[0]['model'] === 'RLN8-410');
+$known = [77=> $nvr + ['models'=>[1=>'Duo 2 WiFi',2=>'RLC-810A'], 'channel'=>0, 'channels'=>[0=>'A', 1=>'B', 2=>'C']],
           78=> $nvr + ['channel'=>2, 'channels'=>[]]];
 foreach ([[$ip=>$nvr], []] as $devices) {
     $rows = $rowsFor($devices, $known);
+    assert(array_column($rows, 'model') === ['–','RLC-810A','Duo 2 WiFi']);
     assert($rows[0]['connection'] === 'Über NVR · Kanal 01');
     assert($rows[1]['create']['configuration']['Channel'] === 2);
     assert($rows[2]['connection'] === 'Über NVR · Kanal 02');
@@ -557,6 +562,8 @@ $rec2 = array_replace($known[77],['ip'=>$ip2,'key'=>'recorder2','channels'=>[0=>
 $multi = $rowsFor([$ip=>$nvr,$ip2=>$rec2], $known + [79=>$rec2]);
 assert(array_column($multi,'instanceID') === [77,78,0,79,0]);
 assert($multi[2]['address'] !== $multi[4]['address'] && $multi[2]['connection'] === $multi[4]['connection']);
+$discoverySource = null;
+function REOCAM_DiscoveryModels($id) { global $discoverySource; return $discoverySource?->DiscoveryModels() ?? []; }
 // Existing direct cameras remain linked by ID, including HTTPS-only and offline instances.
 $installed = ['CameraIP'=>$ip,'UseHttps'=>true,'VerifyTLS'=>true,'ExperimentalNvr'=>false,'DiscoveryKey'=>''];
 $search->a['LastResults'] = json_encode(['time'=>time(),'devices'=>[$ip=>$cam]]);
@@ -564,6 +571,7 @@ $discoveryForm = json_decode($search->GetConfigurationForm(), true, 512, JSON_TH
 $linked = array_column($discoveryForm['actions'], null, 'name')['ReolinkDevices']['values'];
 assert(str_starts_with(end($search->debug),'DISCOVERY | 1 Netzwerkantworten, 1 eingerichtet'));
 assert(count($linked) === 1 && $linked[0]['instanceID'] === 12345);
+assert($linked[0]['communication'] === 'HTTPS' && $linked[0]['model'] === '–');
 assert(!isset($linked[0]['create']['configuration']['UseHttps']));
 assert($installed['UseHttps'] && $installed['VerifyTLS']);
 $httpsStatus = ['https://192.0.2.7/api.cgi'=>405, 'https://192.0.2.8/api.cgi'=>0];
@@ -571,20 +579,22 @@ $probe = new ReflectionMethod($search, 'preferHttps');
 $targets = [$ip=>$cam, $ip2=>$second];
 $count = count($urls);
 $probe->invokeArgs($search, [&$targets, [12345=>$manual]]);
-assert(count($urls) === $count + 2 && !isset($targets[$ip]['https']) && !isset($targets[$ip2]['https']));
+assert(count($urls) === $count + 3 && !isset($targets[$ip]['https']) && !isset($targets[$ip2]['https']));
 $probe->invokeArgs($search, [&$targets, []]);
 assert($targets[$ip]['https'] && !isset($targets[$ip2]['https']));
 $secure = $rowsFor($targets, []);
+assert(array_column($secure, 'communication') === ['HTTPS / HTTP','HTTP']);
 assert($secure[0]['create']['configuration']['UseHttps']);
 assert(!$secure[1]['create']['configuration']['UseHttps']);
 // The first discovery run must retry only the slow camera before building rows.
-$httpsStatus = ['https://192.0.2.7/api.cgi'=>[0,401], 'https://192.0.2.8/api.cgi'=>[200]];
+$httpsStatus = ['https://192.0.2.7/api.cgi'=>[0,401], 'http://192.0.2.7/api.cgi'=>0, 'https://192.0.2.8/api.cgi'=>[200]];
 $targets = [$ip=>$cam, $ip2=>$second];
 $offset = count($urls);
 $probe->invokeArgs($search, [&$targets, []]);
-assert(array_slice($urls, $offset) === ['https://192.0.2.7/api.cgi','https://192.0.2.8/api.cgi','https://192.0.2.7/api.cgi']);
+assert(array_slice($urls, $offset) === ['https://192.0.2.7/api.cgi','https://192.0.2.8/api.cgi','http://192.0.2.7/api.cgi','http://192.0.2.8/api.cgi','https://192.0.2.7/api.cgi']);
+assert(array_column($rowsFor($targets, []), 'communication') === ['HTTPS','HTTPS / HTTP']);
 foreach ($rowsFor($targets, []) as $row) {
-    assert($row['state'] === 'Neu · HTTPS' && $row['create']['configuration']['UseHttps'] === true);
+    assert($row['state'] === 'Neu' && $row['create']['configuration']['UseHttps'] === true);
 }
 assert(str_contains(end($search->debug), 'HTTPS-Prüfung 2 – 2 von 2 bestätigt'));
 $known[77]['https'] = $known[77]['verifyTLS'] = true;
@@ -614,5 +624,16 @@ assert(json_decode($upgrade->a['ApiVersionCache'], true)['push']['ver'] === 'v20
 foreach (array_slice($calls, $start) as $batch) {
     foreach ($batch as $req) assert(in_array($req['cmd'], ['Login','GetDevInfo','GetPushV20'], true));
 }
+$discoverySource = $upgrade;
+$installed['CameraIP'] = 'camera.local';
+$beforeConfig = $installed;
+$search->a['LastResults'] = json_encode(['time'=>time(),'devices'=>[]]);
+$refreshed = json_decode($search->GetConfigurationForm(), true, 512, JSON_THROW_ON_ERROR);
+$offline = array_column($refreshed['actions'], null, 'name')['ReolinkDevices']['values'];
+assert($offline[0]['model'] === 'RLC' && $offline[0]['communication'] === 'HTTPS');
+$upgrade->p['CameraIP'] = 'changed.local';
+assert($upgrade->DiscoveryModels() === []);
+$upgrade->p['CameraIP'] = $config['CameraIP'];
+assert($installed === $beforeConfig && $config === $upgrade->p);
 require __DIR__ . '/events.php';
 echo "Reolink checks passed\n";

@@ -66,27 +66,48 @@ trait ReolinkRuntime
         $channels = $result[0]['value']['status'] ?? [];
         if (!is_array($channels)) return [];
         $available = [];
+        $models = [];
         foreach ($channels as $entry) {
             if (!is_array($entry) || !in_array($entry['online'] ?? null, [1, '1', true], true)) continue;
             $number = filter_var($entry['channel'] ?? null, FILTER_VALIDATE_INT);
             if ($number === false || $number < 0 || $number > 63 || is_bool($entry['channel'])) continue;
             $name = is_string($entry['name'] ?? null) ? trim(strip_tags($entry['name'])) : '';
             $available[$number] = $name ?: 'Reolink Kanal ' . ($number + 1);
+            $model = $entry['typeInfo'] ?? '';
+            if (!is_string($model) || trim($model) === '') $model = $entry['model'] ?? '';
+            if (is_string($model) && trim($model) !== '') $models[$number] = trim(strip_tags($model));
         }
         $this->debugState('DISCOVERY', 'channels', sprintf('NVR – %d Kanäle gemeldet, %d online', count($channels), count($available)));
         $this->WriteAttributeString('DiscoveryChannelCache', json_encode([
-            'time' => time(), 'ip' => trim($this->ReadPropertyString('CameraIP')), 'channels' => $available
+            'time' => time(), 'ip' => trim($this->ReadPropertyString('CameraIP')), 'channels' => $available, 'models' => $models
         ], JSON_INVALID_UTF8_SUBSTITUTE));
         return $channels;
     }
 
+    // Expose only model names. Discovery must not trigger logins or return device identifiers.
+    public function DiscoveryModels(): array
+    {
+        if ($this->ReadPropertyBoolean('ExperimentalNvr')) {
+            return $this->cachedDiscoveryChannels()['models'] ?? [];
+        }
+        $cached = json_decode($this->ReadAttributeString('DevInfoCache'), true);
+        if (($cached['ip'] ?? null) !== $this->ReadPropertyString('CameraIP')) return [];
+        $model = $cached['devInfo']['model'] ?? '';
+        return is_string($model) && trim($model) !== '' ? [0 => trim(strip_tags($model))] : [];
+    }
+
     public function DiscoveryChannels(): array
+    {
+        return $this->cachedDiscoveryChannels()['channels'] ?? [];
+    }
+
+    private function cachedDiscoveryChannels(): array
     {
         if (!$this->ReadPropertyBoolean('ExperimentalNvr') || !$this->isActive()) return [];
         $cached = json_decode($this->ReadAttributeString('DiscoveryChannelCache'), true);
         if (($cached['ip'] ?? '') !== trim($this->ReadPropertyString('CameraIP'))
             || time() - ($cached['time'] ?? 0) > 900) return [];
-        return $cached['channels'] ?? [];
+        return $cached;
     }
 
     private function channelOptions(array $channels): array

@@ -52,7 +52,9 @@ class ReolinkDeviceSearch extends IPSModuleStrict
                 'discoveryInterval' => 300, 'rowCount' => 12,
                 'columns' => [
                     ['name' => 'name', 'caption' => 'Gerät', 'width' => '210px'],
+                    ['name' => 'model', 'caption' => 'Modell', 'width' => '185px'],
                     ['name' => 'address', 'caption' => 'IP-Adresse', 'width' => '140px'],
+                    ['name' => 'communication', 'caption' => 'Kommunikation', 'width' => '155px'],
                     ['name' => 'connection', 'caption' => 'Zugriffsweg', 'width' => '190px'],
                     ['name' => 'state', 'caption' => 'Status', 'width' => 'auto']
                 ],
@@ -75,41 +77,45 @@ class ReolinkDeviceSearch extends IPSModuleStrict
         if (!$pending) return;
         $total = count($pending);
         for ($attempt = 1; $attempt <= 2 && $pending; ++$attempt) {
-            $confirmed = $this->probeHttpsBatch($pending, 1000);
-            foreach ($confirmed as $ip) $devices[$ip]['https'] = true;
-            $pending = array_diff($pending, $confirmed);
+            $confirmed = $this->probeServices($pending, $attempt === 1 ? ['https', 'http'] : ['https'], 1000);
+            foreach ($confirmed as $scheme => $addresses) {
+                foreach ($addresses as $ip) $devices[$ip][$scheme] = true;
+            }
+            $pending = array_diff($pending, $confirmed['https'] ?? []);
             $this->SendDebug('DISCOVERY', sprintf('HTTPS-Prüfung %d – %d von %d bestätigt, %d offen',
                 $attempt, $total - count($pending), $total, count($pending)), 0);
         }
     }
 
-    private function probeHttpsBatch(array $ips, int $timeoutMs): array
+    private function probeServices(array $ips, array $schemes, int $timeoutMs): array
     {
         $confirmed = [];
         $multi = curl_multi_init();
         $handles = [];
         try {
-            foreach ($ips as $ip) {
-                $ch = curl_init('https://' . $ip . '/api.cgi');
-                curl_setopt_array($ch, [
-                    CURLOPT_NOBODY => true, CURLOPT_RETURNTRANSFER => true, CURLOPT_FOLLOWLOCATION => false,
-                    CURLOPT_PROXY => '', CURLOPT_CONNECTTIMEOUT_MS => $timeoutMs, CURLOPT_TIMEOUT_MS => $timeoutMs,
-                    // A self-signed camera can advertise HTTPS. This does not authenticate it.
-                    CURLOPT_SSL_VERIFYPEER => false, CURLOPT_SSL_VERIFYHOST => 0
-                ]);
-                $handles[$ip] = $ch;
-                curl_multi_add_handle($multi, $ch);
+            foreach ($schemes as $scheme) {
+                foreach ($ips as $ip) {
+                    $ch = curl_init($scheme . '://' . $ip . '/api.cgi');
+                    curl_setopt_array($ch, [
+                        CURLOPT_NOBODY => true, CURLOPT_RETURNTRANSFER => true, CURLOPT_FOLLOWLOCATION => false,
+                        CURLOPT_PROXY => '', CURLOPT_CONNECTTIMEOUT_MS => $timeoutMs, CURLOPT_TIMEOUT_MS => $timeoutMs,
+                        // A self-signed camera can advertise HTTPS. This does not authenticate it.
+                        CURLOPT_SSL_VERIFYPEER => false, CURLOPT_SSL_VERIFYHOST => 0
+                    ]);
+                    $handles[] = [$scheme, $ip, $ch];
+                    curl_multi_add_handle($multi, $ch);
+                }
             }
             $until = microtime(true) + $timeoutMs / 1000 + 0.1;
             do {
                 $status = curl_multi_exec($multi, $running);
                 if ($running && curl_multi_select($multi, 0.05) === -1) usleep(10000);
             } while ($running && $status === CURLM_OK && microtime(true) < $until);
-            foreach ($handles as $ip => $ch) {
-                if (curl_getinfo($ch, CURLINFO_RESPONSE_CODE) >= 200) $confirmed[] = $ip;
+            foreach ($handles as [$scheme, $ip, $ch]) {
+                if (curl_getinfo($ch, CURLINFO_RESPONSE_CODE) >= 200) $confirmed[$scheme][] = $ip;
             }
         } finally {
-            foreach ($handles as $ch) curl_multi_remove_handle($multi, $ch);
+            foreach ($handles as [, , $ch]) curl_multi_remove_handle($multi, $ch);
             curl_multi_close($multi);
         }
         return $confirmed;
@@ -131,7 +137,15 @@ class ReolinkDeviceSearch extends IPSModuleStrict
                     $channels = [];
                 }
             }
-            $known[$id] = ['ip' => $ip, 'configuredIP' => $configuredIP, 'key' => (string)IPS_GetProperty($id, 'DiscoveryKey'),
+            $models = [];
+            if (function_exists('REOCAM_DiscoveryModels')) {
+                try {
+                    $models = REOCAM_DiscoveryModels($id);
+                } catch (Throwable $e) {
+                    // Keep the existing instance visible during a library reload.
+                }
+            }
+            $known[$id] = ['models' => is_array($models) ? $models : [], 'ip' => $ip, 'configuredIP' => $configuredIP, 'key' => (string)IPS_GetProperty($id, 'DiscoveryKey'),
                 'https' => (bool)IPS_GetProperty($id, 'UseHttps'), 'verifyTLS' => (bool)IPS_GetProperty($id, 'VerifyTLS'),
                 'name' => IPS_GetName($id), 'nvr' => $nvr, 'channel' => $nvr ? (int)IPS_GetProperty($id, 'Channel') : 0,
                 'channels' => is_array($channels) ? $channels : []];
@@ -139,10 +153,32 @@ class ReolinkDeviceSearch extends IPSModuleStrict
         return $known;
     }
 
+    private function modelName(mixed $value): string
+    {
+        $model = is_string($value) ? trim(strip_tags($value)) : '';
+        return in_array(strtoupper($model), ['', 'IPC', 'NVR', 'UNKNOWN', 'NULL'], true) ? '–' : $model;
+    }
+
+    private function communication(array $device): string
+    {
+        if (!empty($device['https'])) return !empty($device['http']) ? 'HTTPS / HTTP' : 'HTTPS';
+        return !empty($device['http']) ? 'HTTP' : 'Unbestätigt';
+    }
+
     private function deviceRows(array $devices, array $known): array
     {
         $rows = [];
         $used = [];
+        // An authenticated sibling can supply the model for another channel at the same recorder.
+        $recorderModels = [];
+        foreach ($known as $saved) {
+            if (!$saved['nvr']) continue;
+            $host = $saved['ip'];
+            $recorderModels[$host] = ($recorderModels[$host] ?? []) + ($saved['models'] ?? []);
+        }
+        foreach ($known as $id => $saved) {
+            if ($saved['nvr']) $known[$id]['models'] = $recorderModels[$saved['ip']];
+        }
         $counts = array_count_values(array_column($devices, 'key'));
         foreach ($devices as $ip => $device) {
             $matches = [];
@@ -156,7 +192,9 @@ class ReolinkDeviceSearch extends IPSModuleStrict
                 }
             }
             if ($conflict) {
-                $rows[] = ['name' => $device['name'], 'address' => $ip, 'kind' => 'Unklar', 'connection' => 'Kennung oder IP doppelt – prüfen',
+                $rows[] = ['name' => $device['name'], 'address' => $ip, 'kind' => 'Unklar',
+                    'model' => $this->modelName($device['model'] ?? ''), 'communication' => $this->communication($device),
+                    'connection' => 'Kennung oder IP doppelt – prüfen',
                     'state' => 'Kennung oder IP doppelt. Zuordnung prüfen.', 'instanceID' => 0];
                 continue;
             }
@@ -169,12 +207,14 @@ class ReolinkDeviceSearch extends IPSModuleStrict
             foreach ($matches as $id => $saved) {
                 $used[$id] = true;
                 $moved = $saved['ip'] !== $ip;
+                if (!$saved['nvr'] && !$device['nvr']) $saved['broadcastModel'] = $device['model'] ?? '';
                 $rows[] = $this->existingRow($saved, $id, $ip, $moved ? 'IP geändert. Bisher ' . $saved['ip'] :
                     ($saved['key'] === '' ? 'IP erkannt' : 'Kennung erkannt'));
                 if ($saved['nvr']) {
                     $configured[$saved['channel']] = true;
                     if (!$moved) {
                         $channels += $saved['channels'];
+                        $device['models'] = $saved['models'];
                         $device['https'] = !empty($device['https']) || !empty($saved['https']);
                         $device['verifyTLS'] = !empty($device['verifyTLS']) || !empty($saved['verifyTLS']);
                     }
@@ -209,7 +249,10 @@ class ReolinkDeviceSearch extends IPSModuleStrict
 
     private function existingRow(array $saved, int $id, string $ip, string $state): array
     {
-        return ['name' => $saved['name'], 'address' => $saved['ip'] === $ip ? $ip : $ip . ' (neu)', 'instanceID' => $id,
+        $model = $this->modelName($saved['models'][$saved['channel']] ?? '');
+        if ($model === '–') $model = $this->modelName($saved['broadcastModel'] ?? '');
+        return ['model' => $model, 'communication' => !empty($saved['https']) ? 'HTTPS' : 'HTTP',
+            'name' => $saved['name'], 'address' => $saved['ip'] === $ip ? $ip : $ip . ' (neu)', 'instanceID' => $id,
             'state' => 'Eingerichtet · ' . $state,
             'kind' => 'Kamera',
             'connection' => $saved['nvr'] ? sprintf('Über NVR · Kanal %02d', $saved['channel'] + 1) : 'Direkt',
@@ -232,7 +275,9 @@ class ReolinkDeviceSearch extends IPSModuleStrict
         return ['name' => $name, 'address' => $device['ip'], 'kind' => $kind, 'instanceID' => 0,
             'connection' => $channel !== null ? sprintf('Über NVR · Kanal %02d', $channel + 1)
                 : ($device['nvr'] ? 'NVR einrichten' : 'Direkt'),
-            'state' => !empty($device['https']) ? 'Neu · HTTPS' : 'Neu · HTTP/HTTPS prüfen',
+            'model' => $this->modelName($channel === null ? ($device['model'] ?? '') : ($device['models'][$channel] ?? '')),
+            'communication' => $channel === null ? $this->communication($device) : (!empty($device['https']) ? 'HTTPS' : 'HTTP'),
+            'state' => $channel === null && empty($device['https']) && empty($device['http']) ? 'Neu · Zugriff prüfen' : 'Neu',
             'create' => $create];
     }
 }
