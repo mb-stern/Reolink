@@ -14,18 +14,27 @@ $installed = $upgrade->p;
 $setup = new ReflectionMethod($upgrade, 'configureEvents');
 $setup->invoke($upgrade);
 assert($upgrade->t['PollingTimer'] === 1000);
-$queue = [$on];
-$upgrade->Polling();
-assert(!$queue && end($calls)[0]['cmd']==='GetAiState' && end($calls)[0]['param']['channel']===2);
 if (!function_exists('openssl_encrypt') || !function_exists('simplexml_load_string')) {
+    $queue = [$on];
+    $upgrade->Polling();
+    assert(!$queue && end($calls)[0]['cmd']==='GetAiState' && end($calls)[0]['param']['channel']===2);
     assert(!$upgrade->GetBuffer('Receiver'));
     echo "TCP fallback passed. Enable OpenSSL and SimpleXML for the protocol checks.\n";
     return;
 }
+$beforeConnect = count($calls);
+$receiver->Polling();
+assert($beforeConnect === count($calls));
 foreach ([[],[99902,99903]] as $sockets) {
     $receiver->SetBuffer('PortCheck', json_encode(['host'=>'camera.local','ts'=>time(),'open'=>!empty($sockets)]));
     $receiver->Maintain();
-    assert(!$socketID && !$receiver->sent && str_contains($receiver->GetBuffer('PushStatus'),'Polling aktiv'));
+    assert(!$socketID && !$receiver->sent);
+    if (!$sockets) {
+        $receiver->Polling();
+        assert(count($calls) === $beforeConnect);
+    } else {
+        assert(str_contains($receiver->GetBuffer('PushStatus'),'Polling aktiv'));
+    }
 }
 $sockets = [];
 $receiver->SetBuffer('PortCheck', json_encode(['host'=>'camera.local','ts'=>time(),'open'=>true]));
@@ -50,7 +59,9 @@ assert(count($receiver->sent) === 2 && !str_contains($receiver->sent[1], 'privat
 $deliver($frame(1));
 assert(unpack('V', $receiver->sent[2], 4)[1] === 31);
 $deliver($frame(31));
-assert($receiver->ChannelState(2)==='{}');
+$receiver->Polling();
+assert($beforeConnect === count($calls) && !$receiver->GetBuffer('PushFallback'));
+assert(json_decode($receiver->ChannelState(2),true) === ['subscribed'=>true]);
 $alarm = static function(int $channel,string $ai) use ($frame) {
     $xml = "<body><AlarmEventList><AlarmEvent><channelId>$channel</channelId><status>MD</status><AItype>$ai</AItype></AlarmEvent></AlarmEventList></body>";
     return $frame(33,openssl_encrypt($xml,'aes-128-cfb',substr(strtoupper(md5('test123-private')),0,16),OPENSSL_RAW_DATA,'0123456789abcdef'));
@@ -63,10 +74,12 @@ $secondChannel->p = array_replace($upgrade->p,['Channel'=>1]);
 $setup->invoke($secondChannel);
 $secondChannel->Maintain();
 assert(!$secondChannel->sent && $secondChannel->GetBuffer('Receiver') === '12345');
+$secondChannel->Polling();
+assert(count($calls) === $beforeConnect && str_contains($secondChannel->GetBuffer('PushStatus'),'bestätigt'));
 $deliver($alarm(1,'people'));
 $secondChannel->Polling();
 assert(str_contains($secondChannel->GetBuffer('PushStatus'),'bestätigt'));
-assert($receiver->ChannelState(2)==='{}');
+assert(json_decode($receiver->ChannelState(2),true) === ['subscribed'=>true]);
 $debugStart = count($upgrade->debug);
 $values['Person'] = false;
 $deliver($alarm(2,'people,vehicle') . $alarm(2,'none'));
@@ -84,23 +97,92 @@ $upgrade->Polling();
 assert(str_contains($upgrade->GetBuffer('PushStatus'),'Tier'));
 assert(!str_contains($upgrade->GetBuffer('PushStatus'),'Klingeln'));
 $channels = json_decode($receiver->GetBuffer('Channels'),true);
-$channels[2]['seen'] -= 121;
-$receiver->SetBuffer('Channels',json_encode($channels));
-assert($receiver->ChannelState(2) === '{}');
-$deliver($alarm(2,'none'));
+// No motion or AI messages are needed while heartbeat replies continue.
+$prior = count($calls);
+foreach ([11,121,3600] as $age) {
+    $channels[2]['seen'] = time() - $age;
+    $receiver->SetBuffer('Channels',json_encode($channels));
+    $deliver($frame(93));
+    $receiver->Polling();
+    $secondChannel->Polling();
+    assert($prior === count($calls));
+}
+assert(json_decode($receiver->ChannelState(2),true) === ['subscribed'=>true]);
+// Missed heartbeat: retry the session before allowing any API poll.
+$receiver->SetBuffer('Received',(string)(time()-26));
+$receiver->Maintain();
+$receiver->Polling();
+assert($receiver->ChannelState(2)==='{}' && count($calls) === $prior);
+$receiver->Maintain();
+$receiver->Polling();
+assert($receiver->GetBuffer('Phase') === 'challenge' && count($calls) === $prior);
+$deliver($challenge . $frame(1) . $frame(31));
+$receiver->Polling();
+assert(count($calls) === $prior && !$receiver->GetBuffer('PushFallback'));
+// Socket interruption alone does not start polling. A failed retry does.
 $connected = false;
-$upgrade->SetBuffer('NextPoll','0');
+$upgrade->Polling();
+$receiver->Maintain();
+$upgrade->Polling();
+assert(count($calls) === $prior);
+$receiver->Maintain();
 $queue = [$on];
 $upgrade->Polling();
 assert(!$queue && end($calls)[0]['cmd'] === 'GetAiState');
 assert(str_contains($upgrade->GetBuffer('PushStatus'),'Polling aktiv'));
-$receiver->Maintain();
 $connected = true;
-assert($receiver->ChannelState(2)==='{}');
+$receiver->Maintain();
+$deliver($challenge . $frame(1) . $frame(31));
+$prior = count($calls);
+$receiver->SetBuffer('NextPoll','0');
+$receiver->Polling();
+assert(count($calls) === $prior && !$receiver->GetBuffer('PushFallback'));
+assert(str_contains($receiver->GetBuffer('PushStatus'),'bestätigt'));
+// A rejected login is an actual failure and must also reach sibling channels.
+$receiver->SetBuffer('Received',(string)(time()-26));
+$receiver->Maintain();
 $receiver->Maintain();
 $deliver($frame(1,'',401));
 assert($receiver->GetBuffer('Phase') === '' && (int)$receiver->GetBuffer('Retry') > time());
+$queue = [$on];
+$receiver->Polling();
+assert(!$queue && $receiver->GetBuffer('PushFallback') === '1');
+$queue = [$on];
+$secondChannel->Polling();
+assert(!$queue && $secondChannel->GetBuffer('PushFallback') === '1');
+$receiver->SetBuffer('Retry','0');
+$receiver->Maintain();
+$deliver($challenge . $frame(1) . $frame(31));
+$prior = count($calls);
+foreach ([$receiver,$secondChannel] as $cam) {
+    $cam->SetBuffer('NextPoll','0');
+    $cam->Polling();
+    assert(!$cam->GetBuffer('PushFallback') && count($calls) === $prior);
+}
+// Direct camera: no channel data, then subscription rejection after a heartbeat timeout.
+$cameraIDs = [12345];
+$receiver->p['ExperimentalNvr'] = false;
+$receiver->Polling();
+assert(count($calls) === $prior);
+$receiver->SetBuffer('Received',(string)(time()-26));
+$receiver->Maintain();
+$receiver->Maintain();
+$deliver($challenge . $frame(1));
+$receiver->Polling();
+assert(count($calls) === $prior && $receiver->GetBuffer('Phase') === 'subscribe');
+$deliver($frame(31,'',403));
+$queue = [$on];
+$receiver->Polling();
+assert(!$queue && end($calls)[0]['cmd'] === 'GetAiState' && end($calls)[0]['param']['channel'] === 0);
+$receiver->SetBuffer('Retry','0');
+$receiver->Maintain();
+$deliver($challenge . $frame(1) . $frame(31));
+$prior = count($calls);
+$receiver->SetBuffer('NextPoll','0');
+$receiver->Polling();
+assert(count($calls) === $prior && !$receiver->GetBuffer('PushFallback'));
 $log = implode("\n",$upgrade->debug);
+assert(str_contains($log, 'Direktkamera – Ereignisabonnement aktiv. Polling beendet.'));
 assert(str_contains($log,'FALLBACK | NVR-Kanal 03'));
 assert(str_contains($log,'Anmeldung abgelehnt – Reolink-Code 401'));
 assert(!str_contains($log,'test123') && !str_contains($log,'private'));

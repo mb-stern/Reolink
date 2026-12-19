@@ -19,6 +19,12 @@ trait ReolinkTcp
 
     private function resetSession(int $wait = 0): void
     {
+        // Losing an established session is not itself a failed reconnect.
+        if ($wait > 0 && $this->GetBuffer('Phase') === 'listen') {
+            $wait = 0;
+            $this->showEventStatus('TCP-Push wird neu verbunden.');
+        }
+        $this->SetBuffer('SessionFailed', $wait > 0 ? '1' : '');
         if ($wait > 0) $this->debugState('TCP', 'retry', "Neuer Verbindungsversuch frühestens in $wait Sekunden");
         foreach (['Phase','Pending','Key','Channels','Received','Sent'] as $name) $this->SetBuffer($name, '');
         $this->SetBuffer('Retry', (string)(time() + $wait));
@@ -70,20 +76,27 @@ trait ReolinkTcp
         }
         $this->locked(function () {
             if (!$this->isActive() || !$this->UsesTcpPush()) return;
-            if (!$this->attachSocket() || !$this->validSocket()) {
+            try {
+                $ready = $this->attachSocket() && $this->validSocket();
+            } catch (Throwable $e) {
+                $this->debugState('TCP', 'attach-error', 'Client Socket nicht verfügbar – ' . get_class($e));
+                $ready = false;
+            }
+            if (!$ready) {
                 $this->debugState('TCP', 'socket', 'Client Socket nicht verbunden oder Adresse bzw. Port unpassend');
                 $this->SetBuffer('Receiver', '');
                 if ($this->GetBuffer('Phase') !== '') $this->resetSession();
                 $retry = $this->portOpen() === false;
                 $this->displayRetry($retry);
-                $this->showEventStatus('Client Socket nicht verbunden. Polling aktiv.');
+                $this->socketAttemptFailed('Client Socket nicht verbunden.');
                 return;
             }
             $this->displayRetry(false);
             $socket = IPS_GetInstance($this->InstanceID)['ConnectionID'];
             $owner = $this->socketOwner();
             $this->debugState('TCP', 'socket', "Client Socket #$socket verbunden – Empfang über Instanz #$owner");
-            if (!$owner) $this->showEventStatus('Client Socket und Benutzerkonto prüfen. Polling aktiv.');
+            if (!$owner) $this->socketAttemptFailed('Client Socket und Benutzerkonto prüfen.');
+            else $this->SetBuffer('SocketMiss', '');
             $this->SetBuffer('Receiver', (string)$owner);
             if ($owner !== $this->InstanceID || !function_exists('openssl_decrypt')
                 || !function_exists('simplexml_load_string')) {
@@ -106,7 +119,8 @@ trait ReolinkTcp
                 }
             } elseif ($now - (int)$this->GetBuffer('Received') > 25) {
                 $this->dbg('TCP', 'Verbindung unterbrochen – seit über 25 Sekunden keine Antwort');
-                $this->resetSession(30);
+                $this->resetSession();
+                $this->showEventStatus('TCP-Push wird neu verbunden.');
             } elseif ($age >= 10) {
                 $this->sendFrame(93);
             }
@@ -215,7 +229,8 @@ trait ReolinkTcp
             $this->SetBuffer('Phase', 'subscribe');
             $this->sendFrame(31);
         } elseif ($cmd === 31 && $phase === 'subscribe') {
-            $this->dbg('TCP', 'Ereignisabonnement bestätigt – warte auf Kanalmeldung');
+            $this->dbg('TCP', 'Ereignisabonnement bestätigt');
+            $this->SetBuffer('SessionFailed', '');
             $this->SetBuffer('Phase', 'listen');
             $this->SetBuffer('Received', (string)time());
         } elseif ($cmd === 93 && $phase === 'listen') {
@@ -247,7 +262,7 @@ trait ReolinkTcp
             if (!isset($channels[$id])) $this->dbg('TCP', sprintf('Erste Ereignismeldung für API-Kanal %d', $id));
             $row = $channels[$id] ?? [];
             $row['seen'] = time();
-            if (isset($event->AItype)) $row['ai'] = time();
+            $this->SetBuffer('SessionFailed', '');
             foreach (['people','vehicle','dog_cat','motion','visitor'] as $type) {
                 $active = in_array($type, $types, true);
                 if ($active) $row['positive'][$type] = microtime(true);
@@ -262,11 +277,13 @@ trait ReolinkTcp
 
     public function ChannelState(int $channel): string
     {
-        if (!$this->UsesTcpPush() || !$this->isActive()
-            || $this->GetBuffer('Phase') !== 'listen' || !$this->validSocket()
-            || time() - (int)$this->GetBuffer('Received') > 25) return '{}';
-        $row = json_decode($this->GetBuffer('Channels'), true)[$channel] ?? null;
-        if (!$row || time() - $row['seen'] > 120) return '{}';
-        return json_encode($row);
+        if (!$this->UsesTcpPush() || !$this->isActive() || !$this->validSocket()) return '{}';
+        if ($this->GetBuffer('SessionFailed') === '1') return '{"failed":true}';
+        if ($this->GetBuffer('Phase') !== 'listen' || time() - (int)$this->GetBuffer('Received') > 25) return '{}';
+        // The subscription belongs to the socket. A quiet NVR channel can have no alarm data at all.
+        $row = json_decode($this->GetBuffer('Channels'), true)[$channel] ?? [];
+        // Expire old alarm data independently of the subscription.
+        if (time() - ($row['seen'] ?? 0) > 120) $row = [];
+        return json_encode(['subscribed'=>true] + $row);
     }
 }

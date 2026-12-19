@@ -101,7 +101,7 @@ trait ReolinkEvents
         $open = $this->portOpen(true);
         if ($portOnly && !$open && !$this->UsesTcpPush()) return;
         if ($open !== null && $this->newSetup() && $this->ReadPropertyString('EventMode') === 'default') {
-            if ($open !== $this->UsesTcpPush()) {
+            if (($open || $this->ReadPropertyBoolean('ExperimentalNvr')) !== $this->UsesTcpPush()) {
                 $this->SetTimerInterval('Maintain', 0);
                 $this->resetSession();
                 $this->configureEvents();
@@ -195,9 +195,28 @@ trait ReolinkEvents
         $this->UpdateFormField('EventStatus', 'caption', $this->eventStatus());
     }
 
+    private function startFallback(string $reason): void
+    {
+        if ($this->GetBuffer('PushFallback') === '1') return;
+        $this->SetBuffer('PushFallback', '1');
+        $this->showEventStatus($reason . ' Polling aktiv.');
+    }
+
+    private function socketAttemptFailed(string $reason): void
+    {
+        if ($this->GetBuffer('SocketMiss') === '1') {
+            $this->startFallback($reason);
+            return;
+        }
+        $this->SetBuffer('SocketMiss', '1');
+        if ($this->GetBuffer('PushFallback') !== '1') $this->showEventStatus('TCP-Push wird neu verbunden.');
+    }
+
     private function configureEvents(): void
     {
         $this->SetBuffer('PushStatus', '');
+        $this->SetBuffer('PushFallback', '');
+        $this->SetBuffer('SocketMiss', '');
         $this->SetBuffer('PushSeen', '{}');
         $this->SetBuffer('PushTypes', '{}');
         $this->SetBuffer('PushStart', (string)microtime(true));
@@ -206,8 +225,9 @@ trait ReolinkEvents
         $this->SetBuffer('EventReceipt', '');
         if ($this->newSetup() && $this->ReadPropertyString('EventMode') === 'default') {
             $open = $this->portOpen();
-            $fallback = $this->ReadPropertyBoolean('ExperimentalNvr') ? 'poll' : 'webhook';
-            $this->SetBuffer('AutoEvent', $open === false ? $fallback : 'tcp');
+            // NVRs stay in TCP mode so a temporary port failure gets a retry and automatic recovery.
+            $directFallback = $open === false && !$this->ReadPropertyBoolean('ExperimentalNvr');
+            $this->SetBuffer('AutoEvent', $directFallback ? 'webhook' : 'tcp');
         }
         $push = $this->UsesTcpPush();
         $poll = $this->eventMode() === 'poll';
@@ -225,7 +245,7 @@ trait ReolinkEvents
         $user = $this->ReadPropertyString('Username');
         if ($host === '' || $user === '' || $this->ReadPropertyString('Password') === '') return;
         if (!function_exists('openssl_decrypt') || !function_exists('simplexml_load_string')) {
-            $this->showEventStatus('TCP-Push benötigt OpenSSL und SimpleXML. Polling aktiv.');
+            $this->startFallback('TCP-Push benötigt OpenSSL und SimpleXML.');
             return;
         }
         $this->SetTimerInterval('Maintain', 5000);
@@ -236,7 +256,8 @@ trait ReolinkEvents
     {
         // Respect the connection selected by Symcon. Never change another I/O's settings.
         if (IPS_GetInstance($this->InstanceID)['ConnectionID']) return true;
-        if (!$this->portOpen()) return false;
+        $retry = $this->GetBuffer('SocketMiss') === '1' && !$this->GetBuffer('PushFallback');
+        if (!$this->portOpen() && !($retry && $this->portOpen(true))) return false;
         $host = trim($this->ReadPropertyString('CameraIP'));
         $lock = 'REOCAM_Socket_' . md5(strtolower($host));
         if (!IPS_SemaphoreEnter($lock, 0)) return false;
@@ -284,7 +305,7 @@ trait ReolinkEvents
         if (!$id) return false;
         try {
             if (!$this->validSocket() || !IPS_InstanceExists($id)) {
-                $this->debugState('FALLBACK', 'socket', $this->debugChannel() . ' – Client Socket oder Empfangsinstanz nicht verfügbar');
+                $this->debugState('TCP', 'socket', $this->debugChannel() . ' – Client Socket oder Empfangsinstanz nicht verfügbar');
                 return false;
             }
             if ($id === $this->InstanceID) {
@@ -298,13 +319,12 @@ trait ReolinkEvents
             }
             $row = json_decode($state, true);
         } catch (Throwable $e) {
-            $this->debugState('FALLBACK', 'data', $this->debugChannel() . ' – TCP-Status nicht lesbar (' . get_class($e) . ')');
+            $this->debugState('TCP', 'data', $this->debugChannel() . ' – TCP-Status nicht lesbar (' . get_class($e) . ')');
             return false;
         }
-        if (empty($row['state'])) {
-            $this->debugState('FALLBACK', 'data', $this->debugChannel() . ' – keine aktuelle TCP-Kanalmeldung');
-            return false;
-        }
+        if (!empty($row['failed'])) $this->startFallback('TCP-Anmeldung oder Ereignisabonnement fehlgeschlagen.');
+        if (empty($row['subscribed'])) return false;
+        if (empty($row['state'])) return true;
         $previous = json_decode($this->GetBuffer('PushSeen'), true) ?: [];
         $observed = json_decode($this->GetBuffer('PushTypes'), true) ?: [];
         $names = ['people'=>'Person','vehicle'=>'Fahrzeug','dog_cat'=>'Tier','motion'=>'Bewegung','visitor'=>'Klingeln'];
@@ -321,14 +341,6 @@ trait ReolinkEvents
         }
         $this->SetBuffer('PushTypes', json_encode($observed));
         $this->SetBuffer('PushSeen', json_encode($row['positive'] ?? []));
-        if (in_array(1, $row['state'], true) && time() - $row['seen'] > 10) {
-            $this->debugState('FALLBACK', 'data', $this->debugChannel() . ' – aktiver Alarm seit über 10 s ohne Aktualisierung');
-            return false;
-        }
-        if (time() - ($row['ai'] ?? 0) > 120) {
-            $this->debugState('FALLBACK', 'data', $this->debugChannel() . ' – kein aktueller KI-Status über TCP');
-            return false;
-        }
         return true;
     }
 
@@ -342,12 +354,15 @@ trait ReolinkEvents
     {
         if ($this->UsesTcpPush()) {
             if ($this->consumePush()) {
+                if ($this->GetBuffer('PushFallback') === '1') {
+                    $this->SetBuffer('PushFallback', '');
+                    $this->SetBuffer('NextPoll', '0');
+                    $this->dbg('TCP', $this->debugChannel() . ' – Ereignisabonnement aktiv. Polling beendet.');
+                }
                 $this->showEventStatus('TCP-Push bestätigt.' . $this->observedEvents());
                 return;
             }
-            if ((int)$this->GetBuffer('Receiver')) {
-                $this->showEventStatus('TCP-Push nicht bestätigt oder unterbrochen. Polling aktiv.' . $this->observedEvents());
-            }
+            if ($this->GetBuffer('PushFallback') !== '1') return;
             if (time() < (int)$this->GetBuffer('NextPoll')) return;
             $this->SetBuffer('NextPoll', (string)(time() + max(2, $this->ReadPropertyInteger('PollingInterval'))));
         }

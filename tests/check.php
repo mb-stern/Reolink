@@ -702,7 +702,7 @@ assert(array_column($invoke('eventOptions'), 'caption') === ['TCP-Push','Webhook
 $new->p['ExperimentalNvr'] = true;
 $invoke('configureEvents');
 assert(array_column($invoke('eventOptions'), 'caption') === ['TCP-Push','Polling']);
-assert($invoke('eventMode') === 'poll' && $new->t['PollingTimer'] === 2000);
+assert($invoke('eventMode') === 'tcp' && $new->t['PollingTimer'] === 1000);
 $new->p['EventMode'] = 'poll';
 $new->SetBuffer('PortCheck',json_encode(['host'=>$ip,'ts'=>time(),'open'=>true]));
 $invoke('configureEvents');
