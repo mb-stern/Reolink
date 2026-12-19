@@ -2,7 +2,6 @@
 
 require_once __DIR__ . '/MotionLighting.php';
 require_once __DIR__ . '/Runtime.php';
-require_once __DIR__ . '/Discovery.php';
 require_once __DIR__ . '/Media.php';
 require_once __DIR__ . '/Api.php';
 require_once __DIR__ . '/Ptz.php';
@@ -10,7 +9,7 @@ require_once __DIR__ . '/Ptz.php';
 class Reolink extends IPSModuleStrict
 {
     use ReolinkMotionLighting;
-    use ReolinkDiscovery, ReolinkRuntime, ReolinkMedia, ReolinkApi, ReolinkPtz;
+    use ReolinkRuntime, ReolinkMedia, ReolinkApi, ReolinkPtz;
     /**
      * Zentrale API-Definitionen.
      * versioned=true: V20/Legacy wird über apiProbe() erkannt.
@@ -418,18 +417,6 @@ class Reolink extends IPSModuleStrict
         }
 
         switch ($Ident) {
-            case 'FindLan':
-                $this->findDevices(true);
-                break;
-            case 'FindDevices':
-                $this->findDevices();
-                break;
-            case 'SelectDevice':
-                $this->selectDevice((string)$Value);
-                break;
-            case 'ShowNvr':
-                $this->showNvr((bool)$Value);
-                break;
             case 'ScanNvr':
                 if (is_string($Value) && trim($Value) !== trim($this->ReadPropertyString('CameraIP'))) {
                     $this->UpdateFormField('NvrResult', 'caption', 'Neue IP und Zugangsdaten zuerst übernehmen.');
@@ -661,7 +648,6 @@ class Reolink extends IPSModuleStrict
                                     'name'    => 'UseHttps',
                                     'caption' => 'HTTPS verwenden'
                                 ],
-                                ...$this->discoveryFields(),
                                 [
                                     'type'    => 'ValidationTextBox',
                                     'name'    => 'CameraIP',

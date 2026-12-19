@@ -164,12 +164,19 @@ class ReolinkDeviceSearch extends IPSModuleStrict
 
     private function newRow(array $device, int $channel, string $name, string $kind): array
     {
+        $create = ['moduleID' => self::CAMERA, 'configuration' => [
+            'CameraIP' => $device['ip'], 'DiscoveryKey' => $device['key'],
+            'ExperimentalNvr' => $device['nvr'], 'Channel' => $channel
+        ]];
+        // Some recorders announce only a user-assigned name.
+        if ($kind === 'Gerät') {
+            $recorder = $create;
+            $recorder['configuration']['ExperimentalNvr'] = true;
+            $create = ['Direkte Kamera' => $create, 'NVR (experimentell)' => $recorder];
+        }
         return ['name' => $name, 'address' => $device['ip'], 'kind' => $kind, 'instanceID' => 0,
             'connection' => $kind === 'Kamera' ? sprintf('Über NVR %s · Kanal %02d', $device['ip'], $channel + 1) : 'Direkt',
             'state' => 'Neu · Zugangsdaten ergänzen',
-            'create' => ['moduleID' => self::CAMERA, 'configuration' => [
-                'CameraIP' => $device['ip'], 'DiscoveryKey' => $device['key'],
-                'ExperimentalNvr' => $device['nvr'], 'Channel' => $channel
-            ]]];
+            'create' => $create];
     }
 }

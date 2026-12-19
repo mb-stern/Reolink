@@ -44,17 +44,17 @@ trait ReolinkRuntime
 
     private function nvrFields(): array
     {
-        $visible = $this->ReadPropertyBoolean('ExperimentalNvr');
-        $channels = $visible && $this->isActive() ? $this->readNvrChannels() : [];
+        if (!$this->ReadPropertyBoolean('ExperimentalNvr')) return [];
+        $channels = $this->isActive() ? $this->readNvrChannels() : [];
         return [
-            ['type' => 'Label', 'name' => 'NvrModels', 'visible' => $visible,
+            ['type' => 'Label', 'name' => 'NvrModels',
                 'caption' => 'Experimentell · z. B. RLN8-410, RLN16-410, RP-PN8, NVS8 und NVS16. Praxistest ausstehend.'],
-            ['type' => 'Button', 'name' => 'NvrScan', 'visible' => $visible,
+            ['type' => 'Button', 'name' => 'NvrScan',
                 'caption' => 'Kameras am NVR suchen', 'onClick' => 'IPS_RequestAction($id, "ScanNvr", $CameraIP);'],
-            ['type' => 'Label', 'name' => 'NvrResult', 'visible' => $visible,
+            ['type' => 'Label', 'name' => 'NvrResult',
                 'caption' => $channels ? 'Eine Instanz je Kamera. Kanal wählen und übernehmen.'
                     : 'Zuerst Zugangsdaten übernehmen. Dann suchen oder Kanal manuell wählen.'],
-            ['type' => 'Select', 'name' => 'Channel', 'visible' => $visible,
+            ['type' => 'Select', 'name' => 'Channel',
                 'caption' => 'Kamera am NVR', 'options' => $this->channelOptions($channels)],
         ];
     }
@@ -113,7 +113,7 @@ trait ReolinkRuntime
     private function scanNvr(): void
     {
         if (!$this->ReadPropertyBoolean('ExperimentalNvr') || !$this->isActive()) {
-            $this->UpdateFormField('NvrResult', 'caption', 'Zuerst Instanz und NVR-Modus aktivieren und speichern.');
+            $this->UpdateFormField('NvrResult', 'caption', 'Zuerst die über Discovery angelegte NVR-Instanz aktivieren und speichern.');
             return;
         }
         $channels = $this->readNvrChannels();
