@@ -331,11 +331,37 @@ trait ReolinkApi
             }
             if (!$batch && isset($response[0]['cmd']) && (!is_string($response[0]['cmd']) || strcasecmp($response[0]['cmd'], $cmdPayload[0]['cmd']) !== 0)) $ok = false;
             $this->recordApi($start, $ok, isset($response[0]['code']) && !$auth);
-            if (!$auth) return ($ok || $batch) ? $response : null;
+            if (!$auth) {
+                if ($response && ($ok || $batch)) $this->rememberFeatureReads($cmdPayload, $response);
+                return ($ok || $batch) ? $response : null;
+            }
             $this->invalidateToken($token);
             if ($attempt || !$this->apiEnsureToken()) break;
         }
         return null;
+    }
+
+    // Nur erfolgreiche Leseantworten speichern. Keine zusätzlichen Kameraabrufe beim Öffnen des Formulars.
+    private function rememberFeatureReads(array $requests, array $answers): void
+    {
+        $commands = array_column($requests, 'cmd');
+        $known = array_merge(array_column(self::API_DEFS, 'get'), ['GetPtzPreset', 'GetZoomFocus']);
+        if (!array_intersect($commands, $known)) return;
+
+        $seen = json_decode($this->ReadAttributeString('ApiCache'), true);
+        if (!is_array($seen)) $seen = [];
+        $changed = false;
+        foreach ($answers as $answer) {
+            $cmd = $answer['cmd'] ?? (count($commands) === 1 ? $commands[0] : null);
+            if (!in_array($cmd, $known, true) || !in_array($cmd, $commands, true)) continue;
+            if (($answer['code'] ?? null) !== 0 || ($answer['value']['rspCode'] ?? 200) !== 200) continue;
+            if (!is_array($answer['value'] ?? $answer['initial'] ?? null)) continue;
+            if (($seen[$cmd] ?? 0) < time() - 3600) {
+                $seen[$cmd] = time();
+                $changed = true;
+            }
+        }
+        if ($changed) $this->WriteAttributeString('ApiCache', json_encode($seen));
     }
 
     private function invalidateToken(string $token): void

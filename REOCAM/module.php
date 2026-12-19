@@ -700,9 +700,12 @@ class Reolink extends IPSModuleStrict
                         ['type' => 'CheckBox', 'name' => 'EnableFirmwareVariables', 'caption' => 'Firmware-Variablen'],
                         [
                             'type'    => 'Button',
-                            'caption' => 'API-Version Cache zurücksetzen',
-                            'onClick' => "IPS_RequestAction(\$id, 'ResetApiCache', true); echo 'Cache gelöscht.';"
+                            'caption' => 'API-Cache zurücksetzen',
+                            'onClick' => "IPS_RequestAction(\$id, 'ResetApiCache', true); echo 'Cache gelöscht. Formular erneut öffnen, um die Anzeige zu aktualisieren.';"
                         ],
+                        $this->apiFeatureList(),
+                        ['type' => 'Label', 'caption' => 'Standard = fester Befehl. V20 und Legacy sind alternative Befehle. Offen = Variante noch nicht ermittelt.'],
+                        ['type' => 'Label', 'caption' => 'Bestätigt = erfolgreich gelesen. Gemeldet = Geräteangabe. Unbekannt = bisher kein Nachweis.'],
                     ],
                 ],
                 [
@@ -779,7 +782,7 @@ class Reolink extends IPSModuleStrict
             ],
         ];
 
-        return json_encode($this->enrichFormWithApiSupport($form), JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR);
+        return json_encode($form, JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR);
     }
 
     // ---------------------------
@@ -1220,144 +1223,59 @@ class Reolink extends IPSModuleStrict
     private function apiAbilitySupportsDomain(string $domain, array $ability): bool
     {
         $chn = $ability['abilityChn'][$this->channel()] ?? [];
-        if (!is_array($chn) || !$chn) return true;
+        if (!is_array($chn)) $chn = [];
 
         return match ($domain) {
             'whiteLed'    => (($chn['floodLight']['ver'] ?? 0) > 0) || (($chn['whiteLed']['ver'] ?? 0) > 0),
             'ir'          => (($chn['irLights']['ver'] ?? 0) > 0) || (($chn['led']['ver'] ?? 0) > 0),
-            'email' => (int)($ability['supportEmailEnable']['ver'] ?? $ability['supportEmailEnable'] ?? 1) > 0,
+            'email' => (int)($ability['supportEmailEnable']['ver'] ?? $ability['supportEmailEnable'] ?? 0) > 0,
             'ftp'         => (($chn['ftp']['ver'] ?? 0) > 0),
             'sensitivityMd' => (($chn['alarmMd']['ver'] ?? 0) > 0) || (($chn['md']['ver'] ?? 0) > 0),
-            'sensitivityAi' => true, // GetAiAlarm ist je nach Modell/Firmware nicht sauber in Ability gemeldet
+
             'alarm'       => (($chn['AudioAlarm']['ver'] ?? 0) > 0) || (($chn['audioAlarm']['ver'] ?? 0) > 0),
             'record'      => (($chn['recCfg']['ver'] ?? 0) > 0),
-            'push'        => true, // GetPush/GetPushV20 ist je nach Modell/Firmware nicht sauber in Ability gemeldet
-            'aiCfg'       => true, // nicht hart aus Ability ausblenden: GetAiCfg ist je nach Modell/Firmware unterschiedlich gemeldet
+
+
             'ptz'         => (($chn['ptz']['ver'] ?? 0) > 0),
-            default       => true,
+            default       => false,
         };
     }
 
-    private function getApiSupportFlags(): array
+    private function apiFeatureList(): array
     {
         $ability = $this->apiGetAbilityCached();
-        if (empty($ability)) {
-            return [];
-        }
-
-        $support = [];
-        foreach (self::API_DEFS as $domain => $d) {
-            $prop = $d['prop'] ?? null;
-            if ($prop === null) {
-                continue;
-            }
-
-            $supported = $this->apiAbilitySupportsDomain($domain, $ability);
-            if (!empty($d['versioned']) && in_array($this->apiVersionGet($domain), ['legacy', 'v20'], true)) $supported = true;
-
-            // Mehrere API-Domains können denselben Konfigurationsschalter verwenden,
-            // z.B. EnableApiSensitivity für MD- und AI-Sensitivität.
-            // Dann darf ein späterer Teilbereich den Schalter nicht wieder ausblenden.
-            $support[$prop] = ($support[$prop] ?? false) || $supported;
-        }
-
-        $support['EnableApiPTZ'] = $this->apiAbilitySupportsDomain('ptz', $ability);
-        return $support;
-    }
-
-    private function buildApiFeatureMatrix(): array
-    {
-        $ability = $this->apiGetAbilityCached();
-        if (empty($ability)) {
-            return [];
-        }
-
+        $seen = json_decode($this->ReadAttributeString('ApiCache'), true) ?: [];
+        $features = self::API_DEFS;
+        $features['presets'] = ['label' => 'PTZ / Presets', 'get' => 'GetPtzPreset'];
+        $features['zoom'] = ['label' => 'Zoom / Fokus', 'get' => 'GetZoomFocus'];
         $rows = [];
-        foreach (self::API_DEFS as $domain => $d) {
-            if (!isset($d['label'], $d['prop'])) {
-                continue;
+        foreach ($features as $domain => $def) {
+            $variant = 'Standard';
+            if (!empty($def['versioned'])) {
+                $variant = match ($this->apiVersionGet($domain)) {
+                    'v20' => 'V20', 'legacy' => 'Legacy', default => 'Offen'
+                };
+                $confirmed = $variant !== 'Offen';
+            } else {
+                $confirmed = ($seen[$def['get']] ?? 0) > time() - 86400;
             }
-
-            $supported = $this->apiAbilitySupportsDomain($domain, $ability)
-                || in_array($this->apiVersionGet($domain), ['legacy', 'v20'], true);
-            $ver = '-';
-            if ($supported) {
-                if (!empty($d['versioned'])) {
-                    $probe = $this->apiVersionGet($domain);
-                    $ver = match ($probe) { 'v20' => 'V20', 'legacy' => 'Legacy', default => 'offen' };
-                } else {
-                    $ver = 'Standard';
-                }
-            }
-
+            $reported = $this->apiAbilitySupportsDomain($domain === 'presets' ? 'ptz' : $domain, $ability);
             $rows[] = [
-                'label'     => $d['label'],
-                'supported' => $supported ? 'möglich' : 'unbekannt',
-                'version'   => $supported ? $ver : '-',
+                'label' => $def['label'],
+                'supported' => $confirmed ? 'Bestätigt' : ($reported ? 'Gemeldet' : 'Unbekannt'),
+                'version' => $variant
             ];
         }
-
-        return $rows;
-    }
-
-    private function enrichFormWithApiSupport(array $form): array
-    {
-        $support = $this->getApiSupportFlags();
-        if (empty($support)) {
-            // Noch keine Infos -> nichts ausblenden
-            return $form;
-        }
-
-        if (!isset($form['elements']) || !is_array($form['elements'])) {
-            return $form;
-        }
-
-        foreach ($form['elements'] as &$el) {
-            if (($el['type'] ?? '') !== 'ExpansionPanel') {
-                continue;
-            }
-            if (($el['caption'] ?? '') !== 'API-Funktionen') {
-                continue;
-            }
-            if (!isset($el['items']) || !is_array($el['items'])) {
-                continue;
-            }
-
-            foreach ($el['items'] as &$item) {
-                $name = $item['name'] ?? null;
-                if ($name === null) {
-                    continue;
-                }
-                if (!array_key_exists($name, $support)) {
-                    continue;
-                }
-
-                if (!$support[$name]) {
-                    $item['caption'] .= ' (nicht gemeldet)';
-                }
-
-            }
-            unset($item);
-        }
-        unset($el);
-
-        // Optional: Feature-Matrix anhängen
-        $rows = $this->buildApiFeatureMatrix();
-        if (!empty($rows)) {
-            $form['elements'][] = [
-                'type'    => 'List',
-                'name'    => 'ApiFeatureMatrix',
-                'caption' => 'Erkannte API-Funktionen',
-                'columns' => [
-                    [ 'caption' => 'Funktion',    'name' => 'label',     'width' => '250px' ],
-                    [ 'caption' => 'Erkennung', 'name' => 'supported', 'width' => '100px' ],
-                    [ 'caption' => 'Version',     'name' => 'version',   'width' => '100px' ],
-                ],
-                'values'  => $rows,
-            ];
-        }
-
-        return $form;
+        return [
+            'type' => 'List', 'name' => 'ApiFeatureMatrix', 'caption' => 'Erkannte API-Funktionen',
+            'rowCount' => count($rows),
+            'columns' => [
+                ['caption' => 'Funktion', 'name' => 'label', 'width' => '220px'],
+                ['caption' => 'Erkennung', 'name' => 'supported', 'width' => '120px'],
+                ['caption' => 'Befehlsvariante', 'name' => 'version', 'width' => '150px']
+            ],
+            'values' => $rows
+        ];
     }
 
     private function getLocalIPv4(string $probe='8.8.8.8:53'): string {
