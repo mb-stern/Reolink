@@ -112,7 +112,7 @@ class ReolinkDeviceSearch extends IPSModuleStrict
                 continue;
             }
             if (!$matches) {
-                $rows[] = $this->newRow($device, 0, $device['name'], $device['nvr'] ? 'NVR' : 'LAN-Gerät');
+                $rows[] = $this->newRow($device, 0, $device['name'], $device['nvr'] ? 'NVR' : 'Gerät');
                 continue;
             }
             $configured = [];
@@ -158,14 +158,14 @@ class ReolinkDeviceSearch extends IPSModuleStrict
     {
         return ['name' => $saved['name'], 'address' => $ip, 'instanceID' => $id, 'state' => $state,
             'kind' => 'Kamera',
-            'connection' => $saved['nvr'] ? sprintf('Über NVR %s · Kanal %02d', $ip, $saved['channel'] + 1) : 'Direkt im LAN',
+            'connection' => $saved['nvr'] ? sprintf('Über NVR %s · Kanal %02d', $ip, $saved['channel'] + 1) : 'Direkt',
             'create' => ['moduleID' => self::CAMERA, 'configuration' => ['CameraIP' => $saved['ip']]]];
     }
 
     private function newRow(array $device, int $channel, string $name, string $kind): array
     {
         return ['name' => $name, 'address' => $device['ip'], 'kind' => $kind, 'instanceID' => 0,
-            'connection' => $kind === 'Kamera' ? sprintf('Über NVR %s · Kanal %02d', $device['ip'], $channel + 1) : 'Direkt im LAN',
+            'connection' => $kind === 'Kamera' ? sprintf('Über NVR %s · Kanal %02d', $device['ip'], $channel + 1) : 'Direkt',
             'state' => 'Neu · Zugangsdaten ergänzen',
             'create' => ['moduleID' => self::CAMERA, 'configuration' => [
                 'CameraIP' => $device['ip'], 'DiscoveryKey' => $device['key'],

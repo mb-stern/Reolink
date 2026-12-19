@@ -194,11 +194,13 @@ assert($parse($packet, '192.0.2.8') === null && $parse(substr($packet, 0, 200), 
 $macCam = $parse(substr_replace($packet, str_repeat("\0", 32), 228, 32), $ip);
 assert($macCam && $macCam['key'] !== $cam['key']);
 $rows = $rowsFor([$ip=>$cam], []);
+assert($rows[0]['connection'] === 'Direkt');
 assert($rows[0]['create']['configuration']['CameraIP'] === $ip && !$rows[0]['create']['configuration']['ExperimentalNvr']);
 assert(!str_contains(json_encode($rows), 'ABCDEF1234567890') && !str_contains(json_encode($rows), 'Password'));
 $saved = $cam + ['channel'=>0,'channels'=>[]];
 $saved['ip'] = '192.0.2.9';
 $rows = $rowsFor([$ip=>$cam], [42=>$saved]);
+assert($rows[0]['connection'] === 'Direkt');
 assert(count($rows) === 1 && $rows[0]['instanceID'] === 42 && str_contains($rows[0]['state'], 'IP geändert'));
 assert($rows[0]['create']['configuration']['CameraIP'] === '192.0.2.9');
 $dup = $rowsFor([$ip=>$cam, '192.0.2.8'=>$cam], []);
