@@ -45,7 +45,12 @@ $v4->p['ApiSelection']=json_encode(array_map(static fn($key)=>['option'=>$key,'a
 assert(!$invoke4('selected','EnableApiFTP') && $v4->p['EnableApiFTP']);
 assert(isset($invoke4('disabledOptions',$invoke4('managedOptions'))['EnableApiFTP']));
 $invoke4('configureExtras',[]);
+assert($videoName==='Video aufzeichnen');
+$videoName='Eingang aufnehmen';
+$invoke4('configureExtras',[]);
+assert($videoName==='Eingang aufnehmen');
 $html=$values['LocalVideo'];
+assert(!str_contains($html,'<h1>') && str_contains($html,'object-fit:contain') && str_contains($html,'height:100dvh'));
 assert(str_contains($html,'/proxy/45678') && str_contains($html,'captureStream'));
 assert(!str_contains($html,'getDisplayMedia') && !str_contains($html,'Video öffnen'));
 assert(!str_contains($html,'rtsp://') && !str_contains($html,'camera.local'));

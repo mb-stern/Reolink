@@ -28,7 +28,7 @@ trait ReolinkExtras
         'Battery'=>['Akku','Ladestand in Prozent','Nur verfügbar, wenn das Gerät Batteriedaten über die API bereitstellt.'],
         'ChannelInfo'=>['NVR-Kamera','Modell, Hardware und Firmware','Fragt die Daten der angeschlossenen Kamera über den gewählten NVR-Kanal ab.'],
         'Guard'=>['PTZ-Rückkehr','Zur Ruheposition zurückkehren','Aktiviert die automatische Rückkehr zu einer in Reolink gespeicherten Position. Die Position wird nicht überschrieben.'],
-        'LocalVideo'=>['Video am Visu-PC','Livebild ansehen und Clips lokal speichern','Livebild direkt über Symcon. Start und Stopp speichern einen WebM-Clip ohne Ton im gewählten Ordner oder als Browser-Download.']
+        'LocalVideo'=>['Video aufzeichnen','Livebild ansehen und Clips lokal speichern','Livebild direkt über Symcon. Start und Stopp speichern einen WebM-Clip ohne Ton im gewählten Ordner oder als Browser-Download.']
     ];
 
     // Read command, result node, field, write command, variable type.
@@ -172,7 +172,11 @@ trait ReolinkExtras
             if (isset($disabled[$key])) $this->UnregisterVariableIfExists($key);
         }
         if ($this->selected('LocalVideo')) {
-            $this->RegisterVariableString('LocalVideo','Video am Visu-PC','~HTMLBox',125);
+            $this->RegisterVariableString('LocalVideo','Video aufzeichnen','~HTMLBox',125);
+            $videoId = $this->GetIDForIdent('LocalVideo');
+            if ($videoId && IPS_GetName($videoId) === 'Video am Visu-PC') {
+                IPS_SetName($videoId, 'Video aufzeichnen');
+            }
             $key = $this->ReadAttributeString('VideoReadKey');
             if ($key === '') {
                 $key = bin2hex(random_bytes(32));

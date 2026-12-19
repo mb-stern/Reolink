@@ -144,7 +144,7 @@ Vor jedem Neustart muss die Kamera über die API erreichbar sein und sich als Di
 
 **Manuelle Aufnahme** benötigt eine geeignete SD-Karte oder Speicher im Rekorder. Symcon sendet nur den Steuerbefehl. Die getrennten Einstellungen für Schnappschüsse und Bildarchive belegen weiterhin Speicher auf dem Symcon-Server, wenn sie eingeschaltet sind.
 
-**Video am Visu-PC** lädt das Livebild der Instanz beim Öffnen automatisch. Der Recorder versucht den H.264-Stream über den WebFront-Proxy der aktuellen Visualisierung. Ist er dort nicht verfügbar, zeigt „Live · Einzelbilder“ eine langsamere Bildfolge vom gewählten Kamerakanal über Symcon an. Jede JPEG-Abfrage verwendet den eigenen Leseschlüssel der Instanz. Die Kamera-Zugangsdaten bleiben in Symcon. Das Laden der Einzelbilder verursacht zusätzliche Kamera- und Netzwerklast.
+**Video aufzeichnen** lädt das Livebild der Instanz beim Öffnen automatisch. Der Recorder versucht den H.264-Stream über den WebFront-Proxy der aktuellen Visualisierung. Ist er dort nicht verfügbar, zeigt „Live · Einzelbilder“ eine langsamere Bildfolge vom gewählten Kamerakanal über Symcon an. Jede JPEG-Abfrage verwendet den eigenen Leseschlüssel der Instanz. Die Kamera-Zugangsdaten bleiben in Symcon. Das Laden der Einzelbilder verursacht zusätzliche Kamera- und Netzwerklast.
 
 1. Die Kachel öffnen und auf das Livebild warten. Bei HTTPS in Chrome oder Edge optional **Zielordner wählen** und Schreibzugriff erlauben.
 2. **Start** drücken und die Ansicht bis zum Ende der Aufnahme geöffnet lassen. **Stopp** schliesst den WebM-Clip ohne Ton ab. Weitere Clips können im selben Ordner gespeichert werden.
