@@ -7,6 +7,7 @@ trait ReolinkRuntime
         $this->RegisterPropertyString('DiscoveryKey', '');
         $this->RegisterAttributeString('DiscoveryChannelCache', '{}');
         $this->RegisterPropertyBoolean('ExperimentalNvr', false);
+        $this->RegisterPropertyBoolean('EnableNvrWrites', false);
         $this->RegisterPropertyInteger('Channel', 0);
         $this->RegisterPropertyBoolean('VerifyTLS', false);
         $this->RegisterPropertyString('WebhookSecret', '');
@@ -169,7 +170,7 @@ trait ReolinkRuntime
     {
         if ($ptz) {
             $key = $this->ReadAttributeString('PtzKey');
-            return !$this->ReadPropertyBoolean('ExperimentalNvr') && $this->ReadPropertyBoolean('EnableApiPTZ') && $key !== ''
+            return $this->ReadPropertyBoolean('EnableApiPTZ') && $key !== ''
                 && ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST'
                 && hash_equals($key, $_SERVER['HTTP_X_REOLINK_PTZ'] ?? '');
         }

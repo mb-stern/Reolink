@@ -24,6 +24,9 @@ function IPS_GetKernelRunlevel() { return KR_READY; }
 function IPS_SemaphoreEnter($name, $timeout) { return true; }
 function IPS_SemaphoreLeave($name) {}
 function GetValue($id) { global $values; return $values[$id === 42 ? 'Person' : $id] ?? false; }
+function IPS_GetVariable($id) { global $actions; return ['VariableAction'=>$actions[$id] ?? 0]; }
+function IPS_GetObject($id) { global $hidden; return ['ObjectIsHidden'=>$hidden[$id] ?? false]; }
+function IPS_SetHidden($id, $state) { global $hidden; $hidden[$id] = $state; }
 class IPSModuleStrict
 {
     public $InstanceID = 12345, $a = [], $p = [], $t = [], $debug = [], $fields = [], $timers = [];
@@ -37,8 +40,10 @@ class IPSModuleStrict
         elseif ($method === 'RegisterTimer') $this->timers[$name] = $args[2];
         elseif (!in_array($method, ['RegisterMessage','RegisterHook','RegisterVariableInteger','RegisterVariableBoolean'])) throw new Exception($method);
     }
+    public function EnableAction($ident) { global $actions; $actions[$ident] = $this->InstanceID; }
+    public function DisableAction($ident) { global $actions; $actions[$ident] = 0; }
     public function GetStatus() { return 102; }
-    public function GetIDForIdent($k) { if ($k === 'Person') return 42; return in_array($k, ['Person','ApiLastSuccess','ApiOnline','ApiErrors','ApiLatency','KameraOnline','IRLights','WhiteLed']) ? $k : false; }
+    public function GetIDForIdent($k) { if ($k === 'Person') return 42; return in_array($k, ['Person','ApiLastSuccess','ApiOnline','ApiErrors','ApiLatency','KameraOnline','IRLights','WhiteLed','NvrPush','NvrFTP','NvrRecord','NvrEmail','EmailNotify','FTPEnabled','PushNotify','RecEnabled','EmailInterval','EmailContent','SirenEnabled']) ? $k : false; }
     public function SetTimerInterval($k, $v) { assert(isset($this->timers[$k])); $this->t[$k] = $v; }
     public function SendDebug($k, $msg, $f) { $this->debug[] = $msg; }
     public function LogMessage($msg, $f) { $this->debug[] = $msg; }
@@ -92,7 +97,9 @@ $r->p['Channel'] = 2;
 assert($call('channel') === 0);
 $r->p['ExperimentalNvr'] = true;
 $call('configureRuntime');
-assert(!$call('authorizedHook', true) && $r->a['ApiToken'] === '');
+assert($call('authorizedHook', true) && $r->a['ApiToken'] === '');
+assert(in_array('PTZ', $call('buildApiPollingQueue'), true));
+assert(!$r->p['EnableNvrWrites']);
 $queue = [$login, ['cmd'=>'GetChannelstatus', 'code'=>0, 'value'=>['status'=>[
     ['channel'=>2, 'name'=>'Garten', 'online'=>1], ['channel'=>5, 'name'=>'Hof', 'online'=>0], ['channel'=>-1]
 ]]]];
@@ -120,6 +127,7 @@ $r->RequestAction('ScanNvr', '192.0.2.15');
 assert(!$queue);
 $queue = [['cmd'=>'GetChannelstatus','code'=>0,'value'=>['status'=>[['channel'=>2,'name'=>'Garten','online'=>1]]]]];
 $form = $r->GetConfigurationForm();
+assert(str_contains($form, 'EnableNvrWrites'));
 assert(str_contains($form, 'Garten') && !$queue);
 $elements = json_decode($form, true, 512, JSON_THROW_ON_ERROR)['elements'];
 assert(!in_array('ApiFeatureMatrix', array_column($elements, 'name'), true));
@@ -136,6 +144,7 @@ assert($list['rowCount'] === count($rows) && !str_contains($form, 'nicht gemelde
 foreach (['ExperimentalNvr','FindLan','FindDevices','DiscoveredDevice','ShowNvr','ONVIF'] as $removed) assert(!str_contains($form, $removed));
 $r->p['ExperimentalNvr'] = false;
 $directForm = $r->GetConfigurationForm();
+assert(!str_contains($directForm, 'EnableNvrWrites'));
 assert(str_contains($directForm, 'Kamera-IP') && !str_contains($directForm, 'ScanNvr') && !str_contains($directForm, 'ExperimentalNvr'));
 $r->p['ExperimentalNvr'] = true;
 $r->ResetApiCache();
@@ -145,6 +154,65 @@ assert($cleared['IR-Beleuchtung']['supported'] === 'Unbekannt' && $cleared['E-Ma
 assert(isset(json_decode($form, true, 512, JSON_THROW_ON_ERROR)['elements']));
 foreach (['ScanNvr','RLN8-410','ApiFeatureMatrix','WebhookSecret','VerifyTLS'] as $key) assert(str_contains($form, $key));
 assert(!str_contains($form, $r->a['PtzKey']) && !str_contains(implode($r->debug), 'SECRET'));
+// Isolate channel writes even when the NVR reports a different master state.
+$success = ['code'=>0,'value'=>['rspCode'=>200]];
+$call('registerRecorderSwitches');
+assert($hidden['NvrPush'] && !$actions['NvrPush']);
+$call('configureCameraAction','IRLights');
+assert($actions['IRLights'] === $r->InstanceID);
+foreach (['push'=>['Push','PushNotify','NvrPush'], 'record'=>['Rec','RecEnabled','NvrRecord'],
+          'ftp'=>['Ftp','FTPEnabled','NvrFTP'], 'email'=>['Email','EmailNotify','NvrEmail']] as $domain=>[$key,$local,$global]) {
+    $call('apiVersionSet', $domain, 'v20');
+    $current = ['code'=>0, 'value'=>[$key=>['enable'=>1,'scheduleEnable'=>0,'schedule'=>['channel'=>2]]]];
+    assert($call('nvrChannelValue', $domain, $current['value'][$key]) === false);
+    $call('apiUpdateMappedFeature', $domain, 'test', $current['value'][$key]);
+    assert(GetValue($global) && !GetValue($local) && !$hidden[$global]);
+    assert(!$actions[$global] && $actions[$local] === $r->InstanceID);
+    $queue = [$current, $success];
+    $r->RequestAction($local, true);
+    assert(!$queue && end($calls)[0]['cmd'] === 'Set'.$key.'V20');
+    assert(end($calls)[0]['param'] === [$key=>['schedule'=>['channel'=>2], 'scheduleEnable'=>1]]);
+    $r->RequestAction($global, false); // opt-in off: no request
+    $r->p['EnableNvrWrites'] = true;
+    $call('apiUpdateMappedFeature', $domain, 'test', $current['value'][$key]);
+    assert($actions[$global] === $r->InstanceID);
+    $queue = [$current, $success];
+    $r->RequestAction($global, false);
+    assert(!$queue && end($calls)[0]['param'] === [$key=>['enable'=>0]]);
+    $r->p['EnableNvrWrites'] = false;
+    $call('apiUpdateMappedFeature', $domain, 'test', ['enable'=>1]);
+    assert(!$actions[$global] && !$actions[$local]);
+    foreach ([['enable'=>1], ['schedule'=>['channel'=>3], 'scheduleEnable'=>1]] as $invalid) {
+        $queue = [['code'=>0, 'value'=>[$key=>$invalid]]];
+        assert(!$call('writeNvrSchedule', $domain, $local, false) && !$queue);
+    }
+    $call('apiVersionSet', $domain, 'legacy');
+    $queue = [['code'=>0,'value'=>[$key=>['schedule'=>['channel'=>2,'enable'=>0]]]], $success];
+    assert($call('writeNvrSchedule', $domain, $local, true));
+    assert(end($calls)[0]['param'] === [$key=>['schedule'=>['channel'=>2,'enable'=>1]]]);
+}
+$call('apiVersionSet','alarm','v20');
+$queue = [['code'=>0,'value'=>['Audio'=>['enable'=>0,'schedule'=>['channel'=>2]]]],$success];
+assert($call('writeNvrSchedule','alarm','SirenEnabled',true));
+assert(end($calls)[0]['param'] === ['Audio'=>['schedule'=>['channel'=>2],'enable'=>1]]);
+assert(!$call('writeNvrSchedule','email','EmailInterval',60));
+$r->p['EnableNvrWrites'] = true;
+$call('apiVersionSet','email','v20');
+$queue = [['code'=>0,'value'=>['Email'=>['interval'=>'5 Minutes']]],$success];
+assert($call('writeNvrSchedule','email','EmailInterval',60));
+assert(end($calls)[0]['param'] === ['Email'=>['interval'=>'1 Minute']]);
+$r->p['EnableNvrWrites'] = false;
+foreach (['SetIrLights'=>'IrLights','SetWhiteLed'=>'WhiteLed','SetMdAlarm'=>'MdAlarm','SetAlarm'=>'Alarm',
+          'SetAiAlarm'=>'','SetAiCfg'=>'','AudioAlarmPlay'=>'','PtzCtrl'=>'','SetPtzPreset'=>'PtzPreset','StartZoomFocus'=>'ZoomFocus'] as $cmd=>$wrapper) {
+    $params = ['channel'=>0];
+    $queue = [$success];
+    assert($call('apiCall', [['cmd'=>$cmd,'param'=>$wrapper ? [$wrapper=>$params] : $params]]) !== null);
+    $sent = end($calls)[0]['param'];
+    assert(($wrapper ? $sent[$wrapper] : $sent)['channel'] === 2);
+    assert($call('apiCall', [['cmd'=>$cmd,'param'=>['enable'=>1]]]) === null);
+}
+assert($call('apiCall', [['cmd'=>'SetPushV20','param'=>['Push'=>['enable'=>1]]]]) === null);
+assert($call('apiCall', [['cmd'=>'SetOther','param'=>['channel'=>2]]]) === null);
 // A mismatched camera must not update the selected channel.
 $queue = [['code'=>0, 'value'=>['channel'=>1]]];
 assert($call('apiCall', [['cmd'=>'GetAiState', 'param'=>['channel'=>0]]]) === null);

@@ -111,7 +111,6 @@ trait ReolinkApi
     {
         $queue = [];
         foreach (self::API_POLL_MAP as $task => $cfg) {
-            if ($task === 'PTZ' && $this->ReadPropertyBoolean('ExperimentalNvr')) continue;
             if ($this->ReadPropertyBoolean($cfg['property'])) {
                 $queue[] = $task;
             }
@@ -289,27 +288,22 @@ trait ReolinkApi
             && time() < $this->ReadAttributeInteger("ApiTokenExpiresAt");
     }
 
-    private function apiCall(array $cmdPayload, string $topic = 'API', bool $suppressError = false): ?array
+    private function apiCall(array $cmdPayload, string $topic = 'API', bool $suppressError = false, bool $recorderWide = false): ?array
     {
         if (!$this->isActive()) {
             return null;
         }
-        if ($this->ReadPropertyBoolean('ExperimentalNvr')) {
-            foreach ($cmdPayload as $command) {
-                if (!str_starts_with($command['cmd'] ?? '', 'Get')) {
-                    $this->dbg('NVR', 'Schreibzugriff im experimentellen Modus gesperrt');
-                    return null;
-                }
-            }
-        }
-        if (!$this->apiEnsureToken()) {
-            return null;
-        }
-
+        $nvr = $this->ReadPropertyBoolean('ExperimentalNvr');
+        if ($recorderWide && (!$nvr || count($cmdPayload) !== 1)) return null;
         foreach ($cmdPayload as &$request) {
             if (is_array($request['param'] ?? null)) $this->applyChannel($request['param']);
+            if ($nvr && !$this->nvrCommandAllowed($request, $recorderWide)) {
+                $this->dbg('NVR', 'Befehl ohne eindeutigen Geltungsbereich gesperrt', $request['cmd'] ?? '');
+                return null;
+            }
         }
         unset($request);
+        if (!$this->apiEnsureToken()) return null;
         for ($attempt = 0; $attempt < 2; $attempt++) {
             $token = $this->ReadAttributeString('ApiToken');
             $url = $this->apiBase() . '/api.cgi?token=' . rawurlencode($token);
@@ -324,7 +318,14 @@ trait ReolinkApi
             }
             if ($this->ReadPropertyBoolean('ExperimentalNvr')) {
                 foreach ($response ?? [] as $item) {
-                    if (isset($item['value']['channel']) && (int)$item['value']['channel'] !== $this->channel()) {
+                    $value = $item['value'] ?? [];
+                    $channels = [$value['channel'] ?? null];
+                    foreach (['Email','Push','Ftp','Rec','Audio','IrLights','WhiteLed','MdAlarm','Alarm','AiAlarm','ZoomFocus','PtzPreset'] as $key) {
+                        $channels[] = $value[$key]['channel'] ?? null;
+                        $channels[] = $value[$key]['schedule']['channel'] ?? null;
+                    }
+                    foreach ($channels as $returned) {
+                        if ($returned === null || in_array($returned, [$this->channel(), (string)$this->channel()], true)) continue;
                         $this->recordApi($start, false, true);
                         return null;
                     }
@@ -708,6 +709,10 @@ trait ReolinkApi
             return false;
         }
 
+        if ($this->ReadPropertyBoolean('ExperimentalNvr') && (isset(self::NVR_SWITCHES[$domain]) || $domain === 'alarm')) {
+            $this->updateNvrSchedule($domain, $node);
+            return true;
+        }
         foreach ($map as $ident => $cfg) {
             $raw = $this->apiFirstMappedValue($node, $cfg);
             if ($raw === null) {
@@ -727,6 +732,9 @@ trait ReolinkApi
 
     private function apiWriteMappedValue(string $domain, string $ident, mixed $value, string $topic = ''): bool
     {
+        if ($this->ReadPropertyBoolean('ExperimentalNvr') && (isset(self::NVR_SWITCHES[$domain]) || $domain === 'alarm')) {
+            return $this->writeNvrSchedule($domain, $ident, $value);
+        }
         $cfg = self::API_WRITE_MAP[$domain][$ident] ?? null;
         if (!is_array($cfg)) {
             return false;

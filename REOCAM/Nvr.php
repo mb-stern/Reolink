@@ -1,0 +1,159 @@
+<?php
+
+trait ReolinkNvr
+{
+    // V20 uses separate master switches and per-channel scheduleEnable fields.
+    private const NVR_SWITCHES = [
+        'email'  => ['EmailNotify', 'NvrEmail', 'E-Mail'],
+        'push'   => ['PushNotify', 'NvrPush', 'Push'],
+        'ftp'    => ['FTPEnabled', 'NvrFTP', 'FTP'],
+        'record' => ['RecEnabled', 'NvrRecord', 'Aufzeichnung']
+    ];
+
+    private function recorderForm(): array
+    {
+        if (!$this->ReadPropertyBoolean('ExperimentalNvr')) return [];
+        return [[
+            'type' => 'ExpansionPanel', 'caption' => 'Rekorder · alle Kanäle',
+            'items' => [
+                ['type' => 'Label', 'caption' => 'Die Kameraschalter steuern nur den gewählten Kanal. Ein ausgeschalteter Hauptschalter kann alle Kanäle blockieren.'],
+                ['type' => 'CheckBox', 'name' => 'EnableNvrWrites', 'caption' => 'Rekorderweite Änderungen über diese Instanz erlauben'],
+                ['type' => 'Label', 'caption' => 'Gilt für NVR-Hauptschalter, E-Mail-Intervall und E-Mail-Inhalt. Nur in einer Instanz je Rekorder freigeben.'],
+                ['type' => 'CheckBox', 'name' => 'EnableFirmwareVariables', 'caption' => 'Firmware des Rekorders anzeigen']
+            ]
+        ]];
+    }
+
+    private function registerRecorderSwitches(): void
+    {
+        foreach (self::NVR_SWITCHES as $domain => [$local, $global, $title]) {
+            if (!$this->ReadPropertyBoolean('ExperimentalNvr') || !$this->ReadPropertyBoolean(self::API_DEFS[$domain]['prop'])) {
+                $this->UnregisterVariableIfExists($global);
+                continue;
+            }
+            $this->RegisterVariableBoolean($global, 'NVR · ' . $title . ' (alle Kanäle)', '~Switch', 100);
+            $this->DisableAction($global);
+            IPS_SetHidden($this->GetIDForIdent($global), true);
+        }
+    }
+
+    private function nvrChannelValue(string $domain, array $node): ?bool
+    {
+        $schedule = $node['schedule'] ?? null;
+        if (!is_array($schedule) || !in_array($schedule['channel'] ?? null, [$this->channel(), (string)$this->channel()], true)) return null;
+        $raw = match ($this->apiVersionGet($domain)) {
+            'v20' => $domain === 'alarm' ? ($node['enable'] ?? null) : ($node['scheduleEnable'] ?? null),
+            'legacy' => $schedule['enable'] ?? null,
+            default => null
+        };
+        return in_array($raw, [0, 1, '0', '1', false, true], true) ? (bool)$raw : null;
+    }
+
+    private function setNvrControl(string $ident, bool $supported, bool $global): void
+    {
+        $id = @$this->GetIDForIdent($ident);
+        if (!$id) return;
+        $enabled = $supported && (!$global || $this->ReadPropertyBoolean('EnableNvrWrites'));
+        $var = IPS_GetVariable($id);
+        if (($var['VariableAction'] === $this->InstanceID) !== $enabled) {
+            if ($enabled) $this->EnableAction($ident);
+            else $this->DisableAction($ident);
+        }
+        if ($global && IPS_GetObject($id)['ObjectIsHidden'] !== !$supported) IPS_SetHidden($id, !$supported);
+    }
+
+    private function updateNvrSchedule(string $domain, array $node): void
+    {
+        $local = self::NVR_SWITCHES[$domain][0] ?? 'SirenEnabled';
+        $state = $this->nvrChannelValue($domain, $node);
+        $this->setNvrControl($local, $state !== null, false);
+        if ($state !== null) $this->SetValueIfChanged($local, $state);
+        if ($domain === 'alarm') return;
+
+        $global = self::NVR_SWITCHES[$domain][1];
+        $master = $this->apiVersionGet($domain) === 'v20' && in_array($node['enable'] ?? null, [0,1,'0','1',false,true], true);
+        $this->setNvrControl($global, $master, true);
+        if ($master) $this->SetValueIfChanged($global, (bool)$node['enable']);
+        if ($domain === 'email') {
+            foreach (['EmailInterval', 'EmailContent'] as $ident) {
+                $cfg = self::API_READ_MAP['email'][$ident];
+                $raw = $this->apiFirstMappedValue($node, $cfg);
+                $value = $raw === null ? null : $this->apiConvertReadValue($raw, $cfg['type']);
+                $this->setNvrControl($ident, $value !== null, true);
+                if ($value !== null) $this->SetValueIfChanged($ident, $value);
+            }
+        }
+    }
+
+    private function writeNvrSchedule(string $domain, string $ident, mixed $value): bool
+    {
+        $local = self::NVR_SWITCHES[$domain][0] ?? 'SirenEnabled';
+        $global = $ident !== $local;
+        if (!$this->ReadPropertyBoolean(self::API_DEFS[$domain]['prop'])) return false;
+        if ($global && !$this->ReadPropertyBoolean('EnableNvrWrites')) return false;
+        // Never derive a write from factory defaults or a cached value.
+        $response = $this->apiFeatureGet($domain, 'NVR-CHECK');
+        $name = self::API_DEFS[$domain]['node'];
+        $node = $response[0]['value'][$name] ?? null;
+        if (!is_array($node)) return false;
+        $v20 = $this->apiVersionGet($domain) === 'v20';
+        if (!$global) {
+            if ($this->nvrChannelValue($domain, $node) === null) return false;
+            $data = ['schedule' => ['channel' => $this->channel()]];
+            if (!$v20) $data['schedule']['enable'] = (int)(bool)$value;
+            else $data[$domain === 'alarm' ? 'enable' : 'scheduleEnable'] = (int)(bool)$value;
+        } elseif ($ident === (self::NVR_SWITCHES[$domain][1] ?? null) && $v20 && isset($node['enable'])) {
+            $data = ['enable' => (int)(bool)$value];
+        } elseif ($domain === 'email' && $ident === 'EmailInterval' && (isset($node['interval']) || isset($node['intervalSec']))) {
+            $interval = $this->IntervalSecondsToString((int)$value);
+            if ($interval === null) return false;
+            $data = isset($node['interval']) ? ['interval' => $interval] : ['intervalSec' => (int)$value];
+        } elseif ($domain === 'email' && $ident === 'EmailContent') {
+            if (isset($node['textType'], $node['attachmentType'])) $index = 0;
+            elseif (isset($node['attachment'])) $index = 1;
+            else return false;
+            $data = $this->apiWriteEmailContentPayloads((int)$value)[$index];
+            unset($data['channel']);
+        } else {
+            return false;
+        }
+        $def = self::API_DEFS[$domain];
+        $cmd = $def[$v20 ? 'setV20' : 'setLegacy'];
+        $result = $this->apiCall([['cmd' => $cmd, 'action' => $def['actionSet'], 'param' => [$name => $data]]],
+            $global ? 'NVR-MASTER' : 'NVR-CHANNEL', false, $global);
+        return $result !== null;
+    }
+
+    private function nvrCommandAllowed(array $request, bool $global): bool
+    {
+        $cmd = $request['cmd'] ?? '';
+        if (str_starts_with($cmd, 'Get')) return !$global;
+        $param = $request['param'] ?? [];
+        if (!$param || !is_array($param)) return false;
+        foreach (['email','push','ftp','record','alarm'] as $domain) {
+            $def = self::API_DEFS[$domain];
+            if ($cmd !== $def['setV20'] && $cmd !== $def['setLegacy']) continue;
+            $node = $param[$def['node']] ?? null;
+            if (!is_array($node) || count($param) !== 1) return false;
+            if ($global) {
+                if (!$this->ReadPropertyBoolean('EnableNvrWrites') || $domain === 'alarm') return false;
+                if (array_keys($node) === ['enable']) return $cmd === $def['setV20'];
+                return $domain === 'email' && in_array(array_keys($node), [['interval'], ['intervalSec'], ['textType','attachmentType'], ['attachment']], true);
+            }
+            if (($node['schedule']['channel'] ?? null) !== $this->channel()) return false;
+            if ($cmd === $def['setLegacy']) return count($node) === 1 && isset($node['schedule']['enable']);
+            return count($node) === 2 && isset($node[$domain === 'alarm' ? 'enable' : 'scheduleEnable']);
+        }
+        if ($global) return false;
+        $body = match ($cmd) {
+            'SetWhiteLed' => $param['WhiteLed'] ?? [],
+            'SetIrLights' => $param['IrLights'] ?? [],
+            'SetMdAlarm' => $param['MdAlarm'] ?? [],
+            'SetAlarm' => $param['Alarm'] ?? [],
+            'SetAiAlarm', 'SetAiCfg', 'AudioAlarmPlay' => $param,
+            'PtzCtrl', 'PtzPreset', 'SetPtzPreset', 'StartZoomFocus' => $param['PtzCtrl'] ?? $param['PtzPreset'] ?? $param['ZoomFocus'] ?? $param,
+            default => []
+        };
+        return ($body['channel'] ?? null) === $this->channel();
+    }
+}

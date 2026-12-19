@@ -137,7 +137,21 @@ Ein Netzwerk-Videorekorder (NVR) stellt die angeschlossenen Kameras über seine 
 | 02 | 1 | Preview_02_sub |
 | 03 | 2 | Preview_03_sub |
 
-Der NVR-Modus erlaubt Lesezugriffe, Livebild, Snapshots und KI-Polling. Er blockiert Kamera-Schreibbefehle und PTZ. Geräteinformationen, Firmware und Erreichbarkeit beziehen sich auf den Rekorder. Auch einzelne Einstellungen wie Push können für das ganze Gerät gelten. Der Kanalstatus im Suchergebnis gilt für den Zeitpunkt der Suche. Alarm-Webhooks im NVR-Modus benötigen eine passende, nullbasierte Kanalnummer in `alarm.channel` oder `channel`. Bei fehlender Kanalnummer Polling verwenden. Bereits konfigurierte lokale Symcon-Automationen können weiterhin auf Erkennungen reagieren.
+### Kamerakanal und Rekorder getrennt bedienen
+
+Unter **API-Funktionen** die gewünschten Kamerafunktionen einschalten. Die Instanz verwendet den gespeicherten Kanal auch für Schreibbefehle. Verfügbarkeit und Rechte hängen von Kamera, Firmware und NVR-Benutzer ab. Die Schreibfunktionen wurden mit simulierten Antworten getestet, ein Praxistest am Rekorder steht aus.
+
+| Bereich | Wirkung |
+|---|---|
+| Kamera | IR, Weisslicht, Bewegungserkennung, KI-Empfindlichkeit, Erkennungsbereich, Auto-Tracking, Sirene und PTZ mit Zoom und Presets beziehen sich auf den ausgewählten Kanal. |
+| Zeitpläne | Push, E-Mail, FTP und Aufnahme schalten den Zeitplan des Kanals. Die Schalter werden erst nach einer passenden API-Antwort bedienbar. Eine ausgeschaltete Hauptfunktion kann den aktiven Kanal übersteuern. |
+| Rekorder · alle Kanäle | Die mit „NVR“ bezeichneten Hauptschalter sowie E-Mail-Intervall und -Inhalt betreffen den gesamten Rekorder. Geräteinformationen und Firmware beziehen sich auf den NVR. |
+
+**Rekorderweite Änderungen** sind standardmässig gesperrt. Bei Bedarf die Freigabe unter **Rekorder · alle Kanäle** in einer Instanz dieses Rekorders einschalten und übernehmen. Die Freigabe ändert selbst keine Geräteeinstellung. Schalter erscheinen nach erfolgreicher Abfrage der jeweiligen Funktion. Andere Instanzen aktualisieren ihren Stand im nächsten Abfragezyklus.
+
+Das Modul unterscheidet bei V20 zwischen dem Hauptschalter `enable` und dem Kanalwert `scheduleEnable` mit `schedule.channel`. Bei älteren Varianten wird `schedule.enable` verwendet. Meldet die Firmware keinen passenden Kanalwert, bleibt der Kanalschalter gesperrt. Der Hauptschalter dient nie als Ersatz.
+
+Der Kanalstatus im Suchergebnis gilt für den Zeitpunkt der Suche. Alarm-Webhooks im NVR-Modus benötigen eine passende, nullbasierte Kanalnummer in `alarm.channel` oder `channel`. Bei fehlender Kanalnummer Polling verwenden. Bereits konfigurierte lokale Symcon-Automationen können weiterhin auf Erkennungen reagieren.
 
 ### Sicherheit und Intervalle
 
@@ -252,7 +266,7 @@ Die Boolean-Variable **Bewegungsmelder aktiv** ist nur eine Statusanzeige. Sie z
 
 ### Version 3.3 (development)
 
-- Experimentelle, lesende NVR-Kanalsuche und Kanalwahl
+- Experimentelle NVR-Kanalsuche, kamerabezogene Steuerung und getrennt freigebbare Rekordereinstellungen
 - API-Diagnose, gebündelte Abfragen, Geräteerkennung und konfigurierbare Ereignistimer
 - Getrennte Webhook- und PTZ-Authentifizierung, optionale TLS-Prüfung und Token für Snapshots
 - PHP-Tests mit simulierten Antworten und aufgeteilte Moduldateien

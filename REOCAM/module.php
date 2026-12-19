@@ -2,6 +2,7 @@
 
 require_once __DIR__ . '/MotionLighting.php';
 require_once __DIR__ . '/Runtime.php';
+require_once __DIR__ . '/Nvr.php';
 require_once __DIR__ . '/Media.php';
 require_once __DIR__ . '/Api.php';
 require_once __DIR__ . '/Ptz.php';
@@ -9,7 +10,7 @@ require_once __DIR__ . '/Ptz.php';
 class Reolink extends IPSModuleStrict
 {
     use ReolinkMotionLighting;
-    use ReolinkRuntime, ReolinkMedia, ReolinkApi, ReolinkPtz;
+    use ReolinkNvr, ReolinkRuntime, ReolinkMedia, ReolinkApi, ReolinkPtz;
     /**
      * Zentrale API-Definitionen.
      * versioned=true: V20/Legacy wird über apiProbe() erkannt.
@@ -399,6 +400,16 @@ class Reolink extends IPSModuleStrict
 
     public function RequestAction(string $Ident, mixed $Value): void
     {
+        if ($this->ReadPropertyBoolean('ExperimentalNvr')) {
+            foreach (self::NVR_SWITCHES as $domain => [$local, $global]) {
+                if ($Ident === $global) {
+                    if ($this->writeNvrSchedule($domain, $Ident, (bool)$Value)) {
+                        $this->SetValueIfChanged($Ident, (bool)$Value);
+                    }
+                    return;
+                }
+            }
+        }
         $cfg = self::API_ACTION_MAP[$Ident] ?? null;
         if ($cfg !== null) {
             $value = match ($cfg['type']) {
@@ -702,7 +713,9 @@ class Reolink extends IPSModuleStrict
                         ['type' => 'CheckBox', 'name' => 'EnableApiRecord',         'caption' => 'Kameraaufzeichnung'],
                         ['type' => 'CheckBox', 'name' => 'EnableApiAutoTracking',   'caption' => 'Auto-Tracking'],
                         ['type' => 'CheckBox', 'name' => 'EnableApiPTZ',            'caption' => 'PTZ / Presets / Zoom'],
-                        ['type' => 'CheckBox', 'name' => 'EnableFirmwareVariables', 'caption' => 'Firmware-Variablen'],
+                        ...($this->ReadPropertyBoolean('ExperimentalNvr')
+                            ? [['type' => 'Label', 'caption' => 'Die Einstellungen gelten für den gewählten Kanal. Hauptschalter und Firmware stehen unter „Rekorder · alle Kanäle“.']]
+                            : [['type' => 'CheckBox', 'name' => 'EnableFirmwareVariables', 'caption' => 'Firmware-Variablen']]),
                         [
                             'type'    => 'Button',
                             'caption' => 'API-Cache zurücksetzen',
@@ -764,6 +777,7 @@ class Reolink extends IPSModuleStrict
                         ],
                     ],
                 ],
+                ...$this->recorderForm(),
                 $this->runtimeForm(),
                 $this->MotionLightingForm(),
             ],
@@ -1594,6 +1608,8 @@ class Reolink extends IPSModuleStrict
 
     private function CreateOrUpdateApiVariablesUnified(): void
     {
+        $this->registerRecorderSwitches();
+        $prefix = $this->ReadPropertyBoolean('ExperimentalNvr') ? 'NVR · ' : '';
         // -------- IR (Infrared) --------
         if ($this->ReadPropertyBoolean("EnableApiIR")) {
             if (!IPS_VariableProfileExists("REOCAM.IR")) {
@@ -1658,10 +1674,10 @@ class Reolink extends IPSModuleStrict
             $this->RegisterVariableBoolean("EmailNotify", "E-Mail Alarm", "~Switch", 2);
             $this->configureCameraAction("EmailNotify");
 
-            $this->RegisterVariableInteger("EmailInterval", "E-Mail Intervall", "REOCAM.EmailInterval", 2);
+            $this->RegisterVariableInteger("EmailInterval", $prefix . "E-Mail Intervall", "REOCAM.EmailInterval", 2);
             $this->configureCameraAction("EmailInterval");
 
-            $this->RegisterVariableInteger("EmailContent", "E-Mail Inhalt", "REOCAM.EmailContent", 2);
+            $this->RegisterVariableInteger("EmailContent", $prefix . "E-Mail Inhalt", "REOCAM.EmailContent", 2);
             $this->configureCameraAction("EmailContent");
         } else {
             $this->UnregisterVariableIfExists("EmailNotify");
@@ -1753,7 +1769,7 @@ class Reolink extends IPSModuleStrict
         }
 
         // -------- PTZ (HTML Box) --------
-        if (!$this->ReadPropertyBoolean("ExperimentalNvr") && $this->ReadPropertyBoolean("EnableApiPTZ")) {
+        if ($this->ReadPropertyBoolean("EnableApiPTZ")) {
             $this->RegisterVariableString("PTZ_HTML", "PTZ", "~HTMLBox", 8);
         } else {
             $this->UnregisterVariableIfExists("PTZ_HTML");
@@ -1800,8 +1816,12 @@ class Reolink extends IPSModuleStrict
 
     private function configureCameraAction(string $ident): void
     {
-        if ($this->ReadPropertyBoolean('ExperimentalNvr')) $this->DisableAction($ident);
-        else $this->EnableAction($ident);
+        if ($this->ReadPropertyBoolean('ExperimentalNvr') && in_array($ident,
+            ['EmailNotify','EmailInterval','EmailContent','PushNotify','FTPEnabled','RecEnabled','SirenEnabled'], true)) {
+            $this->DisableAction($ident);
+        } else {
+            $this->EnableAction($ident);
+        }
     }
 
     // ---------------------------
@@ -1873,6 +1893,8 @@ class Reolink extends IPSModuleStrict
             if (strpos($table, '1') !== false) {
                 $this->WriteAttributeString('MdAlarmScopeBackup', json_encode([
                     'host' => trim($this->ReadPropertyString('CameraIP')),
+                    'channel' => $this->channel(),
+                    'nvr' => $this->ReadPropertyBoolean('ExperimentalNvr'),
                     'cols'  => $cols,
                     'rows'  => $rows,
                     'table' => $table,
@@ -1885,6 +1907,8 @@ class Reolink extends IPSModuleStrict
             if (
                 is_array($backup)
                 && (!isset($backup['host']) || $backup['host'] === trim($this->ReadPropertyString('CameraIP')))
+                && ($backup['channel'] ?? 0) === $this->channel()
+                && ($backup['nvr'] ?? false) === $this->ReadPropertyBoolean('ExperimentalNvr')
                 && (int)($backup['cols'] ?? 0) === $cols
                 && (int)($backup['rows'] ?? 0) === $rows
                 && is_string($backup['table'] ?? null)
