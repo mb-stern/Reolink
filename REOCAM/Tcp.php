@@ -1,0 +1,231 @@
+<?php
+
+// The camera receives the native Client Socket data directly.
+// Protocol reference: reolink_aio/baichuan (commands 1, 31, 33, 93).
+trait ReolinkTcp
+{
+    private const CAMERA = '{37A9DF25-CC0D-6EAB-1E0A-18EEB0D09E99}';
+    private const MAGIC = "\xf0\xde\xbc\x0a";
+
+    public function GetCompatibleParents(): string
+    {
+        $host = trim($this->ReadPropertyString('CameraIP'));
+        $config = ['Port'=>9000];
+        if ($host !== '') $config['Host'] = $host;
+        return json_encode(['type'=>'connect','modules'=>[[
+            'moduleID'=>self::PUSH_SOCKET, 'configuration'=>$config, 'initial'=>['Open'=>true]
+        ]]]);
+    }
+
+    private function resetSession(int $wait = 0): void
+    {
+        foreach (['Phase','Pending','Key','Channels','Received','Sent'] as $name) $this->SetBuffer($name, '');
+        $this->SetBuffer('Retry', (string)(time() + $wait));
+    }
+
+    private function validSocket(): bool
+    {
+        $id = IPS_GetInstance($this->InstanceID)['ConnectionID'];
+        if (!$id || !IPS_InstanceExists($id)) return false;
+        $io = IPS_GetInstance($id);
+        return $io['ModuleInfo']['ModuleID'] === self::PUSH_SOCKET && $io['InstanceStatus'] === 102
+            && IPS_GetProperty($id, 'Host') === trim($this->ReadPropertyString('CameraIP'))
+            && IPS_GetProperty($id, 'Port') === 9000;
+    }
+
+    // Only one camera logs in per socket. Other channels read its event buffer.
+    private function socketOwner(): int
+    {
+        $socket = IPS_GetInstance($this->InstanceID)['ConnectionID'];
+        if (!$socket || !$this->validSocket()) return 0;
+        $owner = 0;
+        foreach (IPS_GetInstanceListByModuleID(self::CAMERA) as $id) {
+            if (IPS_GetInstance($id)['ConnectionID'] !== $socket || !IPS_GetProperty($id, 'InstanceStatus')
+                || !IPS_GetProperty($id, 'EnableTcpPush')) continue;
+            if (trim(IPS_GetProperty($id,'CameraIP')) !== trim($this->ReadPropertyString('CameraIP'))) continue;
+            if (IPS_GetProperty($id,'Username') !== $this->ReadPropertyString('Username')) return 0;
+            if (!$owner || $id < $owner) $owner = $id;
+        }
+        return $owner;
+    }
+
+    public function Maintain(): void
+    {
+        $this->locked(function () {
+            if (!$this->isActive() || !$this->ReadPropertyBoolean('EnableTcpPush')) return;
+            if (!$this->attachSocket() || !$this->validSocket()) {
+                $this->SetBuffer('Receiver', '');
+                if ($this->GetBuffer('Phase') !== '') $this->resetSession();
+                $this->showEventStatus('Symcon Client Socket mit passender IP und Port 9000 verbinden und öffnen. Polling aktiv.');
+                return;
+            }
+            $owner = $this->socketOwner();
+            if (!$owner) $this->showEventStatus('Client Socket und Benutzerkonto prüfen. Polling aktiv.');
+            $this->SetBuffer('Receiver', (string)$owner);
+            if ($owner !== $this->InstanceID || !function_exists('openssl_decrypt')
+                || !function_exists('simplexml_load_string')) {
+                if ($this->GetBuffer('Phase') !== '') $this->resetSession();
+                return;
+            }
+            $now = time();
+            $phase = $this->GetBuffer('Phase');
+            $age = $now - (int)$this->GetBuffer('Sent');
+            if ($phase === '') {
+                if ($now < (int)$this->GetBuffer('Retry')) return;
+                $this->SetBuffer('Phase', 'challenge');
+                $this->sendFrame(1, '', true);
+            } elseif ($phase !== 'listen') {
+                if ($age > 12) $this->resetSession(120);
+            } elseif ($now - (int)$this->GetBuffer('Received') > 25) {
+                $this->resetSession(30);
+            } elseif ($age >= 10) {
+                $this->sendFrame(93);
+            }
+        });
+    }
+
+    private function locked(callable $action): void
+    {
+        $lock = 'REOPUSH_' . $this->InstanceID;
+        if (!IPS_SemaphoreEnter($lock, 2000)) return;
+        try {
+            $action();
+        } catch (Throwable $e) {
+            $this->resetSession(120);
+            $this->SendDebug('TCP', 'Sitzung unterbrochen. Polling übernimmt.', 0);
+        } finally {
+            IPS_SemaphoreLeave($lock);
+        }
+    }
+
+    private function sendFrame(int $cmd, string $body = '', bool $challenge = false): void
+    {
+        $seq = ((int)$this->GetBuffer('Seq') + 1) & 0xffffff;
+        $this->SetBuffer('Seq', (string)$seq);
+        $id = ($seq << 8) | ($cmd === 31 ? 251 : 250);
+        $frame = self::MAGIC . pack('V3', $cmd, strlen($body), $id)
+            . ($challenge ? "\x12\xdc\x14\x65" : "\0\0\x14\x64\0\0\0\0") . $body;
+        $this->SetBuffer('Sent', (string)time());
+        $this->SendDataToParent(json_encode(['DataID'=>'{79827379-F36E-4ADA-8A95-5F8D1DC92FA9}', 'Buffer'=>bin2hex($frame)]));
+    }
+
+    private function loginEncoding(string $body, int $offset): string
+    {
+        $bytes = "\x1f\x2d\x3c\x4b\x5a\x69\x78\xff";
+        $mask = '';
+        for ($i = 0; $i < 8; ++$i) $mask .= chr(ord($bytes[($i + $offset) % 8]) ^ $offset);
+        return $body ^ str_repeat($mask, intdiv(strlen($body), 8) + 1);
+    }
+
+    public function ReceiveData(string $JSONString): string
+    {
+        $hex = json_decode($JSONString, true)['Buffer'] ?? '';
+        $this->locked(function () use ($hex) {
+            if ($this->GetBuffer('Phase') === '' || !$this->validSocket()) return;
+            $input = $this->GetBuffer('Pending') . $hex;
+            if (strlen($input) > 2097152 || !preg_match('/^[a-f0-9]*$/iD', $input) || strlen($input) % 2) {
+                $this->resetSession(60);
+                return;
+            }
+            $data = hex2bin($input);
+            while (strlen($data) >= 20) {
+                $h = unpack('a4magic/Vcmd/Vsize/Vid/vcode/nclass', $data);
+                $len = match ($h['class']) { 0x1465,0x1466=>20, 0x1464,0=>24, default=>0 };
+                if (!$len || $h['magic'] !== self::MAGIC || $h['size'] > 524288) {
+                    $this->resetSession(60);
+                    return;
+                }
+                if (strlen($data) < $len + $h['size']) break;
+                $offset = $len === 24 ? unpack('V', $data, 20)[1] : 0;
+                if ($offset > $h['size']) { $this->resetSession(60); return; }
+                $body = substr($data, $len + $offset, $h['size'] - $offset);
+                $data = substr($data, $len + $h['size']);
+                if ($len === 24 && !in_array($h['code'], [200,201,300], true)) {
+                    if (in_array($h['cmd'], [1,31,93], true)) {
+                        $this->resetSession($h['code'] === 401 ? 3600 : 300);
+                        return;
+                    }
+                    continue;
+                }
+                $this->handleFrame($h, $body);
+                if ($this->GetBuffer('Phase') === '') return;
+            }
+            $this->SetBuffer('Pending', bin2hex($data));
+        });
+        return '';
+    }
+
+    private function handleFrame(array $h, string $body): void
+    {
+        $phase = $this->GetBuffer('Phase');
+        $cmd = $h['cmd'];
+        if ($cmd === 1 && $phase === 'challenge') {
+            $xml = $this->parseXml($this->loginEncoding($body, $h['id'] & 255));
+            $nonce = (string)($xml->Encryption->nonce ?? '');
+            if ($this->socketOwner() !== $this->InstanceID || $nonce === '' || strlen($nonce) > 256) { $this->resetSession(300); return; }
+            $password = $this->ReadPropertyString('Password');
+            $digest = static fn(string $v): string => substr(strtoupper(md5($v . $nonce)), 0, 31);
+            $user = $digest($this->ReadPropertyString('Username'));
+            $pass = $digest($password);
+            $this->SetBuffer('Key', substr(strtoupper(md5($nonce . '-' . $password)), 0, 16));
+            $this->SetBuffer('Phase', 'login');
+            $login = '<?xml version="1.0" encoding="UTF-8"?><body><LoginUser version="1.1"><userName>' .
+                $user . '</userName><password>' . $pass . '</password><userVer>1</userVer></LoginUser>' .
+                '<LoginNet version="1.1"><type>LAN</type><udpPort>0</udpPort></LoginNet></body>';
+            $this->sendFrame(1, $this->loginEncoding($login, 250));
+        } elseif ($cmd === 1 && $phase === 'login' && $h['code'] === 200) {
+            $this->SetBuffer('Phase', 'subscribe');
+            $this->sendFrame(31);
+        } elseif ($cmd === 31 && $phase === 'subscribe') {
+            $this->SetBuffer('Phase', 'listen');
+            $this->SetBuffer('Received', (string)time());
+        } elseif ($cmd === 93 && $phase === 'listen') {
+            $this->SetBuffer('Received', (string)time());
+        } elseif ($cmd === 33 && in_array($phase, ['subscribe','listen'], true)) {
+            $plain = openssl_decrypt($body, 'aes-128-cfb', $this->GetBuffer('Key'), OPENSSL_RAW_DATA, '0123456789abcdef');
+            $xml = $this->parseXml($plain ?: '') ?? $this->parseXml($this->loginEncoding($body, $h['id'] & 255));
+            if ($xml !== null) $this->events($xml);
+        }
+    }
+
+    private function parseXml(string $data): ?SimpleXMLElement
+    {
+        if (!str_starts_with($data, '<') || stripos($data, '<!DOCTYPE') !== false) return null;
+        return @simplexml_load_string($data, SimpleXMLElement::class, LIBXML_NONET) ?: null;
+    }
+
+    private function events(SimpleXMLElement $xml): void
+    {
+        $channels = json_decode($this->GetBuffer('Channels'), true) ?: [];
+        foreach ($xml->xpath('//AlarmEvent') ?: [] as $event) {
+            $id = filter_var((string)$event->channelId, FILTER_VALIDATE_INT);
+            if ($id === false || $id < 0 || $id > 63 || (!isset($event->AItype) && !isset($event->status))) continue;
+            $types = array_map('trim', explode(',', strtolower((string)$event->AItype)));
+            $status = array_map('trim', explode(',', strtolower((string)$event->status)));
+            if (in_array('md', $status, true) || in_array('other', $types, true)) $types[] = 'motion';
+            if (in_array('visitor', $status, true)) $types[] = 'visitor';
+            $row = $channels[$id] ?? [];
+            $row['seen'] = time();
+            if (isset($event->AItype)) $row['ai'] = time();
+            foreach (['people','vehicle','dog_cat','motion','visitor'] as $type) {
+                $active = in_array($type, $types, true);
+                if ($active) $row['positive'][$type] = microtime(true);
+                $row['state'][$type] = (int)$active;
+            }
+            $channels[$id] = $row;
+            $this->SetBuffer('Phase', 'listen');
+            $this->SetBuffer('Received', (string)time());
+        }
+        $this->SetBuffer('Channels', json_encode($channels));
+    }
+
+    public function ChannelState(int $channel): string
+    {
+        if (!$this->ReadPropertyBoolean('EnableTcpPush') || !$this->isActive()
+            || $this->GetBuffer('Phase') !== 'listen' || !$this->validSocket()
+            || time() - (int)$this->GetBuffer('Received') > 25) return '{}';
+        $row = json_decode($this->GetBuffer('Channels'), true)[$channel] ?? null;
+        if (!$row || time() - $row['seen'] > 120) return '{}';
+        return json_encode($row);
+    }
+}

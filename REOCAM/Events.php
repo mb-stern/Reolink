@@ -2,7 +2,6 @@
 
 trait ReolinkEvents
 {
-    private const PUSH_MODULE = '{5C7ACF8C-9004-4B60-BA87-BCF3CBDB1E92}';
     private const PUSH_SOCKET = '{3CFF0FD9-E306-41DB-9B5A-9D06D38576C3}';
 
     private function pushPortStatus(bool $refresh = false): string
@@ -62,35 +61,23 @@ trait ReolinkEvents
             $this->showEventStatus('TCP-Push benötigt OpenSSL und SimpleXML. Polling aktiv.');
             return;
         }
-        $account = hash('sha256', $user);
-        $lock = 'REOCAM_PushSetup_' . hash('sha256', $host . $account);
-        if (!IPS_SemaphoreEnter($lock, 5000)) return;
-        try {
-            foreach (IPS_GetInstanceListByModuleID(self::PUSH_MODULE) as $id) {
-                if (IPS_GetProperty($id, 'Host') === $host && IPS_GetProperty($id, 'Account') === $account) {
-                    $this->SetBuffer('Receiver', (string)$id);
-                    return;
-                }
+        $this->SetTimerInterval('Maintain', 5000);
+        $this->showEventStatus('TCP-Push wird geprüft. Polling aktiv.');
+    }
+
+    private function attachSocket(): bool
+    {
+        // Respect the connection selected by Symcon. Never change another I/O's settings.
+        if (IPS_GetInstance($this->InstanceID)['ConnectionID']) return true;
+        $host = trim($this->ReadPropertyString('CameraIP'));
+        $matches = [];
+        foreach (IPS_GetInstanceListByModuleID(self::PUSH_SOCKET) as $id) {
+            if (IPS_GetProperty($id, 'Host') === $host && IPS_GetProperty($id, 'Port') === 9000) {
+                $matches[] = $id;
             }
-            // Never reconfigure an existing I/O instance. Only our new socket is opened.
-            $socket = IPS_CreateInstance(self::PUSH_SOCKET);
-            IPS_SetName($socket, 'Reolink TCP · ' . $host);
-            IPS_SetProperty($socket, 'Host', $host);
-            IPS_SetProperty($socket, 'Port', 9000);
-            $id = IPS_CreateInstance(self::PUSH_MODULE);
-            IPS_SetName($id, 'Reolink Ereignisse · ' . $host);
-            IPS_SetProperty($id, 'Host', $host);
-            IPS_SetProperty($id, 'Account', $account);
-            if (!IPS_ConnectInstance($id, $socket)) throw new RuntimeException();
-            IPS_ApplyChanges($id);
-            $this->SetBuffer('Receiver', (string)$id);
-            IPS_SetProperty($socket, 'Open', true);
-            IPS_ApplyChanges($socket);
-        } catch (Throwable $e) {
-            $this->showEventStatus('TCP-Empfänger nicht verfügbar. Polling aktiv.');
-        } finally {
-            IPS_SemaphoreLeave($lock);
         }
+        if (count($matches) !== 1) return false;
+        return IPS_ConnectInstance($this->InstanceID, $matches[0]);
     }
 
     private function consumePush(): bool
@@ -98,10 +85,17 @@ trait ReolinkEvents
         $id = (int)$this->GetBuffer('Receiver');
         if (!$id) return false;
         try {
-            if (!IPS_InstanceExists($id) || IPS_GetInstance($id)['ModuleInfo']['ModuleID'] !== self::PUSH_MODULE
-                || IPS_GetProperty($id, 'Host') !== trim($this->ReadPropertyString('CameraIP'))
-                || IPS_GetProperty($id, 'Account') !== hash('sha256', $this->ReadPropertyString('Username'))) return false;
-            $row = json_decode(REOPUSH_ChannelState($id, $this->channel()), true);
+            if (!$this->validSocket() || !IPS_InstanceExists($id)) return false;
+            if ($id === $this->InstanceID) {
+                $state = $this->ChannelState($this->channel());
+            } else {
+                $owner = IPS_GetInstance($id);
+                if ($owner['ModuleInfo']['ModuleID'] !== self::CAMERA
+                    || $owner['ConnectionID'] !== IPS_GetInstance($this->InstanceID)['ConnectionID']
+                    || IPS_GetProperty($id, 'Username') !== $this->ReadPropertyString('Username')) return false;
+                $state = REOCAM_ChannelState($id, $this->channel());
+            }
+            $row = json_decode($state, true);
         } catch (Throwable $e) {
             return false;
         }

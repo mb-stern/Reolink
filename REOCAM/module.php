@@ -3,6 +3,7 @@
 require_once __DIR__ . '/MotionLighting.php';
 require_once __DIR__ . '/Runtime.php';
 require_once __DIR__ . '/Events.php';
+require_once __DIR__ . '/Tcp.php';
 require_once __DIR__ . '/Nvr.php';
 require_once __DIR__ . '/Media.php';
 require_once __DIR__ . '/Api.php';
@@ -10,7 +11,7 @@ require_once __DIR__ . '/Ptz.php';
 
 class Reolink extends IPSModuleStrict
 {
-    use ReolinkMotionLighting, ReolinkEvents;
+    use ReolinkMotionLighting, ReolinkEvents, ReolinkTcp;
     use ReolinkNvr, ReolinkRuntime, ReolinkMedia, ReolinkApi, ReolinkPtz;
     /**
      * Zentrale API-Definitionen.
@@ -318,6 +319,7 @@ class Reolink extends IPSModuleStrict
         $this->RegisterAttributeString('ApiCache', '{}');
         $this->RegisterAttributeInteger('FeatureCursor', 0);
         $this->RegisterAttributeInteger('LastFeatureCheck', 0);
+        $this->RegisterTimer('Maintain', 0, 'REOCAM_Maintain($_IPS[\'TARGET\']);');
         $this->RegisterTimer('FeatureCheck', 0, 'REOCAM_CheckNextFeature($_IPS[\'TARGET\']);');
         $this->RegisterAttributeString('DevInfoCache', '');
         $this->RegisterAttributeString('ModelImageCache', '{}');
@@ -375,6 +377,8 @@ class Reolink extends IPSModuleStrict
     public function ApplyChanges(): void
     {
         parent::ApplyChanges();
+        $this->SetTimerInterval('Maintain', 0);
+        $this->resetSession();
         $this->stopFeatureCheck();
 
         $enabled = $this->ReadPropertyBoolean("InstanceStatus");
@@ -788,7 +792,7 @@ class Reolink extends IPSModuleStrict
                             'caption' => 'TCP-Push bevorzugen (experimentell, automatischer Rückfall auf Polling)'
                         ],
                         ['type'=>'Label', 'name'=>'EventStatus', 'caption'=>$this->eventStatus()],
-                        ['type'=>'Label', 'caption'=>'Bei aktiviertem TCP-Push legt Symcon einen Empfänger und Client Socket je Gerät und Konto an.'],
+                        ['type'=>'Label', 'caption'=>'TCP-Push verwendet den Symcon Client Socket der Kamera. Mehrere NVR-Kanäle teilen eine Verbindung.'],
                         [
                             'type' => 'CheckBox',
                             'visible' => !$this->ReadPropertyBoolean('EnableTcpPush'),

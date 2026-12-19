@@ -32,18 +32,30 @@ function curl_close($ch) {}
 function IPS_MediaExists($id) { return $id === 45678; }
 function IPS_GetMedia($id) { assert($id === 45678); return ['MediaFile'=>'rtsp://user:private@camera.local:554/h264Preview_01_sub']; }
 function IPS_VariableProfileExists($name) { return true; }
-function IPS_GetInstanceListByModuleID($guid) { global $module, $receiverModule; if ($guid === ($receiverModule['id'] ?? '')) return [99901]; assert($guid === $module['id']); return [12345]; }
+function IPS_GetInstanceListByModuleID($guid) { global $module, $sockets, $cameraIDs;
+    if ($guid === '{3CFF0FD9-E306-41DB-9B5A-9D06D38576C3}') return $sockets ?? [99902];
+    assert($guid === $module['id']);
+    return $cameraIDs ?? [12345]; }
 function IPS_InstanceExists($id) { return in_array($id,[12345,99901,99902],true); }
 function IPS_GetInstance($id) {
-    global $receiverModule,$connected;
-    return ['ModuleInfo'=>['ModuleID'=>$id===99902?'{3CFF0FD9-E306-41DB-9B5A-9D06D38576C3}':$receiverModule['id']],
-        'InstanceStatus'=>$connected?102:104, 'ConnectionID'=>99902];
+    global $module,$connected,$socketID;
+    return ['ModuleInfo'=>['ModuleID'=>$id===99902?'{3CFF0FD9-E306-41DB-9B5A-9D06D38576C3}':$module['id']],
+        'InstanceStatus'=>$connected?102:104, 'ConnectionID'=>$socketID ?? 0];
 }
-function REOPUSH_ChannelState($id,$channel) { global $receiver; assert($id===99901); return $receiver->ChannelState($channel); }
+function REOCAM_ChannelState($id,$channel) {
+    global $receiver;
+    assert($id === $receiver->InstanceID);
+    return $receiver->ChannelState($channel);
+}
+function IPS_ConnectInstance($id,$parent) {
+    global $socketID;
+    assert($id === 12345 && $parent === 99902 && !$socketID);
+    $socketID = $parent;
+    return true;
+}
 function IPS_GetProperty($id, $key) {
-    global $installed,$receiver;
-    if ($id===99901) return $receiver->p[$key];
-    if ($id===99902) return $key==='Host' ? 'camera.local' : 9000;
+    global $installed;
+    if ($id===99902 || $id===99903) return $key==='Host' ? 'camera.local' : 9000;
     return $installed[$key];
 }
 function IPS_GetName($id) { return 'Bestehender Eingang'; }

@@ -1,12 +1,11 @@
 <?php
-require "$root/ReolinkPush/module.php";
-$receiverModule = json_decode(file_get_contents("$root/ReolinkPush/module.json"), true, 512, JSON_THROW_ON_ERROR);
-assert($receiverModule['prefix'] === 'REOPUSH' && $receiverModule['name'] === 'ReolinkEventReceiver');
-$receiver = new ReolinkEventReceiver();
-$receiver->InstanceID = 99901;
-$receiver->Create();
-$receiver->p = ['Host'=>'camera.local', 'Account'=>hash('sha256','user')];
-$receiver->ApplyChanges();
+$receiver = $upgrade;
+$socketID = 0;
+assert($module['parentRequirements'] === ['{79827379-F36E-4ADA-8A95-5F8D1DC92FA9}']);
+assert($module['implemented'] === ['{018EF6B5-AB94-40C6-AA53-46943E824ACF}']);
+$parent = json_decode($upgrade->GetCompatibleParents(), true)['modules'][0];
+assert($parent['configuration'] === ['Port'=>9000,'Host'=>'camera.local']);
+assert($parent['moduleID'] === '{3CFF0FD9-E306-41DB-9B5A-9D06D38576C3}');
 $connected = true;
 $upgrade->p['EnableTcpPush'] = true;
 $upgrade->p['ExperimentalNvr'] = true;
@@ -23,7 +22,13 @@ if (!function_exists('openssl_encrypt') || !function_exists('simplexml_load_stri
     echo "TCP fallback passed. Enable OpenSSL and SimpleXML for the protocol checks.\n";
     return;
 }
+foreach ([[],[99902,99903]] as $sockets) {
+    $receiver->Maintain();
+    assert(!$socketID && !$receiver->sent && str_contains($receiver->GetBuffer('PushStatus'),'Polling aktiv'));
+}
+$sockets = [99902];
 $receiver->Maintain();
+assert($socketID === 99902 && $receiver->GetBuffer('Receiver') === '12345');
 assert(strlen($receiver->sent[0]) === 20);
 $encode = new ReflectionMethod($receiver, 'loginEncoding');
 $deliver = static function($bytes) use ($receiver) {
@@ -44,7 +49,17 @@ $alarm = static function(int $channel,string $ai) use ($frame) {
     $xml = "<body><AlarmEventList><AlarmEvent><channelId>$channel</channelId><status>MD</status><AItype>$ai</AItype></AlarmEvent></AlarmEventList></body>";
     return $frame(33,openssl_encrypt($xml,'aes-128-cfb',substr(strtoupper(md5('test123-private')),0,16),OPENSSL_RAW_DATA,'0123456789abcdef'));
 };
+$cameraIDs = [99901,12345];
+$secondChannel = new Reolink();
+$secondChannel->InstanceID = 99901;
+$secondChannel->Create();
+$secondChannel->p = array_replace($upgrade->p,['Channel'=>1]);
+$setup->invoke($secondChannel);
+$secondChannel->Maintain();
+assert(!$secondChannel->sent && $secondChannel->GetBuffer('Receiver') === '12345');
 $deliver($alarm(1,'people'));
+$secondChannel->Polling();
+assert(str_contains($secondChannel->GetBuffer('PushStatus'),'bestätigt'));
 assert($receiver->ChannelState(2)==='{}');
 $values['Person'] = false;
 $deliver($alarm(2,'people,vehicle') . $alarm(2,'none'));
