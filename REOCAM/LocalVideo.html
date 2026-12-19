@@ -52,7 +52,7 @@ output{display:block;margin:.6rem 0;overflow-wrap:anywhere}
     if (stop.disabled) {
       clearInterval(timer);
       badge.className='';
-      badge.textContent=mode;
+      badge.textContent=live?mode:'Verbinde …';
     }
   }
   function stopRecording() {
@@ -87,10 +87,10 @@ output{display:block;margin:.6rem 0;overflow-wrap:anywhere}
     }
   }
   let fallback=false, watchdog, next, request, visible=true;
-  function unavailable() {
+  function unavailable(reason) {
     live=false;
     el('hint').hidden=false;
-    el('hint').textContent='Kein Livebild. Verbindung wird erneut geprüft …';
+    el('hint').textContent=reason+' · Neuer Versuch folgt';
     stopRecording();
   }
   async function frame() {
@@ -98,17 +98,31 @@ output{display:block;margin:.6rem 0;overflow-wrap:anywhere}
     request=new AbortController();
     const timeout=setTimeout(()=>request?.abort(),12000);
     let delay=250;
+    let reason='Bildabruf blockiert oder Symcon nicht erreichbar';
     try {
-      const response=await fetch('/hook/reolink___INSTANCE_ID__',{
-        method:'POST',mode:'same-origin',redirect:'error',cache:'no-store',
-        headers:{'X-Reolink-Video':'__VIDEO_KEY__'},signal:request.signal
+      const response=await fetch('/hook/reolink___INSTANCE_ID__?video=1',{
+        method:'POST',mode:window.origin==='null'?'cors':'same-origin',
+        credentials:window.origin==='null'?'omit':'same-origin',redirect:'error',cache:'no-store',
+        body:'__VIDEO_KEY__',signal:request.signal
       });
-      if (!response.ok) throw Error('Livebild');
-      const bitmap=await createImageBitmap(await response.blob());
+      if (response.status!==200) {
+        reason=({
+          204:'Kamerainstanz inaktiv',
+          403:'Bildzugriff abgelehnt. Visu neu laden',
+          404:'Symcon-WebHook für die Kamera fehlt',
+          429:'Bildabruf bereits aktiv',
+          502:'Kamera liefert kein JPEG. Symcon-Debug unter VIDEO und SNAPSHOT prüfen'
+        }[response.status] || 'Bildabruf fehlgeschlagen')+' (HTTP '+response.status+')';
+        throw Error();
+      }
+      reason='Symcon liefert kein lesbares Kamerabild';
+      const blob=await response.blob();
+      if (!blob.size) {reason='Leere Antwort vom Symcon-WebHook';throw Error();}
+      const bitmap=await createImageBitmap(blob);
       try {draw(bitmap,bitmap.width,bitmap.height);} finally {bitmap.close();}
-    } catch {
+    } catch (error) {
       delay=3000;
-      unavailable();
+      unavailable(error.name==='AbortError'?'Zeitüberschreitung beim Bildabruf':reason);
     } finally {
       clearTimeout(timeout);
       request=null;
@@ -129,7 +143,7 @@ output{display:block;margin:.6rem 0;overflow-wrap:anywhere}
   }
   function paint() {
     if (fallback) return;
-    draw(video,video.videoWidth,video.videoHeight);
+    try {draw(video,video.videoWidth,video.videoHeight);} catch {return useFrames();}
     clearTimeout(watchdog);
     watchdog=setTimeout(useFrames,6000);
     video.requestVideoFrameCallback(paint);
@@ -141,6 +155,7 @@ output{display:block;margin:.6rem 0;overflow-wrap:anywhere}
     const id=page.pathname.match(/\/wfc\/(\d{5})(?:\/|$)/)?.[1] ||
       page.hash.match(/^#\/(\d{5})(?:\/|$)/)?.[1];
     if (!id || !video.requestVideoFrameCallback) return useFrames();
+    if (window.origin==='null') return useFrames();
     mode='Live · Symcon';
     video.onerror=useFrames;
     watchdog=setTimeout(useFrames,6000);

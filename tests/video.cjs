@@ -41,10 +41,11 @@ const context={
     isSecureContext:true,AbortController,Blob,
     URL:{createObjectURL:()=> 'blob:clip',revokeObjectURL(){}},
     async fetch(url,options){
-        assert.equal(url,'/hook/reolink_11111');
+        assert.equal(url,'/hook/reolink_11111?video=1');
         assert.equal(options.redirect,'error');
-        assert.equal(options.headers['X-Reolink-Video'],'key');
-        return {ok:true,blob:async()=>({})};
+        assert.equal(options.body,'key');
+        assert.equal(options.credentials,context.origin==='null'?'omit':'same-origin');
+        return {status:context.status||200,blob:async()=>({size:15})};
     },
     async createImageBitmap(){return {width:640,height:480,close(){}};},
     MediaRecorder:Recorder,addEventListener(){},setInterval,clearInterval,setTimeout(){},clearTimeout(){},
@@ -96,5 +97,17 @@ function open(){
     await flush();
     assert.equal(clicked,1);
     assert.match(ui.download.link.download,/\.webm$/);
+    context.origin='null';
+    for (const status of [204,403,404,429,502]) {
+        context.status=status;
+        open();
+        await flush();
+        assert(ui.start.disabled && !ui.hint.hidden && !ui.badge.textContent.includes('Live'));
+        assert(ui.hint.textContent.includes('HTTP '+status));
+    }
+    context.status=200;
+    open();
+    await flush();
+    assert(!ui.start.disabled && ui.hint.hidden && frames===3);
     console.log('Symcon stream, local clips and HTTP fallback passed');
 })().catch(e=>{console.error(e);process.exitCode=1;});

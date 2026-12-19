@@ -195,24 +195,31 @@ trait ReolinkExtras
         return $method === 'POST' && $key !== '' && hash_equals($key, $provided) && $this->selected('LocalVideo');
     }
 
-    private function serveVideoFrame(): void
+    private function serveVideoFrame(string $key): void
     {
         header('Cache-Control: private, no-store');
-        if (!$this->allowVideoFrame($_SERVER['REQUEST_METHOD'] ?? '', $_SERVER['HTTP_X_REOLINK_VIDEO'])) {
-            http_response_code(403);
+        if (!$this->allowVideoFrame($_SERVER['REQUEST_METHOD'] ?? '', $key)) {
+            $this->debugState('VIDEO', 'frame', 'Leseschlüssel ungültig oder Video deaktiviert');
+            header('HTTP/1.1 403 Forbidden');
             return;
+        }
+        // Sandboxed HTML boxes have an opaque origin. Only authenticated, cookie-free frame reads.
+        if (($_SERVER['HTTP_ORIGIN'] ?? '') === 'null' && isset($_GET['video'])) {
+            header('Access-Control-Allow-Origin: *');
         }
         $lock = 'REOCAM_Video_' . $this->InstanceID;
         if (!IPS_SemaphoreEnter($lock, 0)) {
-            http_response_code(429);
+            header('HTTP/1.1 429 Too Many Requests');
             return;
         }
         try {
-            $frame = $this->fetchSnapshot();
+            $frame = $this->fetchSnapshot(true);
             if ($frame === null) {
-                http_response_code(502);
+                $this->debugState('VIDEO', 'frame', 'Kamera liefert kein JPEG für die Vorschau');
+                header('HTTP/1.1 502 Bad Gateway');
                 return;
             }
+            $this->debugState('VIDEO', 'frame', 'Vorschau über Symcon aktiv');
             header('Content-Type: image/jpeg');
             echo $frame;
         } finally {

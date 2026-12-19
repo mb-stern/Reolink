@@ -1368,8 +1368,10 @@ class Reolink extends IPSModuleStrict
         }
         while (ob_get_level() > 0) { @ob_end_clean(); }
 
-        if (isset($_SERVER['HTTP_X_REOLINK_VIDEO'])) {
-            $this->serveVideoFrame();
+        if (isset($_GET['video']) || isset($_SERVER['HTTP_X_REOLINK_VIDEO'])) {
+            // Keep video requests separate from alarm and PTZ data, even with a missing key.
+            $key = isset($_GET['video']) ? file_get_contents('php://input', false, null, 0, 65) : $_SERVER['HTTP_X_REOLINK_VIDEO'];
+            $this->serveVideoFrame(is_string($key) ? $key : '');
             return;
         }
 

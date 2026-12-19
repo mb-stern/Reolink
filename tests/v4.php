@@ -56,6 +56,10 @@ assert($invoke4('allowVideoFrame','POST',$key4));
 assert(!$invoke4('allowVideoFrame','GET',$key4));
 assert(!$invoke4('allowVideoFrame','POST',''));
 assert(!$invoke4('allowVideoFrame','POST','wrong'));
+$jpg4="\xff\xd8\xffpreview\xff\xd9";
+$queue=[['code'=>1,'error'=>['rspCode'=>-4]],$jpg4];
+assert($invoke4('fetchSnapshot',true)===$jpg4 && !$queue);
+assert(!str_contains(end($urls),'width=') && str_contains(end($urls),'channel=2'));
 $node4 = static fn($name,$params)=>['code'=>0,'value'=>[$name=>['channel'=>2]+$params]];
 foreach ([
     ['ManualRec','Rec','enable',0,1,true,'SetManualRec'],
