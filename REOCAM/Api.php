@@ -158,7 +158,7 @@ trait ReolinkApi
             $this->refreshFeatureTable();
         } catch (Throwable $e) {
             $this->stopFeatureCheck();
-            $this->dbg('PROBE', 'Funktionsprüfung abgebrochen', $e->getMessage());
+            $this->dbg('PROBE', 'Funktionsprüfung abgebrochen', get_class($e));
         } finally {
             IPS_SemaphoreLeave($lock);
         }
@@ -201,7 +201,7 @@ trait ReolinkApi
                 ]]
             ]];
 
-            $this->dbg('TOKEN', 'Login', ['url' => $url]);
+            $this->dbg('TOKEN', 'Anmeldung gestartet');
             $ch = curl_init($url);
             $start = microtime(true);
             curl_setopt_array($ch, [
@@ -217,7 +217,7 @@ trait ReolinkApi
             $response = curl_exec($ch);
             if (!$response) {
                 $this->recordApi($start, false, false);
-                $err = curl_error($ch);
+                $err = curl_errno($ch);
                 curl_close($ch);
                 $this->dbg('TOKEN', 'cURL-Fehler', $err);
                 $this->LogMessage("Reolink/TOKEN: cURL-Fehler beim Login: $err", KL_ERROR);
@@ -233,6 +233,7 @@ trait ReolinkApi
             if ($http !== 200 || ($responseData[0]['code'] ?? null) !== 0 || !is_string($token) || $token === "") {
                 $this->recordApi($start, false, false);
                 $code = (int)($responseData[0]['error']['rspCode'] ?? 0);
+                $this->dbg('TOKEN', "Anmeldung fehlgeschlagen (HTTP $http, rspCode=$code)");
                 $this->LogMessage("Reolink/TOKEN: Ungültige Login-Antwort (rspCode=$code)", KL_ERROR);
                 $this->WriteAttributeInteger('LastTokenErrorTs', time());
                 return;
@@ -246,7 +247,7 @@ trait ReolinkApi
             $this->WriteAttributeInteger("ApiTokenExpiresAt", time() + $lease);
             $this->WriteAttributeInteger('LastTokenErrorTs', 0); // Fehler-Flag zurücksetzen
             $this->SetTimerInterval("TokenRenewalTimer", max(1, intdiv($lease * 5, 6)) * 1000);
-            $this->dbg('TOKEN', 'Token gespeichert; Erneuerungstimer gesetzt');
+            $this->dbg('TOKEN', 'Anmeldung erfolgreich – Erneuerung geplant');
         } finally {
             $this->WriteAttributeBoolean("TokenRefreshing", false);
             if (function_exists('IPS_SemaphoreLeave')) {
@@ -366,8 +367,7 @@ trait ReolinkApi
 
     private function apiHttpPostJson(string $url, array $payload, string $topic = 'API', bool $suppressError = false): ?array
     {
-        $this->dbg($topic, "HTTP POST", ['url' => $url]);
-        $this->dbg($topic, 'Befehle', array_column($payload, 'cmd'));
+        $commands = implode(', ', array_column($payload, 'cmd'));
 
         $ch = curl_init($url);
         curl_setopt_array($ch, [
@@ -389,28 +389,32 @@ trait ReolinkApi
         $raw = curl_exec($ch);
         if (!$raw) {
             $errno = curl_errno($ch);
-            $err   = curl_error($ch);
-            $info  = curl_getinfo($ch);
+            $this->debugState('API', $commands, "$commands – cURL-Fehler $errno");
             curl_close($ch);
 
             if (!$suppressError) {
-                $this->dbg($topic, "cURL error", [
-                    'errno' => $errno,
-                    'error' => $err,
-                    'info'  => $info
-                ]);
-                $this->LogMessage("Reolink/$topic: cURL-Fehler: [$errno] $err", KL_ERROR);
+                $this->LogMessage("Reolink/$topic – cURL-Fehler $errno", KL_ERROR);
             }
             return null;
         }
         $http = curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
         curl_close($ch);
+        if ($http !== 200) $this->debugState('API', $commands, "$commands – HTTP $http");
         if ($http === 401) return [['code' => 1, 'error' => ['rspCode' => -6]]];
         if ($http !== 200) return null;
 
         $data = json_decode($raw, true);
-        $this->dbg($topic, 'Antwort', ['http' => $http, 'code' => $data[0]['code'] ?? null]);
-        return is_array($data) && array_is_list($data) && isset($data[0]['code']) ? $data : null;
+        if (!is_array($data) || !array_is_list($data) || !isset($data[0]['code'])) {
+            $this->debugState('API', $commands, "$commands – ungültige JSON-Antwort");
+            return null;
+        }
+        foreach ($data as $entry) {
+            if (!is_array($entry) || (isset($entry['cmd']) && !is_string($entry['cmd']))) {
+                $this->debugState('API', $commands, "$commands – ungültiges Antwortformat");
+                return null;
+            }
+        }
+        return $data;
     }
 
     private function apiEnsureToken(): bool
@@ -430,7 +434,7 @@ trait ReolinkApi
             // Login-Backoff: wenn der letzte Fehler < 60s her ist, NICHT erneut versuchen
             $lastError = (int)$this->ReadAttributeInteger('LastTokenErrorTs');
             if ($lastError !== 0 && ($now - $lastError) < 60) {
-                $this->dbg('TOKEN', 'Letzter Login-Fehler < 60s her – überspringe neuen Versuch');
+                $this->debugState('TOKEN', 'pause', 'Anmeldung nach Fehler für 60 Sekunden pausiert');
                 return false;
             }
 
@@ -457,6 +461,7 @@ trait ReolinkApi
         }
         unset($request);
         if (!$this->apiEnsureToken()) return null;
+        $commands = implode(', ', array_column($cmdPayload, 'cmd'));
         for ($attempt = 0; $attempt < 2; $attempt++) {
             $token = $this->ReadAttributeString('ApiToken');
             $url = $this->apiBase() . '/api.cgi?token=' . rawurlencode($token);
@@ -479,12 +484,32 @@ trait ReolinkApi
                     }
                     foreach ($channels as $returned) {
                         if ($returned === null || in_array($returned, [$this->channel(), (string)$this->channel()], true)) continue;
+                        $this->debugState('NVR', $commands, $this->debugChannel() . " – $commands verworfen, Antwort für anderen Kanal");
                         $this->recordApi($start, false, true);
                         return null;
                     }
                 }
             }
             if (!$batch && isset($response[0]['cmd']) && (!is_string($response[0]['cmd']) || strcasecmp($response[0]['cmd'], $cmdPayload[0]['cmd']) !== 0)) $ok = false;
+            if ($response) {
+                $byCommand = $batch ? array_column($response, null, 'cmd') : [];
+                foreach ($cmdPayload as $index => $request) {
+                    $name = $request['cmd'];
+                    $item = $batch ? ($byCommand[$name] ?? []) : ($response[$index] ?? []);
+                    $code = (int)($item['code'] ?? -1);
+                    $rsp = (int)($item['error']['rspCode'] ?? $item['value']['rspCode'] ?? ($code === 0 ? 200 : 0));
+                    $success = $code === 0 && $rsp === 200 && ($batch || $ok);
+                    $result = match (true) {
+                        $success => 'erfolgreich',
+                        !$item => 'Antwort fehlt',
+                        $code === 0 && $rsp === 200 => 'Antwort passt nicht zur Anfrage',
+                        default => "fehlgeschlagen (code=$code, rspCode=$rsp)"
+                    };
+                    $line = "$name – $result";
+                    if (str_starts_with($name, 'Get')) $this->debugState('API', $name, $line);
+                    else $this->dbg('API', $line);
+                }
+            }
             $this->recordApi($start, $ok, isset($response[0]['code']) && !$auth);
             if (!$auth) {
                 if ($response && ($ok || $batch)) $this->rememberFeatureReads($cmdPayload, $response);
@@ -609,10 +634,13 @@ trait ReolinkApi
             $def = self::API_DEFS[$domain];
             $key = $def['node'] ?? $def[$version === 'v20' ? 'nodeV20' : 'nodeLegacy'];
             if (is_array($result[0]['value'][$key] ?? null) && $result[0]['value'][$key] !== []) {
+                $variant = $version === 'v20' ? 'V20' : 'Legacy';
+                $this->dbg('API', $def['label'] . " – $variant bestätigt ($command)");
                 $this->apiVersionSet($domain, $version);
                 return $version;
             }
         }
+        $this->debugState('API', 'probe-' . $domain, "$cmdV20 und $cmdLegacy ohne gültige Funktionsdaten");
         // Auch Zeitüberschreitungen können beide Versuche scheitern lassen.
         return 'unsupported';
     }

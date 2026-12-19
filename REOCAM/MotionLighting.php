@@ -211,7 +211,7 @@ trait ReolinkMotionLighting
             if (!RequestAction($id, $on)) throw new RuntimeException('RequestAction fehlgeschlagen.');
             return true;
         } catch (Throwable $e) {
-            $this->SendDebug('Bewegungsmelder', 'Schalten von ' . $id . ' fehlgeschlagen: ' . $e->getMessage(), 0);
+            $this->SendDebug('Bewegungsmelder', 'Schalten von ' . $id . ' fehlgeschlagen – ' . get_class($e), 0);
             return false;
         }
     }

@@ -194,7 +194,7 @@ trait ReolinkPtz
         if (strpos($cmd, 'preset:') === 0) {
             $pid = (int)substr($cmd, 7);
             if ($pid >= 0) return $this->ptzGotoPreset($pid);
-            $this->dbg("PTZ", "Ungueltige Preset-ID", $cmd);
+            $this->dbg("PTZ", "Ungültige Preset-ID");
             return false;
         }
 
@@ -210,7 +210,7 @@ trait ReolinkPtz
                     }
                 } else { $name = null; }
                 $ok = $this->PTZ_SavePreset($id, $name);
-                $this->dbg("PTZ", "SAVE", ['id'=>$id, 'name'=>$name, 'ok'=>$ok]);
+                $this->dbg("PTZ", "Preset speichern", ['id'=>$id, 'ok'=>$ok]);
                 return $ok;
 
             case 'rename':
@@ -218,13 +218,13 @@ trait ReolinkPtz
                 $name = preg_replace('/[^\p{L}\p{N}\s\-\_\.]/u', '', trim($name));
                 $name = mb_substr($name, 0, 32, 'UTF-8');
                 $ok = $this->PTZ_RenamePreset($id, $name);
-                $this->dbg("PTZ", "RENAME", ['id'=>$id, 'name'=>$name, 'ok'=>$ok]);
+                $this->dbg("PTZ", "Preset umbenennen", ['id'=>$id, 'ok'=>$ok]);
                 return $ok;
 
             case 'delete':
                 if ($id === null || $id < 0) { $this->dbg("PTZ","id fehlt"); return false; }
                 $ok = $this->PTZ_DeletePreset($id);
-                $this->dbg("PTZ", "DELETE", ['id'=>$id, 'ok'=>$ok]);
+                $this->dbg("PTZ", "Preset löschen", ['id'=>$id, 'ok'=>$ok]);
                 return $ok;
 
             case 'zoomin':  return $this->ptzZoom('in',  $stepParam);
@@ -236,14 +236,14 @@ trait ReolinkPtz
                 $info = $this->getZoomInfo();
                 if (is_array($info)) $pos = max($info['min'], min($info['max'], $pos));
                 $ok = $this->setZoomPos($pos);
-                $this->dbg("PTZ", "ZOOMPOS", ['pos'=>$pos, 'ok'=>$ok]);
+                $this->dbg("PTZ", "Zoomposition", ['pos'=>$pos, 'ok'=>$ok]);
                 return $ok;
         }
 
         $map = [ 'left' => 'Left', 'right' => 'Right', 'up' => 'Up', 'down' => 'Down' ];
         $k = strtolower($cmd);
         if (!isset($map[$k])) {
-            $this->dbg("PTZ", "Unbekanntes Kommando", $cmd);
+            $this->dbg("PTZ", "Unbekanntes Kommando");
             return false;
         }
         return $this->ptzCtrl($map[$k]);
@@ -280,8 +280,8 @@ trait ReolinkPtz
             }
         }
         if (!$suppress) {
-            $this->dbg("PTZ", "postCmdDual FAIL", ['cmd'=>$cmd, 'body'=>$body]);
-            $this->LogMessage("Reolink/PTZ: postCmdDual FAIL for {$cmd}", KL_ERROR);
+            $this->dbg("PTZ", "Befehlsvarianten fehlgeschlagen", ['cmd'=>$cmd]);
+            $this->LogMessage("Reolink/PTZ: Befehl fehlgeschlagen {$cmd}", KL_ERROR);
         }
         return null;
     }
@@ -372,7 +372,7 @@ trait ReolinkPtz
                 $this->collectPresetsRecursive($res, $list, $seen);
             }
             if (empty($list)) {
-                $this->dbg('PTZ', 'Keine Presets erkannt', $res);
+                $this->dbg('PTZ', 'Keine Presets erkannt');
             }
         } else {
             $this->dbg('PTZ', 'Kein gueltiges Array-Response');
@@ -474,7 +474,7 @@ trait ReolinkPtz
             $entry['name'] = mb_substr($n, 0, 32, 'UTF-8');
         }
         $ok = is_array($this->postCmdDual('SetPtzPreset', ['channel'=>0] + $entry, 'PtzPreset', true));
-        if (!$ok) $this->dbg('PTZ/SetPtzPreset', 'Fehlgeschlagen', $entry);
+        if (!$ok) $this->dbg('PTZ/SetPtzPreset', 'Fehlgeschlagen', ['id'=>$id]);
         return (bool)$ok;
     }
 
@@ -485,7 +485,7 @@ trait ReolinkPtz
         $name = mb_substr($name, 0, 32, 'UTF-8');
 
         $ok = is_array($this->postCmdDual('SetPtzPreset', ['channel'=>0, 'id'=>$id, 'name'=>$name], 'PtzPreset', true));
-        if (!$ok) $this->dbg('PTZ/Rename', 'Fehlgeschlagen', ['id'=>$id,'name'=>$name]);
+        if (!$ok) $this->dbg('PTZ/Rename', 'Fehlgeschlagen', ['id'=>$id]);
         return (bool)$ok;
     }
 
@@ -528,7 +528,7 @@ trait ReolinkPtz
         foreach ($presets as $p) {
             $pname = mb_strtolower((string)$p['name']);
             if ($pname === $needle) {
-                $this->SendDebug(__FUNCTION__, 'Exakter Treffer: '.$p['name'].' (#'.$p['id'].')', 0);
+                $this->dbg('PTZ', 'Preset-ID gefunden', (int)$p['id']);
                 return $this->ptzGotoPreset((int)$p['id']);
             }
         }
@@ -538,13 +538,13 @@ trait ReolinkPtz
             foreach ($presets as $p) {
                 $pname = mb_strtolower((string)$p['name']);
                 if (mb_stripos($pname, $needle) !== false) {
-                    $this->SendDebug(__FUNCTION__, 'Teiltreffer: '.$p['name'].' (#'.$p['id'].')', 0);
+                    $this->dbg('PTZ', 'Passende Preset-ID gefunden', (int)$p['id']);
                     return $this->ptzGotoPreset((int)$p['id']);
                 }
             }
         }
 
-        $this->SendDebug(__FUNCTION__, 'Kein Preset mit Name "'.$name.'" gefunden', 0);
+        $this->dbg('PTZ', 'Kein passendes Preset gefunden');
         return false;
     }
 

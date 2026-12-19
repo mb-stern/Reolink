@@ -466,6 +466,7 @@ class Reolink extends IPSModuleStrict
                 return;
             case 'AddCameraWebhook':
                 $message = $this->addCameraWebhook();
+                $this->dbg('WEBHOOK', $message);
                 $this->UpdateFormField('WebhookResult', 'caption', $message);
                 return;
             case 'ScanNvr':
@@ -535,64 +536,50 @@ class Reolink extends IPSModuleStrict
         return $this->ReadPropertyBoolean("InstanceStatus") && ($this->GetStatus() === 102);
     }
 
-    private function dbg(string $topic, string $message, $data = null, bool $ignored = false): void
+    // Suppress repeated health reports, not actual events or user commands.
+    private function debugState(string $topic, string $key, string $message): void
     {
-        $label = strtoupper($topic);
-        $text  = $message;
+        $buffer = 'Debug_' . md5($topic . '/' . $key);
+        $last = json_decode($this->GetBuffer($buffer), true);
+        $hash = hash('sha256', $message);
+        if (($last[0] ?? '') === $hash && time() - $last[1] < 300) return;
+        $this->SetBuffer($buffer, json_encode([$hash, time()]));
+        $this->dbg($topic, $message);
+    }
+
+    private function debugChannel(): string
+    {
+        return $this->ReadPropertyBoolean('ExperimentalNvr')
+            ? sprintf('NVR-Kanal %02d', $this->channel() + 1) : 'Direktkamera';
+    }
+
+    private function dbg(string $topic, string $message, mixed $data = null): void
+    {
         if ($data !== null) {
-            $text .= ' | ' . $this->toStr($this->redactDeep($data));
+            $safe = $this->redactDeep($data);
+            $message .= ' | ' . (is_string($safe) ? $safe : json_encode($safe,
+                JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE));
         }
-        $this->SendDebug($label, $text, 0);
+        $this->SendDebug(strtoupper($topic), $this->redactDeep($message), 0);
     }
 
-    private function toStr($v): string
+    private function redactDeep(mixed $value): mixed
     {
-        if (is_string($v)) return $v;
-        return json_encode($v, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
-    }
-
-    private function redactDeep($value)
-    {
+        if (is_object($value)) $value = (array)$value;
         if (is_array($value)) {
             $out = [];
-            foreach ($value as $k => $v) {
-                $lk = strtolower((string)$k);
-
-                if (in_array($lk, ['password','pass','pwd','token','apikey','authorization','auth','bearer','secret','hookurl','hookbody'], true)) {
-                    $out[$k] = '***';
-
-                } elseif (in_array($lk, ['user','username'], true)) {
-                    if (is_scalar($v) || (is_object($v) && method_exists($v, '__toString'))) {
-                        $out[$k] = $this->maskMiddle((string)$v);
-                    } else {
-                        $out[$k] = $this->redactDeep($v);
-                    }
-
-                } else {
-                    $out[$k] = $this->redactDeep($v);
-                }
+            foreach ($value as $key => $field) {
+                $name = strtolower(preg_replace('/[^a-z0-9]/i', '', (string)$key));
+                $out[$key] = preg_match('/password|token|secret|authorization|serial|key$|^sn$|^uid$|^user(name)?$|^pass$|^pwd$|^auth$|bearer|hookurl|hookbody|cookie|^mac(address)?$/', $name)
+                    ? '***' : $this->redactDeep($field);
             }
             return $out;
         }
-
-        if (is_string($value)) {
-            $s = $value;
-            $s = preg_replace('/([?&])(user|username)=([^&#\s]*)/i', '$1$2=***', $s);
-            $s = preg_replace('/([?&])(password|pass|pwd)=([^&#\s]*)/i', '$1$2=***', $s);
-            $s = preg_replace('/([?&])(token|apikey|key)=([^&#\s]*)/i', '$1$2=***', $s);
-            $s = preg_replace('/(Authorization:\s*Bearer\s+)[^\s"]+/i', '$1***', $s);
-            $s = preg_replace('/(Authorization:\s*Basic\s+)[A-Za-z0-9+\/=]+/i', '$1***', $s);
-            return $s;
-        }
-
-        return $value;
-    }
-
-    private function maskMiddle(string $s): string
-    {
-        if ($s === '') return '';
-        if (mb_strlen($s) <= 2) return str_repeat('*', mb_strlen($s));
-        return mb_substr($s, 0, 1) . '***' . mb_substr($s, -1);
+        if (!is_string($value)) return $value;
+        $text = str_replace(["\r","\n"], ' ', $value);
+        $text = preg_replace('~((?:https?|rtsp)://)[^/\s]*@~i', '$1***@', $text);
+        $text = preg_replace('~(Authorization:\s*(?:Bearer|Basic)\s+)\S+~i', '$1***', $text);
+        return preg_replace('~\b(user(?:name)?|pass(?:word)?|pwd|token|(?:api|ptz)?key|secret|serial(?:number|no|nr)?|sn|uid)\s*[:=]\s*[^&\s,]+~i', '$1=***', $text);
     }
 
     // ---------------------------
@@ -887,7 +874,7 @@ class Reolink extends IPSModuleStrict
         if (!$readme) return null;
 
         $info = $this->findLatestFirmwareForInstalled($readme, $firm);
-        $this->dbg('FW', 'info', $info);
+        $this->dbg('FW', 'Firmwareinformationen ausgewertet');
 
         return $info;
     }
@@ -935,7 +922,7 @@ class Reolink extends IPSModuleStrict
     private function fetchFirmwareReadme(): ?string
     {
         $url = 'https://raw.githubusercontent.com/AT0myks/reolink-fw-archive/main/README.md';
-        $this->dbg('FirmwareCheck', 'Lade README', ['url' => $url]);
+        $this->dbg('FW', 'Versionshinweise werden geladen');
 
         $ch = curl_init($url);
         curl_setopt_array($ch, [
@@ -954,7 +941,7 @@ class Reolink extends IPSModuleStrict
             $err  = curl_error($ch);
             $code = curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
             curl_close($ch);
-            $this->dbg('FirmwareCheck', 'README cURL FAIL', ['err' => $err, 'http' => $code]);
+            $this->dbg('FW', 'Download fehlgeschlagen', ['http' => $code]);
             return null;
         }
 
@@ -1183,7 +1170,7 @@ class Reolink extends IPSModuleStrict
         $url          = 'https://home-cdn.reolink.us/wp-content/assets/app/model-images/' .
                         $encodedModel . '/product.png';
 
-        $this->SendDebug('ModelImage', 'Lade Bild von: ' . $url, 0);
+        $this->debugState('MODELLBILD', 'download', 'Modellbild wird geladen');
 
         $imgData = @file_get_contents($url);
         if (!$imgData || $imgData === '') {
@@ -1286,7 +1273,7 @@ class Reolink extends IPSModuleStrict
             $devInfo = $res[0]['value']['DevInfo'] ?? [];
         }
 
-        $this->SendDebug('DevInfo', 'Parsed: ' . print_r($devInfo, true), 0);
+        $this->debugState('GERÄT', 'info', 'Geräteinformationen empfangen');
 
         // Nur cachen, wenn wirklich etwas drin ist
         if (!empty($devInfo)) {
@@ -1406,12 +1393,14 @@ class Reolink extends IPSModuleStrict
 
         $raw = file_get_contents('php://input', false, null, 0, 65537);
         if ($raw === false || strlen($raw) > 65536) {
+            $this->debugState('WEBHOOK', 'size', 'Eingang verworfen – Nachricht zu gross oder nicht lesbar');
             header('HTTP/1.1 413 Payload Too Large');
             return;
         }
         $data = json_decode($raw, true);
         $ptz = $data['ptz'] ?? $_POST['ptz'] ?? $_GET['ptz'] ?? null;
         if (!$this->authorizedHook($ptz !== null)) {
+            $this->debugState($ptz === null ? 'WEBHOOK' : 'PTZ', 'auth', 'Eingang verworfen – Authentifizierung fehlgeschlagen');
             header('HTTP/1.1 403 Forbidden');
             return;
         }
@@ -1427,6 +1416,7 @@ class Reolink extends IPSModuleStrict
         if ($ptz === null && is_array($data)) {
             $source = $data['alarm']['channel'] ?? $data['channel'] ?? null;
             if ($this->ReadPropertyBoolean('ExperimentalNvr') && filter_var($source, FILTER_VALIDATE_INT) !== $this->channel()) {
+                $this->debugState('WEBHOOK', 'channel', $this->debugChannel() . ' – Kanal fehlt oder stimmt nicht überein');
                 header('HTTP/1.1 204 No Content');
                 return;
             }
@@ -1439,7 +1429,7 @@ class Reolink extends IPSModuleStrict
             }
         }
 
-        $this->dbg('WEBHOOK', 'No PTZ / no usable payload');
+        $this->debugState('WEBHOOK', 'payload', 'Nachricht ohne verwertbares Ereignis');
         header('HTTP/1.1 400 Bad Request');
         header('Content-Type: text/plain; charset=utf-8');
         echo "ERROR";
@@ -1453,6 +1443,12 @@ class Reolink extends IPSModuleStrict
     {
         if (!is_string($data['alarm']['type'] ?? null)) return;
         $type = $data['alarm']['type'];
+        $label = ['PEOPLE'=>'Person','ANIMAL'=>'Tier','VEHICLE'=>'Fahrzeug','MD'=>'Bewegung','VISITOR'=>'Klingeln','TEST'=>'Test'][$type] ?? null;
+        if ($label === null) {
+            $this->debugState('WEBHOOK', 'unknown', 'Unbekannte Ereignisart ignoriert');
+            return;
+        }
+        $this->dbg('WEBHOOK', $this->debugChannel() . ' – ' . $label . ' empfangen');
         $motionIdent = ['PEOPLE' => 'Person', 'ANIMAL' => 'Tier', 'VEHICLE' => 'Fahrzeug'][$type] ?? null;
         if ($motionIdent !== null) $this->MotionLightingCameraDetection($motionIdent);
 
@@ -1490,7 +1486,6 @@ class Reolink extends IPSModuleStrict
     {
         $timerName = $ident . "_Reset";
         if (!@$this->GetIDForIdent($ident)) return;
-        $this->dbg('POLLING', "Setze '$ident' auf true");
         $this->SetValue($ident, true);
         $this->SetTimerInterval($timerName, max(1, $this->ReadPropertyInteger('MotionHold')) * 1000);
     }
@@ -1502,6 +1497,7 @@ class Reolink extends IPSModuleStrict
         $this->SetTimerInterval($timerName, 0);
         if (@$this->GetIDForIdent($ident)) {
             $this->SetValue($ident, false);
+            $this->dbg('TIMER', $this->debugChannel() . " – $ident nach Nachlauf zurückgesetzt");
         }
     }
 
@@ -1633,22 +1629,34 @@ class Reolink extends IPSModuleStrict
             'param' => ['channel' => 0]
         ]], 'POLLING');
         $aiState = $response[0]['value'] ?? null;
-        if (!is_array($aiState)) return;
+        if (!is_array($aiState)) {
+            $this->debugState('POLLING', 'health', $this->debugChannel() . ' – GetAiState ohne gültige Antwort');
+            return;
+        }
+        $this->debugState('POLLING', 'health', $this->debugChannel() . ' – GetAiState empfangen');
 
         foreach (['dog_cat', 'people', 'vehicle'] as $type) {
             $state = $aiState[$type]['alarm_state'] ?? null;
             if (in_array($state, [0, 1, '0', '1', false, true], true)) {
-                $this->PollingUpdateState($type, (int)$state);
+                $this->updateDetectionState($type, (int)$state, 'POLLING');
             }
         }
     }
 
-    private function PollingUpdateState(string $type, int $state)
+    private function updateDetectionState(string $type, int $state, string $source): void
     {
         $mapping = [ "dog_cat" => "Tier", "people" => "Person", "vehicle" => "Fahrzeug", "motion" => "Bewegung", "visitor" => "Besucher" ];
         if (!isset($mapping[$type])) return;
 
         $ident = $mapping[$type];
+        $key = 'Detection_' . $source . '_' . $ident;
+        $old = $this->GetBuffer($key);
+        if ($old !== (string)$state) {
+            $this->SetBuffer($key, (string)$state);
+            if ($state || $old === '1') {
+                $this->dbg($source, $this->debugChannel() . ' – ' . $ident . ($state ? ' erkannt' : ' nicht mehr gemeldet'));
+            }
+        }
         if ($state === 1 && in_array($type, ['dog_cat','people','vehicle'], true)) $this->MotionLightingCameraDetection($ident);
         $variableID = @$this->GetIDForIdent($ident);
         if (!$variableID) return;
@@ -1668,7 +1676,6 @@ class Reolink extends IPSModuleStrict
         if ($currentValue === $newValue) return;
 
         $this->SetValue($ident, $newValue);
-        $this->dbg('POLLING', "Setze '$ident'", ['value' => $newValue]);
         if ($newValue && $this->ReadPropertyBoolean("ShowSnapshots")) {
             $this->CreateSnapshotAtPosition($ident, IPS_GetObject($variableID)['ObjectPosition'] + 1);
         }
@@ -2240,7 +2247,7 @@ class Reolink extends IPSModuleStrict
         ]];
         $res = $this->apiCall($payload, 'AUDIO_PLAY');
         $ok  = is_array($res) && (($res[0]['code'] ?? -1) === 0);
-        if (!$ok) $this->dbg('AUDIO_PLAY', 'FAIL', $res ?? null);
+        if (!$ok) $this->dbg('SIRENE', 'Wiedergabe fehlgeschlagen');
         return $ok;
     }
 
@@ -2257,7 +2264,7 @@ class Reolink extends IPSModuleStrict
         ]];
         $res = $this->apiCall($payload, 'AUDIO_MANU');
         $ok  = is_array($res) && (($res[0]['code'] ?? -1) === 0);
-        if (!$ok) $this->dbg('AUDIO_MANU', 'FAIL', $res ?? null);
+        if (!$ok) $this->dbg('SIRENE', 'Manuelles Schalten fehlgeschlagen');
         return $ok;
     }
 

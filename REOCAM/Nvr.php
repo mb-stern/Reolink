@@ -89,10 +89,21 @@ trait ReolinkNvr
 
     private function writeNvrSchedule(string $domain, string $ident, mixed $value): bool
     {
+        $scope = $ident === (self::NVR_SWITCHES[$domain][0] ?? 'SirenEnabled') ? $this->debugChannel() : 'Rekorderweit';
+        $ok = $this->applyNvrSchedule($domain, $ident, $value);
+        $this->dbg('NVR', "$scope – $ident – " . ($ok ? 'Änderung durch Rücklesen bestätigt' : 'Änderung nicht bestätigt'));
+        return $ok;
+    }
+
+    private function applyNvrSchedule(string $domain, string $ident, mixed $value): bool
+    {
         $local = self::NVR_SWITCHES[$domain][0] ?? 'SirenEnabled';
         $global = $ident !== $local;
         if (!$this->ReadPropertyBoolean(self::API_DEFS[$domain]['prop'])) return false;
-        if ($global && !$this->ReadPropertyBoolean('EnableNvrWrites')) return false;
+        if ($global && !$this->ReadPropertyBoolean('EnableNvrWrites')) {
+            $this->dbg('NVR', 'Rekorderweite Änderung gesperrt');
+            return false;
+        }
         // Never derive a write from factory defaults or a cached value.
         $response = $this->apiFeatureGet($domain, 'NVR-CHECK');
         $name = self::API_DEFS[$domain]['node'];
@@ -100,7 +111,10 @@ trait ReolinkNvr
         if (!is_array($node)) return false;
         $v20 = $this->apiVersionGet($domain) === 'v20';
         if (!$global) {
-            if ($this->nvrChannelValue($domain, $node) === null) return false;
+            if ($this->nvrChannelValue($domain, $node) === null) {
+                $this->dbg('NVR', $this->debugChannel() . ' – kein eindeutiger Kanalwert, Schreibzugriff abgebrochen');
+                return false;
+            }
             $data = ['schedule' => ['channel' => $this->channel()]];
             if (!$v20) $data['schedule']['enable'] = (int)(bool)$value;
             else $data[$domain === 'alarm' ? 'enable' : 'scheduleEnable'] = (int)(bool)$value;
@@ -122,11 +136,17 @@ trait ReolinkNvr
         // A recorder can acknowledge a partial setting without applying it.
         // Never retry a channel change as a recorder-wide write.
         $after = $this->apiFeatureGet($domain, 'NVR-VERIFY')[0]['value'][$name] ?? null;
-        if (!is_array($after)) return false;
+        if (!is_array($after)) {
+            $this->dbg('NVR', "$cmd – Rücklesen fehlgeschlagen");
+            return false;
+        }
         $this->updateNvrSchedule($domain, $after);
         if (!$global) {
             if ($v20 && $domain !== 'alarm' && isset($node['enable'])
-                && (string)($after['enable'] ?? '') !== (string)$node['enable']) return false;
+                && (string)($after['enable'] ?? '') !== (string)$node['enable']) {
+                $this->dbg('NVR', "$cmd – Hauptschalter weicht nach Kanaländerung ab");
+                return false;
+            }
             return $this->nvrChannelValue($domain, $after) === (bool)$value;
         }
         if (isset($data['enable'])) {

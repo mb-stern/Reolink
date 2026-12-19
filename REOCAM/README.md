@@ -178,6 +178,17 @@ Unter **Bewegungserkennung/Aufnahmen** zeigt die Instanz die Erreichbarkeit des 
 
 Das Protokoll orientiert sich an [reolink_aio](https://github.com/starkillerOG/reolink_aio/tree/main/reolink_aio/baichuan). Die Unterstützung hängt von Modell, Firmware und Konto ab. Protokoll und Rückfall wurden mit simulierten Antworten geprüft. Ein Hardwaretest steht aus.
 
+### Diagnose im Symcon-Debugfenster
+
+Das Debugfenster der Kamera öffnen und ein Ereignis auslösen. Die Ausgabe unterscheidet **TCP**, **WEBHOOK** und **POLLING**. **TIMER** meldet das Zurücksetzen nach der Nachlaufzeit. Eine Meldung über ein empfangenes Ereignis bedeutet noch nicht, dass die zugehörige Variable aktiviert ist.
+
+- **TCP** zeigt Socket-ID, zuständige Instanz, Anmeldung und Abonnement. Bei gemeinsamem Socket stehen die Anmeldedetails in der zuständigen Kamera-Instanz. Der API-Kanal beginnt bei 0, die Kanalnummer im Formular bei 01.
+- **FALLBACK** zeigt, weshalb die Instanz auf Polling zurückgreift. **POLLING** meldet die KI-Abfrage und Zustandswechsel.
+- **API** zeigt Befehle, bestätigte Varianten und verfügbare Fehlercodes. **NVR** zeigt, ob das Rücklesen den Schreibvorgang bestätigt hat.
+- **DISCOVERY** zeigt im Debug der Gerätesuche eine Zusammenfassung der Treffer. In der Kamera-Instanz steht die Anzahl der gemeldeten und erreichbaren NVR-Kanäle.
+
+Gleichbleibende Zustandsmeldungen werden für fünf Minuten zusammengefasst. Die Kamera-Instanz gibt keine TCP-Rohdaten aus. Vor dem Teilen von Protokollen auch den Debug des separaten Client Socket auf vertrauliche Inhalte prüfen.
+
 ### Sicherheit und Intervalle
 
 - **Alarm-Webhooks** bleiben bei leerem Schlüssel aus Kompatibilitätsgründen offen. Einen langen zufälligen Schlüssel hinterlegen und denselben Wert als Header `X-Reolink-Key` oder URL-codiert als `?key=…` an den angezeigten Pfad anhängen. Header bevorzugen, da URLs in Protokollen landen können. Den Hook nur über vertrauenswürdige Netze oder einen abgesicherten HTTPS-Zugang bereitstellen.

@@ -19,6 +19,7 @@ trait ReolinkTcp
 
     private function resetSession(int $wait = 0): void
     {
+        if ($wait > 0) $this->debugState('TCP', 'retry', "Neuer Verbindungsversuch frühestens in $wait Sekunden");
         foreach (['Phase','Pending','Key','Channels','Received','Sent'] as $name) $this->SetBuffer($name, '');
         $this->SetBuffer('Retry', (string)(time() + $wait));
     }
@@ -54,12 +55,15 @@ trait ReolinkTcp
         $this->locked(function () {
             if (!$this->isActive() || !$this->ReadPropertyBoolean('EnableTcpPush')) return;
             if (!$this->attachSocket() || !$this->validSocket()) {
+                $this->debugState('TCP', 'socket', 'Client Socket nicht verbunden oder Adresse bzw. Port unpassend');
                 $this->SetBuffer('Receiver', '');
                 if ($this->GetBuffer('Phase') !== '') $this->resetSession();
                 $this->showEventStatus('Symcon Client Socket mit passender IP und Port 9000 verbinden und öffnen. Polling aktiv.');
                 return;
             }
+            $socket = IPS_GetInstance($this->InstanceID)['ConnectionID'];
             $owner = $this->socketOwner();
+            $this->debugState('TCP', 'socket', "Client Socket #$socket verbunden – Empfang über Instanz #$owner");
             if (!$owner) $this->showEventStatus('Client Socket und Benutzerkonto prüfen. Polling aktiv.');
             $this->SetBuffer('Receiver', (string)$owner);
             if ($owner !== $this->InstanceID || !function_exists('openssl_decrypt')
@@ -72,11 +76,17 @@ trait ReolinkTcp
             $age = $now - (int)$this->GetBuffer('Sent');
             if ($phase === '') {
                 if ($now < (int)$this->GetBuffer('Retry')) return;
+                $this->dbg('TCP', 'Anmeldung gestartet');
                 $this->SetBuffer('Phase', 'challenge');
                 $this->sendFrame(1, '', true);
             } elseif ($phase !== 'listen') {
-                if ($age > 12) $this->resetSession(120);
+                if ($age > 12) {
+                    $step = ['challenge'=>'Anmeldeanfrage','login'=>'Anmeldung','subscribe'=>'Ereignisabonnement'][$phase] ?? 'Verbindung';
+                    $this->dbg('TCP', "Zeitüberschreitung – $step");
+                    $this->resetSession(120);
+                }
             } elseif ($now - (int)$this->GetBuffer('Received') > 25) {
+                $this->dbg('TCP', 'Verbindung unterbrochen – seit über 25 Sekunden keine Antwort');
                 $this->resetSession(30);
             } elseif ($age >= 10) {
                 $this->sendFrame(93);
@@ -92,7 +102,7 @@ trait ReolinkTcp
             $action();
         } catch (Throwable $e) {
             $this->resetSession(120);
-            $this->SendDebug('TCP', 'Sitzung unterbrochen. Polling übernimmt.', 0);
+            $this->dbg('TCP', 'Sitzung unterbrochen – ' . get_class($e));
         } finally {
             IPS_SemaphoreLeave($lock);
         }
@@ -124,6 +134,7 @@ trait ReolinkTcp
             if ($this->GetBuffer('Phase') === '' || !$this->validSocket()) return;
             $input = $this->GetBuffer('Pending') . $hex;
             if (strlen($input) > 2097152 || !preg_match('/^[a-f0-9]*$/iD', $input) || strlen($input) % 2) {
+                $this->dbg('TCP', 'Ungültige Hex-Daten oder Empfangspuffer zu gross');
                 $this->resetSession(60);
                 return;
             }
@@ -132,16 +143,19 @@ trait ReolinkTcp
                 $h = unpack('a4magic/Vcmd/Vsize/Vid/vcode/nclass', $data);
                 $len = match ($h['class']) { 0x1465,0x1466=>20, 0x1464,0=>24, default=>0 };
                 if (!$len || $h['magic'] !== self::MAGIC || $h['size'] > 524288) {
+                    $this->dbg('TCP', 'Ungültiger Paketkopf oder Paket zu gross');
                     $this->resetSession(60);
                     return;
                 }
                 if (strlen($data) < $len + $h['size']) break;
                 $offset = $len === 24 ? unpack('V', $data, 20)[1] : 0;
-                if ($offset > $h['size']) { $this->resetSession(60); return; }
+                if ($offset > $h['size']) { $this->dbg('TCP', 'Ungültige Paketlänge'); $this->resetSession(60); return; }
                 $body = substr($data, $len + $offset, $h['size'] - $offset);
                 $data = substr($data, $len + $h['size']);
                 if ($len === 24 && !in_array($h['code'], [200,201,300], true)) {
                     if (in_array($h['cmd'], [1,31,93], true)) {
+                        $step = [1=>'Anmeldung',31=>'Ereignisabonnement',93=>'Verbindungsprüfung'][$h['cmd']];
+                        $this->dbg('TCP', $step . ' abgelehnt – Reolink-Code ' . $h['code']);
                         $this->resetSession($h['code'] === 401 ? 3600 : 300);
                         return;
                     }
@@ -162,7 +176,11 @@ trait ReolinkTcp
         if ($cmd === 1 && $phase === 'challenge') {
             $xml = $this->parseXml($this->loginEncoding($body, $h['id'] & 255));
             $nonce = (string)($xml->Encryption->nonce ?? '');
-            if ($this->socketOwner() !== $this->InstanceID || $nonce === '' || strlen($nonce) > 256) { $this->resetSession(300); return; }
+            if ($this->socketOwner() !== $this->InstanceID || $nonce === '' || strlen($nonce) > 256) {
+                $this->dbg('TCP', 'Anmeldung abgebrochen – Verbindung gewechselt oder ungültige Geräteantwort');
+                $this->resetSession(300);
+                return;
+            }
             $password = $this->ReadPropertyString('Password');
             $digest = static fn(string $v): string => substr(strtoupper(md5($v . $nonce)), 0, 31);
             $user = $digest($this->ReadPropertyString('Username'));
@@ -174,9 +192,11 @@ trait ReolinkTcp
                 '<LoginNet version="1.1"><type>LAN</type><udpPort>0</udpPort></LoginNet></body>';
             $this->sendFrame(1, $this->loginEncoding($login, 250));
         } elseif ($cmd === 1 && $phase === 'login' && $h['code'] === 200) {
+            $this->dbg('TCP', 'Anmeldung erfolgreich – Ereignisabonnement angefordert');
             $this->SetBuffer('Phase', 'subscribe');
             $this->sendFrame(31);
         } elseif ($cmd === 31 && $phase === 'subscribe') {
+            $this->dbg('TCP', 'Ereignisabonnement bestätigt – warte auf Kanalmeldung');
             $this->SetBuffer('Phase', 'listen');
             $this->SetBuffer('Received', (string)time());
         } elseif ($cmd === 93 && $phase === 'listen') {
@@ -185,6 +205,7 @@ trait ReolinkTcp
             $plain = openssl_decrypt($body, 'aes-128-cfb', $this->GetBuffer('Key'), OPENSSL_RAW_DATA, '0123456789abcdef');
             $xml = $this->parseXml($plain ?: '') ?? $this->parseXml($this->loginEncoding($body, $h['id'] & 255));
             if ($xml !== null) $this->events($xml);
+            else $this->debugState('TCP', 'xml', 'Ereignispaket nicht lesbar');
         }
     }
 
@@ -204,6 +225,7 @@ trait ReolinkTcp
             $status = array_map('trim', explode(',', strtolower((string)$event->status)));
             if (in_array('md', $status, true) || in_array('other', $types, true)) $types[] = 'motion';
             if (in_array('visitor', $status, true)) $types[] = 'visitor';
+            if (!isset($channels[$id])) $this->dbg('TCP', sprintf('Erste Ereignismeldung für API-Kanal %d', $id));
             $row = $channels[$id] ?? [];
             $row['seen'] = time();
             if (isset($event->AItype)) $row['ai'] = time();

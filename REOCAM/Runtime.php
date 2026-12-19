@@ -73,6 +73,7 @@ trait ReolinkRuntime
             $name = is_string($entry['name'] ?? null) ? trim(strip_tags($entry['name'])) : '';
             $available[$number] = $name ?: 'Reolink Kanal ' . ($number + 1);
         }
+        $this->debugState('DISCOVERY', 'channels', sprintf('NVR – %d Kanäle gemeldet, %d online', count($channels), count($available)));
         $this->WriteAttributeString('DiscoveryChannelCache', json_encode([
             'time' => time(), 'ip' => trim($this->ReadPropertyString('CameraIP')), 'channels' => $available
         ], JSON_INVALID_UTF8_SUBSTITUTE));

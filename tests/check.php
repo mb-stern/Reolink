@@ -90,7 +90,7 @@ class IPSModuleStrict
     public function GetStatus() { return 102; }
     public function GetIDForIdent($k) { if ($k === 'StreamURL') return 45678; if ($k === 'Person') return 42; return in_array($k, ['Person','ApiLastSuccess','ApiOnline','ApiErrors','ApiLatency','KameraOnline','IRLights','WhiteLed','NvrPush','NvrFTP','NvrRecord','NvrEmail','EmailNotify','FTPEnabled','PushNotify','RecEnabled','EmailInterval','EmailContent','SirenEnabled']) ? $k : false; }
     public function SetTimerInterval($k, $v) { assert(isset($this->timers[$k])); $this->t[$k] = $v; }
-    public function SendDebug($k, $msg, $f) { $this->debug[] = $msg; }
+    public function SendDebug($k, $msg, $f) { assert($f === 0); $this->debug[] = $k . ' | ' . $msg; }
     public function LogMessage($msg, $f) { $this->debug[] = $msg; }
     public function SetValue($k, $x) { global $values; $values[$k] = $x; }
     public function UpdateFormField($k, $field, $value) { $this->fields[$k][$field] = $value; }
@@ -144,6 +144,23 @@ $r->Polling();
 assert(GetValue('Person'));
 $r->Polling();
 assert(GetValue('Person') && !$queue && count($calls) === 7 && GetValue('ApiErrors') === 1);
+assert(in_array('POLLING | Direktkamera – Person erkannt', $r->debug, true));
+assert(in_array('POLLING | Direktkamera – Person nicht mehr gemeldet', $r->debug, true));
+assert(count(array_keys($r->debug, 'POLLING | Direktkamera – Person erkannt', true)) === 1);
+$startDebug = count($r->debug);
+$call('ProcessAllData', ['alarm'=>['type'=>'PEOPLE','serial'=>'hide-serial']]);
+$call('ProcessAllData', ['alarm'=>['type'=>'hide-unknown']]);
+$hookLog = implode("\n", array_slice($r->debug,$startDebug));
+assert(str_contains($hookLog,'WEBHOOK | Direktkamera – Person empfangen') && !str_contains($hookLog,'POLLING'));
+assert(!str_contains($hookLog,'hide-'));
+$call('dbg', 'test', 'https://user:hide-password@cam/?token=hide-query', [
+    'serialNumber'=>'hide-serial','User'=>['password'=>'hide-secret'],'api_key'=>'hide-key',
+    'path'=>'http://cam/?key=hide-hook','uid'=>'hide-uid','hookBody'=>'hide-body',
+    'child'=>(object)['WebHookSecret'=>'hide-nested','Authorization'=>'hide-header']]);
+assert(!str_contains(end($r->debug),'hide-'));
+$call('debugState','TEST','health','stabil');
+$call('debugState','TEST','health','stabil');
+assert(count(array_keys($r->debug,'TEST | stabil',true)) === 1);
 $r->ResetMoveTimer('Person');
 assert(!GetValue('Person'));
 $r->p['WebhookSecret'] = 'key';
@@ -307,6 +324,8 @@ $unchanged = ['code'=>0,'value'=>['Push'=>['enable'=>1,'scheduleEnable'=>0,'sche
 $queue = [$unchanged, $success, $unchanged];
 assert(!$call('writeNvrSchedule','push','PushNotify',true) && !$queue);
 assert(!GetValue('PushNotify'));
+assert(in_array('NVR | NVR-Kanal 03 – PushNotify – Änderung nicht bestätigt', $r->debug, true));
+assert(in_array('NVR | NVR-Kanal 03 – PushNotify – Änderung durch Rücklesen bestätigt', $r->debug, true));
 assert(!$call('nvrCommandAllowed', ['cmd'=>'SetPushV20','param'=>['Push'=>[
     'scheduleEnable'=>1,'schedule'=>['channel'=>2,'table'=>[]]]]], false));
 $queue = [['code'=>0,'value'=>['AiAlarm'=>['channel'=>2,'ai_type'=>'people','sensitivity'=>35,'stay_time'=>9]]],$success];
@@ -427,6 +446,8 @@ assert(!$queue && $r->t['FeatureCheck'] === 0 && $r->a['LastFeatureCheck'] > 0);
 $updated = json_decode($r->fields['ApiFeatureMatrix']['values'], true);
 assert(count($updated) === 12 && array_unique(array_column($updated, 'supported')) === ['Bestätigt']);
 assert($updated[1]['version'] === 'Legacy');
+assert(str_contains(implode("\n",$r->debug), 'Legacy bestätigt (GetFtp)'));
+assert(str_contains(implode("\n",$r->debug), 'rspCode=-3'));
 assert(array_map(fn($batch) => $batch[0]['cmd'], array_slice($calls, $start, 4)) ===
     ['GetAbility', 'GetFtpV20', 'GetFtp', 'GetRecV20']);
 assert($updated[2]['version'] === 'V20' && $updated[2]['readCmd'] === 'GetRecV20');
@@ -527,11 +548,16 @@ foreach ([[$ip=>$nvr], []] as $devices) {
     assert(!isset($rows[0]['create']['configuration']['EnablePolling']));
     assert($rows[2]['create']['configuration']['Channel'] === 1 && $rows[2]['name'] === 'B');
 }
+$rec2 = array_replace($known[77],['ip'=>$ip2,'key'=>'recorder2','channels'=>[0=>'B',1=>'C']]);
+$multi = $rowsFor([$ip=>$nvr,$ip2=>$rec2], $known + [79=>$rec2]);
+assert(array_column($multi,'instanceID') === [77,78,0,79,0]);
+assert($multi[2]['address'] !== $multi[4]['address'] && $multi[2]['connection'] === $multi[4]['connection']);
 // Existing direct cameras remain linked by ID, including HTTPS-only and offline instances.
 $installed = ['CameraIP'=>$ip,'UseHttps'=>true,'VerifyTLS'=>true,'ExperimentalNvr'=>false,'DiscoveryKey'=>''];
 $search->a['LastResults'] = json_encode(['time'=>time(),'devices'=>[$ip=>$cam]]);
 $discoveryForm = json_decode($search->GetConfigurationForm(), true, 512, JSON_THROW_ON_ERROR);
 $linked = array_column($discoveryForm['actions'], null, 'name')['ReolinkDevices']['values'];
+assert(str_starts_with(end($search->debug),'DISCOVERY | 1 Netzwerkantworten, 1 eingerichtet'));
 assert(count($linked) === 1 && $linked[0]['instanceID'] === 12345);
 assert(!isset($linked[0]['create']['configuration']['UseHttps']));
 assert($installed['UseHttps'] && $installed['VerifyTLS']);

@@ -34,6 +34,16 @@ class ReolinkDeviceSearch extends IPSModuleStrict
             ? 'Suche läuft oder UDP-Port 3000 ist nicht verfügbar.'
             : ($devices ? 'Geräte prüfen und anlegen. Danach die Zugangsdaten je Instanz ergänzen.'
                 : 'Keine LAN-Antwort. Geräte können auch per IP eingerichtet werden.');
+        $rows = $this->deviceRows($devices, $known);
+        $existing = count(array_filter($rows, static fn($row) => !empty($row['instanceID'])));
+        $new = count(array_filter($rows, static fn($row) => empty($row['instanceID']) && isset($row['create'])));
+        $summary = sprintf('%d Netzwerkantworten, %d eingerichtet, %d neu, %d unklar',
+            count($devices), $existing, $new, count($rows) - $existing - $new);
+        if (!isset($cache['devices'])) $summary .= ' – Suche läuft oder UDP-Port 3000 nicht verfügbar';
+        if ($this->GetBuffer('DiscoverySummary') !== $summary) {
+            $this->SetBuffer('DiscoverySummary', $summary);
+            $this->SendDebug('DISCOVERY', $summary, 0);
+        }
         return json_encode(['actions' => [
             ['type' => 'Label', 'caption' => $message],
             ['type' => 'Label', 'caption' => count($known) . ' eingerichtete Instanzen. Bestehende Einstellungen bleiben unverändert.'],
@@ -46,7 +56,7 @@ class ReolinkDeviceSearch extends IPSModuleStrict
                     ['name' => 'connection', 'caption' => 'Zugriffsweg', 'width' => '190px'],
                     ['name' => 'state', 'caption' => 'Status', 'width' => 'auto']
                 ],
-                'values' => $this->deviceRows($devices, $known)]
+                'values' => $rows]
         ]], JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR);
     }
 
