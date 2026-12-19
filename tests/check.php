@@ -92,7 +92,8 @@ function IPS_GetProperty($id, $key) {
     if ($id===99902 || $id===99903) return $key==='Host' ? 'camera.local' : 9000;
     return $installed[$key];
 }
-function IPS_GetName($id) { return 'Bestehender Eingang'; }
+function IPS_GetName($id) { global $socketName; return $id === 99902 ? ($socketName ?? '') : 'Bestehender Eingang'; }
+function IPS_SetName($id,$name) { global $socketName; assert($id === 99902); $socketName = $name; return true; }
 function IPS_GetKernelRunlevel() { return KR_READY; }
 function IPS_SemaphoreEnter($name, $timeout) { return true; }
 function IPS_SemaphoreLeave($name) { global $released; $released[] = $name; }

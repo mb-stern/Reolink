@@ -254,10 +254,33 @@ trait ReolinkEvents
         $this->showEventStatus('TCP-Push wird verbunden.');
     }
 
+    private function namePushSocket(int $id, bool $created = false): void
+    {
+        if (!$id || $this->GetBuffer('NamedSocket') === (string)$id) return;
+        try {
+            $host = trim($this->ReadPropertyString('CameraIP'));
+            if ($host === '' || IPS_GetInstance($id)['ModuleInfo']['ModuleID'] !== self::PUSH_SOCKET
+                || IPS_GetProperty($id,'Host') !== $host || IPS_GetProperty($id,'Port') !== 9000) return;
+            $name = trim(IPS_GetName($id));
+            if ($name === '' || ($created && $name === 'Client Socket')) {
+                // A shared recorder socket must not carry an individual channel name.
+                $device = $this->ReadPropertyBoolean('ExperimentalNvr')
+                    ? 'NVR · ' . $host : (trim(IPS_GetName($this->InstanceID)) ?: $host);
+                if (!IPS_SetName($id, 'Reolink · ' . $device)) return;
+            }
+            $this->SetBuffer('NamedSocket', (string)$id);
+        } catch (Throwable $e) {
+            $this->debugState('TCP','name',"Name für Client Socket #$id konnte nicht gesetzt werden");
+        }
+    }
+
     private function attachSocket(): bool
     {
-        // Respect the connection selected by Symcon. Never change another I/O's settings.
-        if (IPS_GetInstance($this->InstanceID)['ConnectionID']) return true;
+        $parent = IPS_GetInstance($this->InstanceID)['ConnectionID'];
+        if ($parent) {
+            $this->namePushSocket($parent);
+            return true;
+        }
         $retry = $this->GetBuffer('SocketMiss') === '1' && !$this->GetBuffer('PushFallback');
         if (!$this->portOpen() && !($retry && $this->portOpen(true))) return false;
         $host = trim($this->ReadPropertyString('CameraIP'));
@@ -290,6 +313,7 @@ trait ReolinkEvents
                 if (!$configured) IPS_DeleteInstance($id);
             }
             if (!$configured) return false;
+            $this->namePushSocket($id, true);
             $matches[] = $id;
         }
         if (count($matches) !== 1) {
@@ -297,6 +321,7 @@ trait ReolinkEvents
             return false;
         }
         $ok = IPS_ConnectInstance($this->InstanceID, $matches[0]);
+        if ($ok) $this->namePushSocket($matches[0]);
         $this->debugState('TCP', 'attach', 'Client Socket #' . $matches[0] . ($ok ? ' zugeordnet' : ' – Zuordnung fehlgeschlagen'));
         return $ok;
     }
