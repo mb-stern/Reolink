@@ -44,10 +44,12 @@ function IPS_GetInstanceListByModuleID($guid) { global $module, $sockets, $camer
     if ($guid === '{3CFF0FD9-E306-41DB-9B5A-9D06D38576C3}') return $sockets ?? [99902];
     assert($guid === $module['id']);
     return $cameraIDs ?? [12345]; }
+function IPS_GetInstanceList() { return [12345,99901,99902]; }
+function IPS_HasChanges($id) { global $pendingIO; return $pendingIO ?? false; }
 function IPS_InstanceExists($id) { return in_array($id,[12345,99901,99902],true); }
 function IPS_GetInstance($id) {
-    global $module,$connected,$socketID;
-    return ['ModuleInfo'=>['ModuleID'=>$id===99902?'{3CFF0FD9-E306-41DB-9B5A-9D06D38576C3}':$module['id']],
+    global $module,$connected,$socketID,$foreignIO;
+    return ['ModuleInfo'=>['ModuleID'=>$id===99902?'{3CFF0FD9-E306-41DB-9B5A-9D06D38576C3}':($id===99901 && !empty($foreignIO)?'other':$module['id'])],
         'InstanceStatus'=>$connected?102:104, 'ConnectionID'=>$socketID ?? 0];
 }
 function REOCAM_ChannelState($id,$channel) {
@@ -69,7 +71,8 @@ function IPS_SetProperty($id,$key,$value) {
     return true;
 }
 function IPS_ApplyChanges($id) {
-    global $createdIO;
+    global $createdIO,$applyCount;
+    $applyCount = ($applyCount ?? 0) + 1;
     assert($id === 99902 && $createdIO === ['Host'=>'camera.local','Port'=>9000,'Open'=>true]);
     return true;
 }

@@ -216,6 +216,7 @@ trait ReolinkEvents
     {
         $this->SetBuffer('PushStatus', '');
         $this->SetBuffer('PushFallback', '');
+        $this->SetBuffer('HandshakeTimeouts', '');
         $this->SetBuffer('SocketMiss', '');
         $this->SetBuffer('PushSeen', '{}');
         $this->SetBuffer('PushTypes', '{}');

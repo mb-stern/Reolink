@@ -56,6 +56,23 @@ trait ReolinkTcp
         return $owner;
     }
 
+    // Only the owner may reinitialize a dedicated Client Socket. Never apply pending user edits.
+    private function refreshPushSocket(int $socket): void
+    {
+        if (IPS_HasChanges($socket) || !$this->validSocket() || $this->socketOwner() !== $this->InstanceID) return;
+        foreach (IPS_GetInstanceList() as $id) {
+            if ($id === $socket || !IPS_InstanceExists($id)) continue;
+            $info = IPS_GetInstance($id);
+            if ($info['ConnectionID'] === $socket && $info['ModuleInfo']['ModuleID'] !== self::CAMERA) {
+                $this->dbg('TCP', "Client Socket #$socket wird von einem anderen Modul verwendet. Kein Neustart.");
+                return;
+            }
+        }
+        if (IPS_HasChanges($socket) || IPS_GetInstance($this->InstanceID)['ConnectionID'] !== $socket) return;
+        $ok = IPS_ApplyChanges($socket);
+        $this->dbg('TCP', "Client Socket #$socket" . ($ok ? ' neu initialisiert' : ' konnte nicht neu initialisiert werden'));
+    }
+
     private function displayRetry(bool $retry): void
     {
         $flag = $retry ? '1' : '0';
@@ -114,8 +131,20 @@ trait ReolinkTcp
             } elseif ($phase !== 'listen') {
                 if ($age > 12) {
                     $step = ['challenge'=>'Anmeldeanfrage','login'=>'Anmeldung','subscribe'=>'Ereignisabonnement'][$phase] ?? 'Verbindung';
-                    $this->dbg('TCP', "Zeitüberschreitung – $step");
-                    $this->resetSession(120);
+                    $this->dbg('TCP', "Zeitüberschreitung – $step nach $age Sekunden");
+                    $attempt = (int)$this->GetBuffer('HandshakeTimeouts') + 1;
+                    $this->SetBuffer('HandshakeTimeouts', (string)$attempt);
+                    if ($attempt === 1) {
+                        $this->resetSession();
+                        $this->showEventStatus('TCP-Push wird neu verbunden.');
+                        try {
+                            $this->refreshPushSocket($socket);
+                        } catch (Throwable $e) {
+                            $this->dbg('TCP', "Client Socket #$socket konnte nicht neu initialisiert werden – " . get_class($e));
+                        }
+                    } else {
+                        $this->resetSession(min(120, 30 * ($attempt - 1)));
+                    }
                 }
             } elseif ($now - (int)$this->GetBuffer('Received') > 25) {
                 $this->dbg('TCP', 'Verbindung unterbrochen – seit über 25 Sekunden keine Antwort');
@@ -230,6 +259,7 @@ trait ReolinkTcp
             $this->sendFrame(31);
         } elseif ($cmd === 31 && $phase === 'subscribe') {
             $this->dbg('TCP', 'Ereignisabonnement bestätigt');
+            $this->SetBuffer('HandshakeTimeouts', '');
             $this->SetBuffer('SessionFailed', '');
             $this->SetBuffer('Phase', 'listen');
             $this->SetBuffer('Received', (string)time());
@@ -262,6 +292,7 @@ trait ReolinkTcp
             if (!isset($channels[$id])) $this->dbg('TCP', sprintf('Erste Ereignismeldung für API-Kanal %d', $id));
             $row = $channels[$id] ?? [];
             $row['seen'] = time();
+            $this->SetBuffer('HandshakeTimeouts', '');
             $this->SetBuffer('SessionFailed', '');
             foreach (['people','vehicle','dog_cat','motion','visitor'] as $type) {
                 $active = in_array($type, $types, true);
