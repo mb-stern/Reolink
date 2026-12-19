@@ -51,6 +51,8 @@ trait ReolinkApi
         foreach ($slots as $id => $slot) {
             $target = trim($slot['hookUrl']);
             if ($target !== '' && rtrim((string)parse_url($target, PHP_URL_PATH), '/') === parse_url($url, PHP_URL_PATH)) {
+                if ($target === $url && $slot['indexEnable'] === 0 && $this->eventMode() === 'webhook'
+                    && $this->ownedHook($slot)) return $this->setHookEnabled($slot, 1);
                 return $target === $url && $slot['indexEnable'] === 1
                     ? 'Webhook bereits aktiv.' : 'Pfad bereits vorhanden. Adresse, Schlüssel und Aktivierung manuell prüfen.';
             }
@@ -61,9 +63,11 @@ trait ReolinkApi
         $res = $this->apiCall([['cmd'=>'SetWebHook', 'action'=>0, 'param'=>['WebHook'=>$slot]]], 'HOOK-SET', true);
         if ($res === null) return 'Speichern nicht bestätigt. Webhook auf Kamera prüfen.';
         $saved = $this->cameraWebhooks()[$free] ?? [];
-        return ($saved['hookUrl'] ?? null) === $url && ($saved['indexEnable'] ?? null) === 1
-            ? 'Webhook gespeichert. Ereignisse und Testmeldung in der Kamera prüfen.'
-            : 'Änderung nicht bestätigt. Webhook auf Kamera prüfen.';
+        if (($saved['hookUrl'] ?? null) !== $url || ($saved['indexEnable'] ?? null) !== 1) {
+            return 'Änderung nicht bestätigt. Webhook auf Kamera prüfen.';
+        }
+        $this->rememberCameraHook($saved);
+        return 'Webhook gespeichert. Ereignisse und Testmeldung in der Kamera prüfen.';
     }
 
     public function ResetApiCache(): void

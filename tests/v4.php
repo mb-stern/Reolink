@@ -45,7 +45,7 @@ $v4->p['ApiSelection']=json_encode(array_map(static fn($key)=>['option'=>$key,'a
 assert(!$invoke4('selected','EnableApiFTP') && $v4->p['EnableApiFTP']);
 assert(isset($invoke4('disabledOptions',$invoke4('managedOptions'))['EnableApiFTP']));
 $invoke4('configureExtras',[]);
-assert($videoName==='Video aufzeichnen');
+assert(!isset($videoName));
 $videoName='Eingang aufnehmen';
 $invoke4('configureExtras',[]);
 assert($videoName==='Eingang aufnehmen');

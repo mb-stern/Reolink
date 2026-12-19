@@ -3,6 +3,7 @@
 require_once __DIR__ . '/MotionLighting.php';
 require_once __DIR__ . '/Runtime.php';
 require_once __DIR__ . '/Events.php';
+require_once __DIR__ . '/EventSetup.php';
 require_once __DIR__ . '/Tcp.php';
 require_once __DIR__ . '/Nvr.php';
 require_once __DIR__ . '/Media.php';
@@ -14,7 +15,7 @@ final class ReolinkTimerExpired extends RuntimeException {}
 
 class Reolink extends IPSModuleStrict
 {
-    use ReolinkExtras, ReolinkMotionLighting, ReolinkEvents, ReolinkTcp;
+    use ReolinkEventSetup, ReolinkExtras, ReolinkMotionLighting, ReolinkEvents, ReolinkTcp;
     use ReolinkNvr, ReolinkRuntime, ReolinkMedia, ReolinkApi, ReolinkPtz;
     /**
      * Zentrale API-Definitionen.
@@ -315,6 +316,9 @@ class Reolink extends IPSModuleStrict
         // Attribute
         $this->RegisterAttributeBoolean("TokenRefreshing", false);
         $this->RegisterAttributeInteger("ApiTokenExpiresAt", 0);
+        $this->RegisterPropertyString('EventConsent', '');
+        $this->RegisterAttributeString('ManagedPushSocket', '');
+        $this->RegisterAttributeString('ManagedCameraHook', '');
         $this->RegisterAttributeString('VideoReadKey', '');
         $this->RegisterAttributeString("CurrentHook", "");
         $this->RegisterAttributeString("ApiToken", "");
@@ -458,6 +462,7 @@ class Reolink extends IPSModuleStrict
         if ($this->visitorEnabled()) { $this->CreateVisitorElements(); } elseif (isset($disabled['ShowVisitorElements'])) { $this->RemoveVisitorElements(); }
 
         $this->configureEvents();
+        $this->applyEventConsent();
         if (!$this->ReadPropertyBoolean('ExperimentalNvr') && in_array($this->ReadPropertyString('RebootSchedule'), ['daily','weekly','monthly'], true)) {
             $this->SetTimerInterval('RebootCheck', 60000);
         }
@@ -536,6 +541,12 @@ class Reolink extends IPSModuleStrict
         }
 
         switch ($Ident) {
+            case 'AskEventMode':
+                $this->askEventMode((string)$Value);
+                return;
+            case 'ConfirmEventMode':
+                $this->confirmEventMode((string)$Value);
+                return;
             case 'PreviewEvents':
                 $this->previewEvents((string)$Value);
                 return;
