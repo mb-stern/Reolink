@@ -29,6 +29,8 @@ trait ReolinkEvents
             ['type'=>'Label', 'name'=>'TransportStatus', 'visible'=>!$this->UsesHttps(), 'caption'=>$this->transportLabel()],
             ['type'=>'Select', 'name'=>'EventMode', 'caption'=>'Ereignisempfang', 'options'=>$options,
                 'onChange'=>'IPS_RequestAction($id, "PreviewEvents", $EventMode);'],
+            ['type'=>'Label', 'name'=>'PushAdvice', 'visible'=>$this->recommendTcpPush($mode),
+                'caption'=>'Port 9000 ist erreichbar. Wir empfehlen den Wechsel auf TCP-Push.'],
             ...$this->eventDetails($mode, $nvr, $url)
         ];
     }
@@ -74,6 +76,7 @@ trait ReolinkEvents
     private function previewEvents(string $choice): void
     {
         $mode = $choice === 'default' ? $this->eventMode() : $choice;
+        $this->UpdateFormField('PushAdvice', 'visible', $this->recommendTcpPush($mode));
         $this->UpdateFormField('PollingInterval', 'visible', $mode === 'poll');
         $retry = $this->needsPortRetry($mode);
         $this->UpdateFormField('RetryPort', 'visible', $retry);
@@ -85,6 +88,11 @@ trait ReolinkEvents
             $this->UpdateFormField('WebhookResult', 'visible', false);
         }
         $this->UpdateFormField('EventStatus', 'caption', $mode === $this->eventMode() ? $this->eventStatus() : '');
+    }
+
+    private function recommendTcpPush(string $mode): bool
+    {
+        return in_array($mode, ['webhook', 'poll'], true) && $this->portOpen() === true;
     }
 
     private function needsPortRetry(string $mode): bool

@@ -266,6 +266,17 @@ assert($rows['Aufnahme / Record']['readCmd'] === '–' && $rows['Aufnahme / Reco
 assert($list['rowCount'] === count($rows) && !str_contains($form, 'nicht gemeldet'));
 foreach (['ExperimentalNvr','FindLan','FindDevices','DiscoveredDevice','ShowNvr','ONVIF'] as $removed) assert(!str_contains($form, $removed));
 $r->p['ExperimentalNvr'] = false;
+$adviceCamera = clone $r;
+$adviceCamera->SetBuffer('PortCheck', json_encode(['host'=>'camera.local','ts'=>time(),'open'=>true]));
+foreach (['webhook'=>true, 'poll'=>true, 'tcp'=>false, 'off'=>false] as $mode=>$expected) {
+    $adviceCamera->RequestAction('PreviewEvents',$mode);
+    assert($adviceCamera->fields['PushAdvice']['visible'] === $expected);
+}
+$adviceCamera->p['EventMode']='webhook';
+$adviceFields = new ReflectionMethod($adviceCamera, 'eventFields');
+assert(array_column($adviceFields->invoke($adviceCamera,'url'),null,'name')['PushAdvice']['visible']);
+$adviceCamera->p['Password']='';
+assert(!array_column($adviceFields->invoke($adviceCamera,'url'),null,'name')['PushAdvice']['visible']);
 $directForm = $r->GetConfigurationForm();
 assert(!str_contains($directForm, 'EnableNvrWrites'));
 assert(!str_contains($directForm,'TCP 9000 offen') && !str_contains($directForm,'SocketHint') && str_contains($directForm,'EventMode') && !str_contains($directForm,'EnableTcpPush') && !str_contains($directForm,'UseHttps'));
@@ -280,6 +291,7 @@ $r->RequestAction('AddCameraWebhook', 'different.local');
 assert($r->fields['WebhookResult']['visible'] && str_contains($r->fields['WebhookResult']['caption'], 'übernehmen'));
 $r->RequestAction('PreviewEvents','poll');
 assert(!$r->fields['SendWebhook']['visible'] && !$r->fields['WebhookResult']['visible']);
+assert(!$r->fields['PushAdvice']['visible']);
 assert(str_contains($directForm, 'Kamera-IP') && !str_contains($directForm, 'ScanNvr') && !str_contains($directForm, 'ExperimentalNvr'));
 $r->p['ExperimentalNvr'] = true;
 $r->ResetApiCache();
