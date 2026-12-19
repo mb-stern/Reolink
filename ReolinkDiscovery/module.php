@@ -32,7 +32,7 @@ class ReolinkDeviceSearch extends IPSModuleStrict
         $known = $this->existingDevices();
         $message = !isset($cache['devices'])
             ? 'Suche läuft oder UDP-Port 3000 ist nicht verfügbar.'
-            : ($devices ? 'Geräte prüfen und anlegen. Danach die Zugangsdaten je Instanz ergänzen.'
+            : ($devices ? 'Geräte prüfen und anlegen. Zugangsdaten können auch später in der Instanz ergänzt werden.'
                 : 'Keine LAN-Antwort. Geräte können auch per IP eingerichtet werden.');
         $rows = $this->deviceRows($devices, $known);
         $existing = count(array_filter($rows, static fn($row) => !empty($row['instanceID'])));
@@ -48,6 +48,7 @@ class ReolinkDeviceSearch extends IPSModuleStrict
             ['type' => 'Label', 'caption' => $message],
             ['type' => 'Label', 'caption' => count($known) . ' eingerichtete Instanzen. Bestehende Einstellungen bleiben unverändert.'],
             ['type' => 'Label', 'caption' => 'NVR experimentell. Kanäle aus der letzten Abfrage am eingerichteten Rekorder.'],
+            ...$this->credentialFields($rows),
             ['type' => 'Configurator', 'name' => 'ReolinkDevices', 'caption' => 'Reolink-Kameras und NVR',
                 'discoveryInterval' => 300, 'rowCount' => 12,
                 'columns' => [
@@ -60,6 +61,85 @@ class ReolinkDeviceSearch extends IPSModuleStrict
                 ],
                 'values' => $rows]
         ]], JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR);
+    }
+
+    // Bind each choice to the device identities shown when this form was opened.
+    private function credentialTargets(array $rows): array
+    {
+        $groups = [];
+        foreach ($rows as $row) {
+            if ($row['instanceID'] !== 0 || !isset($row['create']['configuration'])) continue;
+            $cfg = $row['create']['configuration'];
+            $groups[$cfg['CameraIP']][] = [$cfg['DiscoveryKey'], $cfg['ExperimentalNvr'], $cfg['Channel']];
+        }
+        ksort($groups);
+        $targets = [];
+        foreach ($groups as $ip => $ids) {
+            $targets[hash('sha256', json_encode([$ip,$ids]))] = $ip;
+        }
+        if (count($groups) > 1) $targets[hash('sha256', json_encode($groups))] = '*';
+        return $targets;
+    }
+
+    private function credentialFields(array $rows): array
+    {
+        $targets = $this->credentialTargets($rows);
+        if (!$targets) return [];
+        $options = [['caption'=>'Gerät wählen','value'=>'']];
+        $labels = ['*'=>'Alle neuen Geräte'];
+        foreach ($rows as $row) {
+            if ($row['instanceID'] !== 0 || !isset($row['create']['configuration'])) continue;
+            $cfg = $row['create']['configuration'];
+            $ip = $cfg['CameraIP'];
+            $labels[$ip] = $ip . ' · ' . ($cfg['ExperimentalNvr'] ? 'NVR (neue Kanäle)' : $row['name']);
+        }
+        foreach ($targets as $key => $address) {
+            $options[] = ['caption'=>$labels[$address], 'value'=>$key];
+        }
+        return [['type'=>'ExpansionPanel','caption'=>'Zugangsdaten (optional)','items'=>[
+            ['type'=>'Select','name'=>'LoginTarget','caption'=>'Gerät oder Rekorder','options'=>$options],
+            ['type'=>'ValidationTextBox','name'=>'LoginUser','caption'=>'Benutzername'],
+            ['type'=>'PasswordTextBox','name'=>'LoginPassword','caption'=>'Passwort'],
+            ['type'=>'Label','caption'=>'Bei unterschiedlichen Konten die Geräte einzeln vormerken und jeweils direkt erstellen.'],
+            ['type'=>'RowLayout','items'=>[
+                ['type'=>'Button','caption'=>'Zugangsdaten vormerken',
+                    'onClick'=>'IPS_RequestAction($id, "PrepareLogin", json_encode([$LoginTarget, $LoginUser, $LoginPassword]));'],
+                ['type'=>'Button','caption'=>'Vormerkung entfernen',
+                    'onClick'=>'IPS_RequestAction($id, "ClearLogin", true);']
+            ]],
+            ['type'=>'Label','name'=>'LoginStatus','caption'=>'']
+        ]]];
+    }
+
+    public function RequestAction(string $Ident, mixed $Value): void
+    {
+        if (!in_array($Ident, ['PrepareLogin','ClearLogin'], true)) return;
+        $cache = json_decode($this->ReadAttributeString('LastResults'), true);
+        $rows = $this->deviceRows($cache['devices'] ?? [], $this->existingDevices());
+        $message = 'Keine Zugangsdaten vorgemerkt.';
+        if ($Ident === 'PrepareLogin') {
+            $input = is_string($Value) ? json_decode($Value,true) : null;
+            $target = is_string($input[0] ?? null) ? ($this->credentialTargets($rows)[$input[0]] ?? null) : null;
+            $user = is_string($input[1] ?? null) ? trim($input[1]) : '';
+            $password = is_string($input[2] ?? null) ? $input[2] : '';
+            if ($target === null || $user === '' || $password === '') {
+                $this->UpdateFormField('LoginStatus','caption','Gerät, Benutzername und Passwort prüfen. Bei geänderter Geräteliste die Suche neu öffnen. Die bisherige Vormerkung bleibt bestehen.');
+                return;
+            }
+            $count = 0;
+            foreach ($rows as $index => $row) {
+                if ($row['instanceID'] !== 0 || !isset($row['create']['configuration'])) continue;
+                if ($target !== '*' && $row['create']['configuration']['CameraIP'] !== $target) continue;
+                $rows[$index]['create']['configuration'] += ['Username'=>$user,'Password'=>$password];
+                $rows[$index]['state'] .= ' · Zugangsdaten vorgemerkt';
+                $count++;
+            }
+            $message = ($count === 1 ? 'Für eine neue Instanz vorgemerkt.' : 'Für '.$count.' neue Instanzen vorgemerkt.') . ' Jetzt die markierten Geräte erstellen.';
+        }
+        // Only the current form receives the creation values. No credentials in LastResults or debug.
+        $this->UpdateFormField('ReolinkDevices','values',json_encode($rows,JSON_THROW_ON_ERROR | JSON_INVALID_UTF8_SUBSTITUTE));
+        foreach (['LoginPassword','LoginUser','LoginTarget'] as $field) $this->UpdateFormField($field,'value','');
+        $this->UpdateFormField('LoginStatus','caption',$message);
     }
 
     // Only contact newly discovered endpoints. No credentials, redirects or login.
