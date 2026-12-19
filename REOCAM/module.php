@@ -326,6 +326,10 @@ class Reolink extends IPSModuleStrict
         $this->RegisterAttributeString('ApiCache', '{}');
         $this->RegisterAttributeInteger('FeatureCursor', 0);
         $this->RegisterAttributeInteger('LastFeatureCheck', 0);
+        $this->RegisterPropertyString('RebootSchedule', 'off');
+        $this->RegisterPropertyInteger('RebootHour', 4);
+        $this->RegisterAttributeInteger('LastRebootAttempt', 0);
+        $this->RegisterTimer('RebootCheck', 0, 'REOCAM_CheckCameraRestart($_IPS["TARGET"]);');
         $this->RegisterTimer('Maintain', 0, 'REOCAM_Maintain($_IPS[\'TARGET\']);');
         $this->RegisterTimer('FeatureCheck', 0, 'REOCAM_CheckNextFeature($_IPS[\'TARGET\']);');
         $this->RegisterAttributeString('DevInfoCache', '');
@@ -415,6 +419,7 @@ class Reolink extends IPSModuleStrict
         parent::ApplyChanges();
         $this->SetBuffer('TimerGeneration', bin2hex(random_bytes(12)));
         $this->WriteAttributeBoolean('TokenRefreshing', false);
+        $this->SetTimerInterval('RebootCheck', 0);
         $this->SetTimerInterval('Maintain', 0);
         $this->resetSession();
         $this->stopFeatureCheck();
@@ -453,6 +458,9 @@ class Reolink extends IPSModuleStrict
         if ($this->visitorEnabled()) { $this->CreateVisitorElements(); } elseif (isset($disabled['ShowVisitorElements'])) { $this->RemoveVisitorElements(); }
 
         $this->configureEvents();
+        if (!$this->ReadPropertyBoolean('ExperimentalNvr') && in_array($this->ReadPropertyString('RebootSchedule'), ['daily','weekly','monthly'], true)) {
+            $this->SetTimerInterval('RebootCheck', 60000);
+        }
 
         $this->CreateOrUpdateApiVariablesUnified($disabled);
         $this->configureExtras($disabled);
@@ -481,6 +489,13 @@ class Reolink extends IPSModuleStrict
 
     public function RequestAction(string $Ident, mixed $Value): void
     {
+        if ($Ident === 'RebootCamera') {
+            if ($Value !== true) return;
+            $result = $this->cameraRestart(true, time());
+            $this->dbg('REBOOT', $result);
+            $this->UpdateFormField('RebootResult', 'caption', $result);
+            return;
+        }
         if ($Ident === 'ApiHelp') {
             if (is_string($Value) && isset(self::OPTIONS[$Value])) {
                 $this->UpdateFormField('ApiDetails','caption',trim(self::OPTIONS[$Value][2] . ' ' . $this->extraCommands($Value)));
@@ -812,6 +827,7 @@ class Reolink extends IPSModuleStrict
             ],
         ];
 
+        if (!$this->ReadPropertyBoolean('ExperimentalNvr')) $form['elements'][] = $this->restartForm();
         return json_encode($form, JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR);
     }
 

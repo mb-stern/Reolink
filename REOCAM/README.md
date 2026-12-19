@@ -133,6 +133,12 @@ Unter **API-Funktionen** die gewünschten Einträge aktivieren und übernehmen. 
 | Akku und NVR-Kamera | `GetBatteryInfo` liefert den Akkustand. `GetChnTypeInfo` ergänzt Modell, Hardware und Firmware des ausgewählten Kanals. |
 | Ereignisse | Bei Polling oder TCP-Ausfall liest `GetEvents` auch allgemeine Bewegung und Klingeln, soweit verfügbar. Fehlen KI-Daten, verwendet das Modul `GetAiState`. Bei aktivem TCP-Abo läuft keine dieser Ereignisabfragen. |
 
+### Kamera-Neustart
+
+Bei Direktkameras startet **Kamera jetzt neu starten** nach Rückfrage die Kamera an der gespeicherten Adresse neu. Livebild und laufende Aufnahmen werden unterbrochen. Der automatische Neustart ist standardmässig ausgeschaltet. Für einen monatlichen Neustart **Monatlich am 1.** und die gewünschte volle Stunde wählen, zum Beispiel 04:00 Uhr. Alternativ stehen täglich und wöchentlich am Montag zur Auswahl. Massgeblich ist die lokale Uhrzeit von Symcon. Verpasste Termine werden nicht nachgeholt.
+
+Vor jedem Neustart muss die Kamera über die API erreichbar sein und sich als Direktkamera (IPC) melden. Das Konto braucht die Berechtigung zum Neustart. Bei einer komplett blockierten Kamera kann Symcon den Neustart nicht auslösen. Für NVR-Kanäle ist diese Funktion gesperrt, da der HTTP-Befehl das gesamte Gerät betrifft.
+
 ### Videospeicher
 
 **Manuelle Aufnahme** benötigt eine geeignete SD-Karte oder Speicher im Rekorder. Symcon sendet nur den Steuerbefehl. Die getrennten Einstellungen für Schnappschüsse und Bildarchive belegen weiterhin Speicher auf dem Symcon-Server, wenn sie eingeschaltet sind.

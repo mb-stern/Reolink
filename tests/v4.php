@@ -143,4 +143,21 @@ assert($upgrade->t['ApiRequestTimer'] === 5000 && !str_contains($form,'ApiInterv
 assert(in_array('Bewegungserkennung',array_column($elements,'caption'),true));
 assert(in_array('Lichtsteuerung',array_column($elements,'caption'),true));
 assert(!in_array('Sicherheit und Intervalle',array_column($elements,'caption'),true));
+$when=strtotime('2026-06-01 04:00:10');
+assert(!$invoke4('restartDue',$when) && $upgrade->t['RebootCheck']===0);
+foreach (['daily','weekly','monthly'] as $period) {
+    $v4->p['RebootSchedule']=$period;
+    assert($invoke4('restartDue',$when) && !$invoke4('restartDue',$when+60));
+    assert($invoke4('restartDue',$when+86400)===($period==='daily'));
+}
+$v4->p['ExperimentalNvr']=true;
+assert(str_contains($invoke4('cameraRestart',true,$when),'Direktkameras') && !$queue);
+$v4->p['ExperimentalNvr']=false;
+foreach ([[],['type'=>'NVR'],['type'=>'IPC','exactType'=>'HOMEHUB']] as $dev4) {
+    $queue=[['code'=>0,'value'=>['DevInfo'=>$dev4]]];
+    assert(str_contains($invoke4('cameraRestart',true,$when),'abgebrochen') && !$queue);
+}
+$queue=[['code'=>0,'value'=>['DevInfo'=>['type'=>'IPC']]],['cmd'=>'Reboot','code'=>0,'value'=>['rspCode'=>200]]];
+assert(str_contains($invoke4('cameraRestart',false,$when),'bestätigt') && !$queue);
+assert(end($calls)===[['cmd'=>'Reboot']] && $invoke4('cameraRestart',false,$when+1)==='');
 echo "4.0 features and beta 3.2 compatibility checks passed\n";
