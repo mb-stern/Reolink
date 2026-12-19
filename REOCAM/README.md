@@ -143,13 +143,13 @@ Vor jedem Neustart muss die Kamera über die API erreichbar sein und sich als Di
 
 **Manuelle Aufnahme** benötigt eine geeignete SD-Karte oder Speicher im Rekorder. Symcon sendet nur den Steuerbefehl. Die getrennten Einstellungen für Schnappschüsse und Bildarchive belegen weiterhin Speicher auf dem Symcon-Server, wenn sie eingeschaltet sind.
 
-**Video am Visu-PC** lädt das Livebild der Instanz beim Öffnen automatisch. Der Recorder versucht den H.264-Stream über den WebFront-Proxy der aktuellen Visualisierung. Ist er dort nicht verfügbar, zeigt „Live · Einzelbilder“ eine langsamere Bildfolge vom gewählten Kamerakanal über Symcon an. Jede JPEG-Abfrage verwendet den eigenen Leseschlüssel der Instanz. Die Kamera-Zugangsdaten bleiben in Symcon. Das Laden der Einzelbilder verursacht zusätzliche Kamera- und Netzwerklast.
+**Video am Visu-PC** nutzt einen bereits laufenden Stream in der Kachel-Visu. Die Einbindung ist experimentell und setzt voraus, dass der Browser dem Recorder Zugriff auf das Videoelement der Visu erlaubt. Es gibt keine Fensterfreigabe und keine Einzelbildabfragen für die Aufnahme.
 
-1. Die Kachel öffnen und auf das Livebild warten. Bei HTTPS in Chrome oder Edge optional **Zielordner wählen** und Schreibzugriff erlauben.
-2. **Start** drücken und die Ansicht bis zum Ende der Aufnahme geöffnet lassen. **Stopp** schliesst den WebM-Clip ohne Ton ab. Weitere Clips können im selben Ordner gespeichert werden.
+1. **Kamera Stream** und **Video am Visu-PC** in derselben Ansicht platzieren. Den Stream laufen lassen und den Recorder öffnen. Fehlt eine eindeutige Medien-ID, mit **Stream auswählen** das richtige Bild wählen und vor dem Start prüfen.
+2. Die Vorschau bleibt stumm. Bei **mit Ton** wird die aktive Audiospur des Streams mitgespeichert. Ohne verfügbare Audiospur entsteht ein stummer Clip. Unter HTTPS in Chrome oder Edge optional **Zielordner wählen**. **Start** drücken, die Ansicht geöffnet lassen und mit **Stopp** die WebM-Datei abschliessen. Bei Trennung der Quelle endet die Aufnahme ebenfalls.
 3. Ohne Ordnerwahl oder bei HTTP wird der Clip im Arbeitsspeicher des Browsers gesammelt und ab etwa 128 MiB automatisch beendet. Der Browser speichert ihn als Download. Für eine Pfadauswahl pro Clip in den Browsereinstellungen die Nachfrage nach dem Speicherort aktivieren. Blockiert die Visu den automatischen Download, den angezeigten Downloadlink verwenden.
 
-Clips werden nicht auf Symcon gespeichert. Für den Zugriff auf die Visu HTTPS verwenden, damit Bilder und Leseschlüssel verschlüsselt übertragen werden. Der Recorder verwendet immer das Protokoll der Visu. Das Protokoll der Kamera-API ist davon unabhängig.
+Clips werden nicht auf Symcon gespeichert. Der Recorder baut keine eigene Verbindung zur Kamera auf. Das Protokoll der Kamera-API ist davon unabhängig.
 
 ### Reolink Discovery
 

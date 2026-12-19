@@ -13,8 +13,8 @@ button{padding:.6rem .9rem;background:#235b7c;color:white;border:0;border-radius
 button:disabled{opacity:.42;cursor:default}
 #start{background:#08765d}#stop,#badge.recording{background:#b32739}
 section{position:relative;background:#101b28;border-radius:.7rem;overflow:hidden;margin-bottom:1rem}
-canvas{width:100%;max-height:60vh;background:#101b28;vertical-align:middle}
-#preview{object-fit:contain}
+video{width:100%;max-height:60vh;background:#101b28;vertical-align:middle}
+#preview{object-fit:contain;aspect-ratio:16/9}
 #badge{position:absolute;left:.8rem;top:.8rem;color:white;background:#244562;padding:.25rem .7rem;border-radius:1rem;font-variant-numeric:tabular-nums}
 #hint{position:absolute;inset:0;display:grid;place-content:center;text-align:center;color:#e1efff;padding:1rem}
 [hidden]{display:none!important}
@@ -24,35 +24,36 @@ output{display:block;margin:.6rem 0;overflow-wrap:anywhere}
 <main>
 <header><h1>Video am Visu-PC</h1></header>
 <section>
-<canvas id="preview" width="960" height="540"></canvas>
+<video id="preview" muted autoplay playsinline></video>
 <div id="hint">Livebild wird geladen …</div>
 <span id="badge">Symcon</span>
 </section>
 <nav>
+<button id="choose" hidden>Stream auswählen</button>
 <button id="folder" hidden>Zielordner wählen</button>
 <button id="start" disabled>● Start</button>
 <button id="stop" disabled>■ Stopp</button>
 </nav>
 <output id="path"></output>
-<output id="info" role="status">WebM ohne Ton · Speicherung auf diesem PC</output>
+<output id="info" role="status">WebM · Speicherung auf diesem PC</output>
 <div id="download"></div>
-<video id="source" hidden muted autoplay playsinline></video>
+
 </main>
 <script>
 (() => {
   const el=id=>document.getElementById(id);
-  const canvas=el('preview'), ctx=canvas.getContext('2d'), video=el('source');
+  const video=el('preview'), choose=el('choose'), hint=el('hint'), mediaId='__MEDIA_ID__';
   const info=el('info'), badge=el('badge'), folder=el('folder'), start=el('start'), stop=el('stop');
-  const supported=!!(canvas.captureStream && window.MediaRecorder?.isTypeSupported('video/webm'));
+  const supported=!!(window.MediaStream && window.MediaRecorder?.isTypeSupported('video/webm'));
   let directory, recorder, timer, lastUrl, busy=false, live=false, mode='Symcon';
   function render() {
-    folder.disabled=busy;
+    choose.disabled=folder.disabled=busy;
     start.disabled=busy || !live || !supported;
     stop.disabled=recorder?.state!=='recording';
     if (stop.disabled) {
       clearInterval(timer);
       badge.className='';
-      badge.textContent=live?mode:'Verbinde …';
+      badge.textContent=live?mode:'Symcon';
     }
   }
   function stopRecording() {
@@ -74,108 +75,108 @@ output{display:block;margin:.6rem 0;overflow-wrap:anywhere}
     } finally {busy=false;render();}
   };
 
-  function draw(image,width,height) {
-    if (!busy && (canvas.width!==width || canvas.height!==height)) {
-      canvas.width=width;
-      canvas.height=height;
-    }
-    ctx.drawImage(image,0,0,canvas.width,canvas.height);
-    if (!live) {
-      live=true;
-      el('hint').hidden=true;
-      render();
-    }
+  // The Visu owns the source. Never stop, unmute or change its tracks.
+  let source=null, selected=null, choices=[], watch, blocked=false;
+  const active=t=>t.readyState==='live' && t.enabled && !t.muted;
+  function tracks() {
+    if (!source) return [];
+    const picture=source.getVideoTracks().find(active);
+    if (!picture) return [];
+    return [picture,...source.getAudioTracks().filter(active).slice(0,1)];
   }
-  let fallback=false, watchdog, next, request, visible=true;
-  function unavailable(reason) {
+  function status() {
+    const available=tracks();
+    live=!!available.length && video.readyState>=2 && !video.paused;
+    hint.hidden=live;
+    if (live) mode='Live · Symcon · '+(available.length>1?'mit Ton':'ohne Tonspur');
+    else if (source) hint.textContent='Warte auf das Kamerabild …';
+    render();
+  }
+  function disconnect() {
     live=false;
-    el('hint').hidden=false;
-    el('hint').textContent=reason+' · Neuer Versuch folgt';
+    selected=source=null;
+    video.srcObject=null;
+    hint.hidden=false;
+    hint.textContent='Kamerastream unterbrochen';
     stopRecording();
   }
-  async function frame() {
-    if (request || !visible || (document.hidden && !busy)) return;
-    request=new AbortController();
-    const timeout=setTimeout(()=>request?.abort(),12000);
-    let delay=250;
-    let reason='Bildabruf blockiert oder Symcon nicht erreichbar';
-    try {
-      const response=await fetch('/hook/reolink___INSTANCE_ID__?video=1',{
-        method:'POST',mode:window.origin==='null'?'cors':'same-origin',
-        credentials:window.origin==='null'?'omit':'same-origin',redirect:'error',cache:'no-store',
-        body:'__VIDEO_KEY__',signal:request.signal
-      });
-      if (response.status!==200) {
-        reason=({
-          204:'Kamerainstanz inaktiv',
-          403:'Bildzugriff abgelehnt. Visu neu laden',
-          404:'Symcon-WebHook für die Kamera fehlt',
-          429:'Bildabruf bereits aktiv',
-          502:'Kamera liefert kein JPEG. Symcon-Debug unter VIDEO und SNAPSHOT prüfen'
-        }[response.status] || 'Bildabruf fehlgeschlagen')+' (HTTP '+response.status+')';
-        throw Error();
+  function attach(item) {
+    selected=item;
+    source=item.stream;
+    video.srcObject=source;
+    video.play().then(status).catch(()=>{
+      if (selected!==item) return;
+      disconnect();
+      hint.textContent='Stream kann nicht abgespielt werden.';
+    });
+    status();
+  }
+  video.onplaying=status;
+  function identify(node) {
+    for (let depth=0;node && depth<8;depth++) {
+      for (const name of ['data-media-id','data-object-id','data-id','mediaid','objectid','id']) {
+        const value=node.getAttribute(name)||'';
+        if (value===mediaId || value.endsWith('-'+mediaId) || value.endsWith('_'+mediaId)) return true;
       }
-      reason='Symcon liefert kein lesbares Kamerabild';
-      const blob=await response.blob();
-      if (!blob.size) {reason='Leere Antwort vom Symcon-WebHook';throw Error();}
-      const bitmap=await createImageBitmap(blob);
-      try {draw(bitmap,bitmap.width,bitmap.height);} finally {bitmap.close();}
-    } catch (error) {
-      delay=3000;
-      unavailable(error.name==='AbortError'?'Zeitüberschreitung beim Bildabruf':reason);
-    } finally {
-      clearTimeout(timeout);
-      request=null;
-      next=setTimeout(frame,delay);
+      node=node.parentElement || node.getRootNode().host;
+    }
+    return false;
+  }
+  function candidates() {
+    const list=[];
+    function scan(root) {
+      for (const node of root.querySelectorAll('*')) {
+        if (node.shadowRoot) scan(node.shadowRoot);
+        if (node.localName!=='video' || node===video || !node.isConnected) continue;
+        const stream=node.srcObject;
+        if (!stream?.getVideoTracks || !stream.getVideoTracks().some(active)) continue;
+        if (stream.getTracks().some(t=>t.getSettings?.().deviceId || t.getSettings?.().displaySurface)) continue;
+        const match=identify(node);
+        if (!match && (!node.getClientRects().length || node.paused)) continue;
+        if (!list.some(item=>item.stream===stream)) list.push({node,stream,match});
+      }
+    }
+    try {scan(window.parent.document);} catch {blocked=true;}
+    return list;
+  }
+  function refresh() {
+    if (selected && (!selected.node.isConnected || selected.node.srcObject!==source ||
+        !source.getVideoTracks().some(t=>t.readyState==='live'))) disconnect();
+    if (source) {
+      status();
+      if (!live && recorder?.state==='recording') stopRecording();
+      if (live || busy) return;
+    }
+    if (busy) return;
+    choices=candidates();
+    const matches=choices.filter(item=>item.match);
+    choose.hidden=matches.length===1 || !choices.length;
+    if (matches.length===1 && !source) attach(matches[0]);
+    else if (!source) {
+      hint.textContent=blocked?'Die Visu erlaubt keinen Zugriff auf die Kamerakachel.':
+        choices.length?'Stream auswählen und vor Start das Kamerabild prüfen.':
+        '„Kamera Stream“ in derselben Visu-Ansicht anzeigen und geöffnet lassen.';
     }
   }
-  function useFrames() {
-    if (fallback) return;
-    fallback=true;
-    clearTimeout(watchdog);
-    video.onerror=null;
-    video.removeAttribute('src');
-    video.load();
-    mode='Live · Einzelbilder';
-    live=false;
-    render();
-    frame();
-  }
-  function paint() {
-    if (fallback) return;
-    try {draw(video,video.videoWidth,video.videoHeight);} catch {return useFrames();}
-    clearTimeout(watchdog);
-    watchdog=setTimeout(useFrames,6000);
-    video.requestVideoFrameCallback(paint);
-  }
-  // Only use the current visualization's proxy. No camera URL or credentials in the page.
-  function connect() {
-    let page=location;
-    try {page=window.parent.location;void page.pathname;} catch {page=location;}
-    const id=page.pathname.match(/\/wfc\/(\d{5})(?:\/|$)/)?.[1] ||
-      page.hash.match(/^#\/(\d{5})(?:\/|$)/)?.[1];
-    if (!id || !video.requestVideoFrameCallback) return useFrames();
-    if (window.origin==='null') return useFrames();
-    mode='Live · Symcon';
-    video.onerror=useFrames;
-    watchdog=setTimeout(useFrames,6000);
-    video.requestVideoFrameCallback(paint);
-    video.src='/wfc/'+id+'/proxy/__MEDIA_ID__';
-    video.play().catch(useFrames);
-  }
-  document.addEventListener('visibilitychange',()=>{
-    if (fallback && !document.hidden) {clearTimeout(next);frame();}
-  });
+  choose.onclick=()=>{
+    if (busy) return;
+    choices=candidates();
+    if (!choices.length) return refresh();
+    const index=(choices.findIndex(item=>item.stream===source)+1)%choices.length;
+    attach(choices[index]);
+    choose.textContent=choices.length>1?'Stream '+(index+1)+' / '+choices.length+' · Weiter':'Stream auswählen';
+  };
   window.addEventListener('pagehide',()=>{
-    visible=false;
-    clearTimeout(next);
-    request?.abort();
+    clearInterval(watch);
+    disconnect();
     if (lastUrl) URL.revokeObjectURL(lastUrl);
   });
-  window.addEventListener('pageshow',()=>{
-    visible=true;
-    if (fallback) {clearTimeout(next);frame();}
-  });
+  function connect() {
+    clearInterval(watch);
+    refresh();
+    watch=setInterval(refresh,1500);
+  }
+  window.addEventListener('pageshow',connect);
   function filename() {
     const now=new Date();
     const local=new Date(now.getTime()-now.getTimezoneOffset()*60000);
@@ -219,7 +220,11 @@ output{display:block;margin:.6rem 0;overflow-wrap:anywhere}
         };
       }
       if (!live) throw Error('Kein Bild');
-      capture=canvas.captureStream(25);
+      const available=tracks();
+      if (!available.length) throw Error('Kein Stream');
+      capture=new MediaStream();
+      for (const track of available) capture.addTrack(track.clone());
+      capture.getVideoTracks()[0].onended=stopRecording;
       recorder=new MediaRecorder(capture,{mimeType:'video/webm'});
       recorder.ondataavailable=({data})=>{
         if (!data.size) return;
@@ -250,7 +255,7 @@ output{display:block;margin:.6rem 0;overflow-wrap:anywhere}
       const since=Date.now();
       function tick() {
         const seconds=Math.floor((Date.now()-since)/1000);
-        badge.textContent='● Aufnahme '+Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0');
+        badge.textContent='● Aufnahme '+(capture.getAudioTracks().length?'mit Ton ':'ohne Ton ')+Math.floor(seconds/60)+':'+String(seconds%60).padStart(2,'0');
       }
       tick();
       timer=setInterval(tick,500);

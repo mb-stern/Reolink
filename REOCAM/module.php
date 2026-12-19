@@ -315,7 +315,6 @@ class Reolink extends IPSModuleStrict
         // Attribute
         $this->RegisterAttributeBoolean("TokenRefreshing", false);
         $this->RegisterAttributeInteger("ApiTokenExpiresAt", 0);
-        $this->RegisterAttributeString('VideoReadKey', '');
         $this->RegisterAttributeString("CurrentHook", "");
         $this->RegisterAttributeString("ApiToken", "");
         $this->RegisterAttributeString("PtzStyle", "");
@@ -690,6 +689,7 @@ class Reolink extends IPSModuleStrict
         foreach ($lines as $i=>$line) {
             $infoColumn['items'][] = ['type'=>'Label', 'name'=>'DevLine' . ($i + 1), 'caption'=>$line, 'visible'=>$line !== ''];
         }
+        $infoColumn['items'][] = ['type'=>'Label', 'name'=>'FirmwareCheck', 'caption'=>$firmwareCheckMessage];
         $deviceHeaderElement = empty($imageData) ? $infoColumn : [
             'type'=>'RowLayout', 'items'=>[['type'=>'Image', 'name'=>'DeviceImage', 'image'=>$imageData], $infoColumn]
         ];
@@ -736,17 +736,7 @@ class Reolink extends IPSModuleStrict
                                 ],
                             ],
                         ],
-                        [
-                            'type'  => 'ColumnLayout',
-                            'items' => [
-                                $deviceHeaderElement,
-                                [
-                                    'type'    => 'Label',
-                                    'name'    => 'FirmwareCheck',
-                                    'caption' => $firmwareCheckMessage
-                                ],
-                            ],
-                        ],
+                        $deviceHeaderElement,
                     ],
                 ],
                 [
@@ -1369,9 +1359,8 @@ class Reolink extends IPSModuleStrict
         while (ob_get_level() > 0) { @ob_end_clean(); }
 
         if (isset($_GET['video']) || isset($_SERVER['HTTP_X_REOLINK_VIDEO'])) {
-            // Keep video requests separate from alarm and PTZ data, even with a missing key.
-            $key = isset($_GET['video']) ? file_get_contents('php://input', false, null, 0, 65) : $_SERVER['HTTP_X_REOLINK_VIDEO'];
-            $this->serveVideoFrame(is_string($key) ? $key : '');
+            // Stale recorder pages must never trigger an alarm.
+            header('HTTP/1.1 410 Gone');
             return;
         }
 

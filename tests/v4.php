@@ -46,20 +46,10 @@ assert(!$invoke4('selected','EnableApiFTP') && $v4->p['EnableApiFTP']);
 assert(isset($invoke4('disabledOptions',$invoke4('managedOptions'))['EnableApiFTP']));
 $invoke4('configureExtras',[]);
 $html=$values['LocalVideo'];
-assert(str_contains($html,'/proxy/45678') && str_contains($html,'captureStream'));
-assert(!str_contains($html,'getDisplayMedia') && !str_contains($html,'Video öffnen'));
-assert(!str_contains($html,'rtsp://') && !str_contains($html,'camera.local'));
-$key4=$v4->a['VideoReadKey'];
-assert(strlen($key4)===64 && str_contains($html,$key4));
-assert(str_contains($html,'/hook/reolink_'.$v4->InstanceID));
-assert($invoke4('allowVideoFrame','POST',$key4));
-assert(!$invoke4('allowVideoFrame','GET',$key4));
-assert(!$invoke4('allowVideoFrame','POST',''));
-assert(!$invoke4('allowVideoFrame','POST','wrong'));
-$jpg4="\xff\xd8\xffpreview\xff\xd9";
-$queue=[['code'=>1,'error'=>['rspCode'=>-4]],$jpg4];
-assert($invoke4('fetchSnapshot',true)===$jpg4 && !$queue);
-assert(!str_contains(end($urls),'width=') && str_contains(end($urls),'channel=2'));
+assert(str_contains($html,"mediaId='45678'") && str_contains($html,'srcObject'));
+foreach (['getDisplayMedia','Video öffnen','rtsp://','camera.local','/hook/','fetch(','__MEDIA_ID__','VideoReadKey'] as $forbidden) {
+    assert(!str_contains($html,$forbidden));
+}
 $node4 = static fn($name,$params)=>['code'=>0,'value'=>[$name=>['channel'=>2]+$params]];
 foreach ([
     ['ManualRec','Rec','enable',0,1,true,'SetManualRec'],
@@ -144,6 +134,10 @@ $v4->RequestAction('PreviewEvents','tcp');
 assert(!$v4->fields['ShowTestElements']['visible']);
 
 assert($upgrade->t['ApiRequestTimer'] === 5000 && !str_contains($form,'ApiInterval'));
+$header4=$elements[0]['items'][1];
+$column4=$header4['type']==='RowLayout' ? $header4['items'][1] : $header4;
+$labels4=array_column($column4['items'],'name');
+assert($labels4[0]==='DevLine1' && end($labels4)==='FirmwareCheck');
 assert(in_array('Bewegungserkennung',array_column($elements,'caption'),true));
 assert(in_array('Lichtsteuerung',array_column($elements,'caption'),true));
 assert(!in_array('Sicherheit und Intervalle',array_column($elements,'caption'),true));

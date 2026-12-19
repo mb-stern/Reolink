@@ -3,7 +3,25 @@ const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const fs = require('node:fs');
 const source = fs.readFileSync(__dirname+'/../REOCAM/LocalVideo.html','utf8').split('<script>')[1].split('</script>')[0];
-const ui = {}, track = {stop(){this.stopped=true;}};
+const ui = {};
+let recorded, refresh;
+class Track {
+    constructor(kind){Object.assign(this,{kind,readyState:'live',enabled:true,muted:false});}
+    clone(){return new Track(this.kind);}
+    stop(){this.readyState='ended';}
+}
+class Stream {
+    constructor(...tracks){this.tracks=tracks;}
+    getTracks(){return this.tracks;}
+    getAudioTracks(){return this.tracks.filter(t=>t.kind==='audio');}
+    getVideoTracks(){return this.tracks.filter(t=>t.kind==='video');}
+    addTrack(t){this.tracks.push(t);}
+}
+const picture=new Track('video'), sound=new Track('audio');
+const camera=new Stream(picture,sound);
+const tile={srcObject:camera,localName:'video',isConnected:true,getAttribute:k=>k==='data-object-id'?'45678':'',
+    getRootNode:()=>({}),getClientRects:()=>[{}]};
+let tiles=[tile];
 const chunks = [], names=[];
 let closed=0, aborted=0, fail=false, size=0;
 const directory={
@@ -25,44 +43,34 @@ const directory={
     }
 };
 class Recorder {
+    constructor(stream){recorded=stream;}
     static isTypeSupported(mime){return mime==='video/webm';}
     start(ms){assert.equal(ms,1000); this.state='recording'; this.ondataavailable({data:{size:12}});}
     stop(){this.state='inactive';this.ondataavailable({data:{size:4}});this.onstop();}
 }
-let clicked=0, frames=0;
-ui.preview={getContext:()=>({drawImage(){frames++;}}),captureStream:()=>({getTracks:()=>[track]})};
-ui.source={videoWidth:640,videoHeight:480,requestVideoFrameCallback(fn){this.paint=fn;},
-    async play(){},removeAttribute(){},load(){}};
+let clicked=0;
+ui.preview={readyState:3,paused:false,async play(){}};
 ui.download={replaceChildren(link){this.link=link;}};
 const context={
-    document:{getElementById:id=>ui[id]??={},addEventListener(){},
+    document:{getElementById:id=>ui[id]??={},querySelectorAll:()=>tiles,
         createElement:()=>({click(){clicked++;}})},
-    location:{hash:'#/12328/36628',pathname:'/'},
-    isSecureContext:true,AbortController,Blob,
+    isSecureContext:true,Blob,MediaStream:Stream,
     URL:{createObjectURL:()=> 'blob:clip',revokeObjectURL(){}},
-    async fetch(url,options){
-        assert.equal(url,'/hook/reolink_11111?video=1');
-        assert.equal(options.redirect,'error');
-        assert.equal(options.body,'key');
-        assert.equal(options.credentials,context.origin==='null'?'omit':'same-origin');
-        return {status:context.status||200,blob:async()=>({size:15})};
-    },
-    async createImageBitmap(){return {width:640,height:480,close(){}};},
-    MediaRecorder:Recorder,addEventListener(){},setInterval,clearInterval,setTimeout(){},clearTimeout(){},
+    MediaRecorder:Recorder,addEventListener(){},
+    setInterval(fn,ms){if(ms===1500) refresh=fn;},clearInterval(){},
     async showDirectoryPicker(opts){assert.equal(opts.mode,'readwrite');return directory;}
 };
 context.parent=context.window=context;
 function open(){
-    vm.runInNewContext(source.replace('__INSTANCE_ID__','11111').replace('__MEDIA_ID__','45678')
-        .replace('__VIDEO_KEY__','key'),context);
+    vm.runInNewContext(source.replace('__MEDIA_ID__','45678'),context);
 }
 (async()=>{
     const flush=()=>new Promise(resolve=>setImmediate(resolve));
     open();
-    assert.equal(ui.source.src,'/wfc/12328/proxy/45678');
-    assert(ui.start.disabled);
-    ui.source.paint();
-    assert(!ui.start.disabled && !ui.folder.hidden && frames===1);
+    await flush();
+    assert.equal(ui.preview.srcObject,camera);
+    assert(!ui.start.disabled && !ui.folder.hidden && ui.choose.hidden);
+    assert.match(ui.badge.textContent,/mit Ton/);
     await ui.folder.onclick();
     await ui.start.onclick();
     assert(!ui.stop.disabled && ui.start.disabled);
@@ -71,7 +79,9 @@ function open(){
     await flush();
     assert.deepEqual(chunks,[12,4]);
     assert.equal(closed,1);
-    assert(track.stopped && !ui.start.disabled);
+    assert(!ui.start.disabled && recorded.getTracks().length===2);
+    assert(recorded.getTracks().every(t=>t.readyState==='ended'));
+    assert(camera.getTracks().every(t=>t.readyState==='live'));
     size=42;
     await ui.start.onclick();
     assert.equal(closed,1);
@@ -88,26 +98,28 @@ function open(){
     await flush();
     assert.equal(closed,2);
     context.isSecureContext=false;
+    tile.srcObject=new Stream(picture);
+    tile.getAttribute=()=>'';
+    ui.preview.srcObject=null;
     open();
-    ui.source.onerror();
+    assert(ui.start.disabled && !ui.choose.hidden);
+    ui.choose.onclick();
     await flush();
-    assert(ui.folder.hidden && !ui.start.disabled && frames===2);
+    assert(ui.folder.hidden && !ui.start.disabled);
+    assert.match(ui.badge.textContent,/ohne Tonspur/);
     await ui.start.onclick();
-    ui.stop.onclick();
+    assert.equal(recorded.getAudioTracks().length,0);
+    tile.isConnected=false;
+    refresh();
     await flush();
     assert.equal(clicked,1);
+    assert(ui.start.disabled && picture.readyState==='live');
     assert.match(ui.download.link.download,/\.webm$/);
-    context.origin='null';
-    for (const status of [204,403,404,429,502]) {
-        context.status=status;
-        open();
-        await flush();
-        assert(ui.start.disabled && !ui.hint.hidden && !ui.badge.textContent.includes('Live'));
-        assert(ui.hint.textContent.includes('HTTP '+status));
-    }
-    context.status=200;
+    tiles=[];
     open();
-    await flush();
-    assert(!ui.start.disabled && ui.hint.hidden && frames===3);
-    console.log('Symcon stream, local clips and HTTP fallback passed');
+    assert(ui.start.disabled && !ui.hint.hidden);
+    context.parent={get document(){throw Error('blocked');}};
+    open();
+    assert.match(ui.hint.textContent,/keinen Zugriff/);
+    console.log('Live stream, audio, camera selection, disconnect and local recording passed');
 })().catch(e=>{console.error(e);process.exitCode=1;});

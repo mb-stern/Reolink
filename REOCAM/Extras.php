@@ -28,7 +28,7 @@ trait ReolinkExtras
         'Battery'=>['Akku','Ladestand in Prozent','Nur verfügbar, wenn das Gerät Batteriedaten über die API bereitstellt.'],
         'ChannelInfo'=>['NVR-Kamera','Modell, Hardware und Firmware','Fragt die Daten der angeschlossenen Kamera über den gewählten NVR-Kanal ab.'],
         'Guard'=>['PTZ-Rückkehr','Zur Ruheposition zurückkehren','Aktiviert die automatische Rückkehr zu einer in Reolink gespeicherten Position. Die Position wird nicht überschrieben.'],
-        'LocalVideo'=>['Video am Visu-PC','Livebild ansehen und Clips lokal speichern','Livebild direkt über Symcon. Start und Stopp speichern einen WebM-Clip ohne Ton im gewählten Ordner oder als Browser-Download.']
+        'LocalVideo'=>['Video am Visu-PC','Livebild ansehen und Clips lokal speichern','Laufenden Symcon-Kamerastream in derselben Ansicht aufnehmen. Eine verfügbare Tonspur wird mitgespeichert.']
     ];
 
     // Read command, result node, field, write command, variable type.
@@ -173,57 +173,10 @@ trait ReolinkExtras
         }
         if ($this->selected('LocalVideo')) {
             $this->RegisterVariableString('LocalVideo','Video am Visu-PC','~HTMLBox',125);
-            $key = $this->ReadAttributeString('VideoReadKey');
-            if ($key === '') {
-                $key = bin2hex(random_bytes(32));
-                $this->WriteAttributeString('VideoReadKey', $key);
-            }
-            $this->SetValueIfChanged('LocalVideo', strtr(file_get_contents(__DIR__ . '/LocalVideo.html'), [
-                '__MEDIA_ID__' => (string)(int)$this->GetIDForIdent('StreamURL'),
-                '__INSTANCE_ID__' => (string)(int)$this->InstanceID,
-                '__VIDEO_KEY__' => $key
-            ]));
+            $this->SetValueIfChanged('LocalVideo', str_replace('__MEDIA_ID__',
+                (string)(int)$this->GetIDForIdent('StreamURL'), file_get_contents(__DIR__ . '/LocalVideo.html')));
         } elseif (isset($disabled['LocalVideo'])) {
-            $this->WriteAttributeString('VideoReadKey', '');
             $this->UnregisterVariableIfExists('LocalVideo');
-        }
-    }
-
-    private function allowVideoFrame(string $method, string $provided): bool
-    {
-        $key = $this->ReadAttributeString('VideoReadKey');
-        return $method === 'POST' && $key !== '' && hash_equals($key, $provided) && $this->selected('LocalVideo');
-    }
-
-    private function serveVideoFrame(string $key): void
-    {
-        header('Cache-Control: private, no-store');
-        if (!$this->allowVideoFrame($_SERVER['REQUEST_METHOD'] ?? '', $key)) {
-            $this->debugState('VIDEO', 'frame', 'Leseschlüssel ungültig oder Video deaktiviert');
-            header('HTTP/1.1 403 Forbidden');
-            return;
-        }
-        // Sandboxed HTML boxes have an opaque origin. Only authenticated, cookie-free frame reads.
-        if (($_SERVER['HTTP_ORIGIN'] ?? '') === 'null' && isset($_GET['video'])) {
-            header('Access-Control-Allow-Origin: *');
-        }
-        $lock = 'REOCAM_Video_' . $this->InstanceID;
-        if (!IPS_SemaphoreEnter($lock, 0)) {
-            header('HTTP/1.1 429 Too Many Requests');
-            return;
-        }
-        try {
-            $frame = $this->fetchSnapshot(true);
-            if ($frame === null) {
-                $this->debugState('VIDEO', 'frame', 'Kamera liefert kein JPEG für die Vorschau');
-                header('HTTP/1.1 502 Bad Gateway');
-                return;
-            }
-            $this->debugState('VIDEO', 'frame', 'Vorschau über Symcon aktiv');
-            header('Content-Type: image/jpeg');
-            echo $frame;
-        } finally {
-            IPS_SemaphoreLeave($lock);
         }
     }
 

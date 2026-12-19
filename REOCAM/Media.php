@@ -188,14 +188,12 @@ trait ReolinkMedia
         return sprintf('rtsp://%s:%s@%s:554/Preview_%02d_%s', $username, $password, $cameraIP, $this->channel() + 1, $stream);
     }
 
-    private function fetchSnapshot(bool $video = false): ?string
+    private function fetchSnapshot(): ?string
     {
         $legacy = $this->ReadPropertyBoolean('LegacySnapshot');
-        $compact = $video && $this->GetBuffer('VideoNativeSize') === '1';
         for ($attempt = 0; $attempt < 2; $attempt++) {
             $params = ['cmd' => 'Snap', 'channel' => $this->channel(), 'rs' => bin2hex(random_bytes(8)),
                 'width' => 1024, 'height' => 768];
-            if ($compact) unset($params['width'], $params['height']);
             if ($legacy) {
                 $params['user'] = $this->ReadPropertyString('Username');
                 $params['password'] = $this->ReadPropertyString('Password');
@@ -215,21 +213,12 @@ trait ReolinkMedia
             curl_close($ch);
             $ok = $http === 200 && is_string($raw) && str_starts_with($raw, "\xFF\xD8\xFF") && str_ends_with($raw, "\xFF\xD9");
             $this->recordApi($start, $ok, $ok);
-            if ($ok) {
-                if ($video && $compact) $this->SetBuffer('VideoNativeSize', '1');
-                return $raw;
-            }
+            if ($ok) return $raw;
             $error = json_decode((string)$raw, true);
-            $code = $error[0]['error']['rspCode'] ?? null;
-            if ($video && !$attempt && !$compact && ($http === 400 || ($http === 200 && $code === -4))) {
-                // Some cameras reject explicit JPEG dimensions.
-                $compact = true;
-                continue;
-            }
             if ($legacy || $attempt || ($http !== 401 && ($error[0]['error']['rspCode'] ?? null) !== -6)) break;
             $this->invalidateToken($params['token']);
         }
-        $this->dbg('SNAPSHOT', 'Kein gültiges JPEG', ['http' => $http, 'rspCode' => is_numeric($code) ? (int)$code : null]);
+        $this->dbg('SNAPSHOT', 'Kein gültiges JPEG', ['http' => $http]);
         return null;
     }
 }
