@@ -1,0 +1,14 @@
+{
+    "id": "{B271FD96-AC6C-4233-BBED-D2F9DB088FA1}",
+    "name": "Reolink Device Search",
+    "type": 5,
+    "vendor": "Reolink",
+    "aliases": [
+        "Reolink Discovery"
+    ],
+    "parentRequirements": [],
+    "childRequirements": [],
+    "implemented": [],
+    "prefix": "REODISC",
+    "url": "https://github.com/mb-stern/Reolink/tree/development/REOCAM"
+}

@@ -4,6 +4,8 @@ trait ReolinkRuntime
 {
     private function registerRuntime(): void
     {
+        $this->RegisterPropertyString('DiscoveryKey', '');
+        $this->RegisterAttributeString('DiscoveryChannelCache', '{}');
         $this->RegisterPropertyBoolean('ExperimentalNvr', false);
         $this->RegisterPropertyInteger('Channel', 0);
         $this->RegisterPropertyBoolean('VerifyTLS', false);
@@ -61,7 +63,28 @@ trait ReolinkRuntime
     {
         $result = $this->apiCall([['cmd' => 'GetChannelstatus', 'action' => 0, 'param' => (object)[]]], 'NVR');
         $channels = $result[0]['value']['status'] ?? [];
-        return is_array($channels) ? $channels : [];
+        if (!is_array($channels)) return [];
+        $available = [];
+        foreach ($channels as $entry) {
+            if (!is_array($entry) || !in_array($entry['online'] ?? null, [1, '1', true], true)) continue;
+            $number = filter_var($entry['channel'] ?? null, FILTER_VALIDATE_INT);
+            if ($number === false || $number < 0 || $number > 63 || is_bool($entry['channel'])) continue;
+            $name = is_string($entry['name'] ?? null) ? trim(strip_tags($entry['name'])) : '';
+            $available[$number] = $name ?: 'Reolink Kanal ' . ($number + 1);
+        }
+        $this->WriteAttributeString('DiscoveryChannelCache', json_encode([
+            'time' => time(), 'ip' => trim($this->ReadPropertyString('CameraIP')), 'channels' => $available
+        ], JSON_INVALID_UTF8_SUBSTITUTE));
+        return $channels;
+    }
+
+    public function DiscoveryChannels(): array
+    {
+        if (!$this->ReadPropertyBoolean('ExperimentalNvr') || !$this->isActive()) return [];
+        $cached = json_decode($this->ReadAttributeString('DiscoveryChannelCache'), true);
+        if (($cached['ip'] ?? '') !== trim($this->ReadPropertyString('CameraIP'))
+            || time() - ($cached['time'] ?? 0) > 900) return [];
+        return $cached['channels'] ?? [];
     }
 
     private function channelOptions(array $channels): array
@@ -125,6 +148,7 @@ trait ReolinkRuntime
         $this->RegisterVariableInteger('ApiErrors', 'Fehlerhafte API-Anfragen', '', 17);
         if ($this->ReadAttributeString('ConnectionHash') !== $hash) {
             $this->ResetApiCache();
+            $this->WriteAttributeString('DiscoveryChannelCache', '{}');
             foreach (['Person','Tier','Fahrzeug','Bewegung','Besucher','Test'] as $type) {
                 $this->WriteAttributeInteger('LastSnapshot' . $type, 0);
             }
@@ -182,7 +206,7 @@ trait ReolinkRuntime
         $recent = $last && $online && GetValue($online) && ($now - (int)GetValue($last) < 30);
         if (!$recent && $ip !== '') {
             $recent = $this->apiGetDevInfoCached(true) !== [];
-            if ($recent) $this->WriteAttributeInteger('DevInfoLastRefresh', $now);
+            if ($recent && !$this->ReadPropertyBoolean('ExperimentalNvr')) $this->WriteAttributeInteger('DevInfoLastRefresh', $now);
         }
         $this->SetValueIfChanged('ApiOnline', $recent);
         $this->SetValueIfChanged('KameraOnline', $recent || ($ip !== '' && function_exists('Sys_Ping') && @Sys_Ping($ip, 1000)));

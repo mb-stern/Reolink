@@ -1,14 +1,20 @@
 <?php
 
+require_once __DIR__ . '/../libs/ReolinkLan.php';
+
 trait ReolinkDiscovery
 {
+    use ReolinkLan;
+
     private function discoveryFields(): array
     {
         return [
             ['type' => 'CheckBox', 'name' => 'ExperimentalNvr',
                 'caption' => 'NVR verwenden (experimentell, nur lesend)',
                 'onChange' => 'IPS_RequestAction($id, "ShowNvr", $ExperimentalNvr);'],
-            ['type' => 'Button', 'caption' => 'Reolink-Kameras und NVR suchen (ONVIF)',
+            ['type' => 'Button', 'caption' => 'Reolink-Kameras und NVR im LAN suchen',
+                'onClick' => 'IPS_RequestAction($id, "FindLan", true);'],
+            ['type' => 'Button', 'caption' => 'Alternativ über ONVIF suchen',
                 'onClick' => 'IPS_RequestAction($id, "FindDevices", true);'],
             ['type' => 'Label', 'name' => 'DiscoveryResult', 'visible' => false, 'caption' => ''],
             ['type' => 'Select', 'name' => 'DiscoveredDevice', 'visible' => false,
@@ -37,11 +43,12 @@ trait ReolinkDiscovery
         $this->UpdateFormField('CameraIP', 'value', $ip);
     }
 
-    private function findDevices(): void
+    private function findDevices(bool $lan = false): void
     {
-        $devices = $this->discoverOnvif();
+        $devices = $lan ? $this->discoverLan() : $this->discoverOnvif();
         $options = [['caption' => 'Gerät auswählen', 'value' => '']];
         foreach ($devices ?? [] as $ip => $name) {
+            if ($lan) $name = $name['name'] . ($name['nvr'] ? ' (NVR)' : '');
             $options[] = ['caption' => $ip . ' · ' . $name, 'value' => $ip];
         }
         $this->UpdateFormField('DiscoveredDevice', 'options', json_encode($options, JSON_INVALID_UTF8_SUBSTITUTE));
@@ -49,8 +56,8 @@ trait ReolinkDiscovery
         $this->UpdateFormField('DiscoveredDevice', 'visible', !empty($devices));
         $this->UpdateFormField('DiscoveryResult', 'visible', true);
         $this->UpdateFormField('DiscoveryResult', 'caption', match (true) {
-            $devices === null => 'Multicast nicht verfügbar. IP-Adresse manuell eintragen.',
-            !$devices => 'Keine erkennbaren Reolink-Geräte. ONVIF und Netzwerk prüfen oder IP-Adresse eintragen.',
+            $devices === null => 'Suche nicht verfügbar. Netzwerk prüfen oder IP-Adresse eintragen.',
+            !$devices => 'Keine erkennbaren Reolink-Geräte. Netzwerk prüfen oder IP-Adresse eintragen.',
             default => count($devices) . ' Reolink-Treffer. Nur vertraute Reolink-Geräte wählen. Bei IP-Wechsel das Passwort neu eingeben.'
         });
     }

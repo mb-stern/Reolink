@@ -2,6 +2,7 @@
 
 Folgende Module beinhaltet das Reolink Repository:
 - __Reolink__ ([Dokumentation](REOCAM))
+- __Reolink Discovery__ ([Gerätesuche ohne ONVIF](REOCAM/README.md#reolink-discovery))
 
 Integration von Reolink-Kameras in IP-Symcon. Bei Verwendung mehrerer Reolink-Kameras kann das Modul mehrfach installiert werden.
 

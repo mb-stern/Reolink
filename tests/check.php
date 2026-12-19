@@ -98,6 +98,7 @@ $queue = [$login, ['cmd'=>'GetChannelstatus', 'code'=>0, 'value'=>['status'=>[
 ]]]];
 $r->RequestAction('ScanNvr', true);
 $options = json_decode($r->fields['Channel']['options'], true);
+assert($r->DiscoveryChannels() === [2 => 'Garten']);
 assert(count($options) === 64 && $options[0]['value'] === 2 && str_contains($options[0]['caption'], 'Garten (online'));
 assert(str_contains($options[1]['caption'], 'Hof (offline') && $r->p['Channel'] === 2);
 assert(str_ends_with($call('GetStreamURL'), '/Preview_03_sub'));
@@ -175,4 +176,44 @@ assert(!$call('apiWritePushPayloads', true));
 $queue = ['invalid JSON'];
 $call('pollGroup', ['IR', 'WhiteLed']);
 assert($r->a['BatchRetry'] > time() && !$queue);
+require "$root/ReolinkDiscovery/module.php";
+$manifest = json_decode(file_get_contents("$root/ReolinkDiscovery/module.json"), true, 512, JSON_THROW_ON_ERROR);
+assert($manifest['type'] === 5 && $manifest['id'] !== $module['id']);
+$search = new ReolinkDeviceSearch();
+$search->Create();
+$parse = static fn($data, $peer) => (new ReflectionMethod($search, 'parseLanReply'))->invoke($search, $data, $peer);
+$rowsFor = static fn($devices, $known) => (new ReflectionMethod($search, 'deviceRows'))->invoke($search, $devices, $known);
+$ip = '192.0.2.7';
+$packet = str_repeat("\0", 388);
+foreach ([104=>"\xaa\xaa\0\0",108=>$ip,132=>'Entrance',164=>'02:00:00:00:00:01',228=>'ABCDEF1234567890'] as $offset=>$v) {
+    $packet = substr_replace($packet, $v, $offset, strlen($v));
+}
+$cam = $parse($packet, $ip);
+assert($cam['name'] === 'Entrance' && !$cam['nvr'] && strlen($cam['key']) === 64);
+assert($parse($packet, '192.0.2.8') === null && $parse(substr($packet, 0, 200), $ip) === null);
+$macCam = $parse(substr_replace($packet, str_repeat("\0", 32), 228, 32), $ip);
+assert($macCam && $macCam['key'] !== $cam['key']);
+$rows = $rowsFor([$ip=>$cam], []);
+assert($rows[0]['create']['configuration']['CameraIP'] === $ip && !$rows[0]['create']['configuration']['ExperimentalNvr']);
+assert(!str_contains(json_encode($rows), 'ABCDEF1234567890') && !str_contains(json_encode($rows), 'Password'));
+$saved = $cam + ['channel'=>0,'channels'=>[]];
+$saved['ip'] = '192.0.2.9';
+$rows = $rowsFor([$ip=>$cam], [42=>$saved]);
+assert(count($rows) === 1 && $rows[0]['instanceID'] === 42 && str_contains($rows[0]['state'], 'IP geändert'));
+assert($rows[0]['create']['configuration']['CameraIP'] === '192.0.2.9');
+$dup = $rowsFor([$ip=>$cam, '192.0.2.8'=>$cam], []);
+assert(!isset($dup[0]['create']) && !isset($dup[1]['create']));
+$nvr = $parse(substr_replace($packet, 'RLN8-410', 58, 8), $ip);
+assert($nvr['nvr'] && $rowsFor([$ip=>$nvr], [])[0]['create']['configuration']['ExperimentalNvr']);
+$known = [77=> $nvr + ['channel'=>0, 'channels'=>[0=>'A', 1=>'B', 2=>'C']],
+          78=> $nvr + ['channel'=>2, 'channels'=>[]]];
+foreach ([[$ip=>$nvr], []] as $devices) {
+    $rows = $rowsFor($devices, $known);
+    assert($rows[0]['connection'] === 'Über NVR 192.0.2.7 · Kanal 01');
+    assert($rows[2]['connection'] === 'Über NVR 192.0.2.7 · Kanal 02');
+    $tree = (new ReflectionMethod($search, 'groupRecorders'))->invoke($search, $rows, $devices);
+    assert(count($tree) === 4 && $tree[0]['kind'] === 'NVR' && $tree[3]['parent'] === $tree[0]['id']);
+    assert(count($rows) === 3 && array_column($rows, 'instanceID') === [77,78,0]);
+    assert($rows[2]['create']['configuration']['Channel'] === 1 && $rows[2]['name'] === 'B');
+}
 echo "Reolink checks passed\n";

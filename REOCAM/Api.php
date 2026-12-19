@@ -166,6 +166,7 @@ trait ReolinkApi
             $lastDev = (int)$this->ReadAttributeInteger('DevInfoLastRefresh');
             if (($now - $lastDev) > 600) {
                 $this->apiGetDevInfoCached(true);
+                if ($this->ReadPropertyBoolean('ExperimentalNvr')) $this->readNvrChannels();
                 $this->WriteAttributeInteger('DevInfoLastRefresh', $now);
             }
 

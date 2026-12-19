@@ -418,6 +418,9 @@ class Reolink extends IPSModuleStrict
         }
 
         switch ($Ident) {
+            case 'FindLan':
+                $this->findDevices(true);
+                break;
             case 'FindDevices':
                 $this->findDevices();
                 break;
