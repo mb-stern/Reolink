@@ -28,7 +28,7 @@ trait ReolinkExtras
         'Battery'=>['Akku','Ladestand in Prozent','Nur verfügbar, wenn das Gerät Batteriedaten über die API bereitstellt.'],
         'ChannelInfo'=>['NVR-Kamera','Modell, Hardware und Firmware','Fragt die Daten der angeschlossenen Kamera über den gewählten NVR-Kanal ab.'],
         'Guard'=>['PTZ-Rückkehr','Zur Ruheposition zurückkehren','Aktiviert die automatische Rückkehr zu einer in Reolink gespeicherten Position. Die Position wird nicht überschrieben.'],
-        'LocalVideo'=>['Video am Visu-PC','Lokale Videos öffnen und aufnehmen','Öffnet Dateien vom PC oder zeichnet ein freigegebenes Livebild-Fenster im Browser auf. Kein Upload.']
+        'LocalVideo'=>['Video am Visu-PC','Livebild ansehen und Clips lokal speichern','Livebild und Zielordner wählen. Start und Stopp speichern pro Sequenz eine WebM-Datei ohne Ton auf dem Visu-PC.']
     ];
 
     // Read command, result node, field, write command, variable type.

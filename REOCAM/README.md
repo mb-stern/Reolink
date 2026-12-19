@@ -137,7 +137,14 @@ Unter **API-Funktionen** die gewünschten Einträge aktivieren und übernehmen. 
 
 **Manuelle Aufnahme** benötigt eine geeignete SD-Karte oder Speicher im Rekorder. Symcon sendet nur den Steuerbefehl. Die getrennten Einstellungen für Schnappschüsse und Bildarchive belegen weiterhin Speicher auf dem Symcon-Server, wenn sie eingeschaltet sind.
 
-**Video am Visu-PC** öffnet eine vom Benutzer gewählte lokale Videodatei. Für eine lokale Aufnahme [LocalVideo.html](LocalVideo.html) auf den PC herunterladen und in einem aktuellen Desktop-Browser mit Dateisystemzugriff öffnen, etwa Chrome oder Edge. Eine neue WebM-Datei auswählen, dann **Fenster aufnehmen** und nur das Fenster mit dem Livebild freigeben. Zum Abschliessen **Aufnahme stoppen** wählen. Die Aufnahme enthält das sichtbare Fenster ohne Ton. Sie ist keine automatische Kopie des RTSP-Originalstreams. Die Videodaten werden lokal in die Datei geschrieben. Eingebettete Ansichten können Dateizugriff oder Fensterfreigabe blockieren. Dann die HTML-Datei separat verwenden.
+**Video am Visu-PC** zeigt eine Livevorschau und speichert einzelne Clips direkt auf dem PC. Falls die Visu die Freigabe blockiert, [LocalVideo.html](LocalVideo.html) herunterladen und separat in Chrome oder Edge öffnen.
+
+1. Das Kamera-Livebild in einem separaten Tab oder Fenster öffnen. Über **Livebild wählen** nur diesen Tab oder dieses Fenster freigeben und die Vorschau kontrollieren.
+2. **Zielordner wählen** und Schreibzugriff erlauben. Der Browser zeigt im Recorder den Ordnernamen und den Dateinamen an.
+3. **Start** beginnt die Aufnahme. **Stopp** speichert den Clip und zeigt ihn unter der Vorschau zum Abspielen an. Vor dem Schliessen die Speicherbestätigung abwarten.
+4. Für weitere Clips erneut **Start** drücken. Zum Schluss **Freigabe beenden** wählen.
+
+Jeder Clip enthält das gesamte freigegebene Bild als WebM ohne Ton. Die Aufnahme erfolgt vom Bildschirm, der RTSP-Originalstream wird dabei nicht kopiert. Es werden keine Clips an Symcon übertragen. **Video öffnen** spielt auch vorhandene lokale Dateien ab.
 
 ### Reolink Discovery
 
