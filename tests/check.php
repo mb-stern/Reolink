@@ -127,6 +127,7 @@ $r->RequestAction('ScanNvr', '192.0.2.15');
 assert(!$queue);
 $queue = [['cmd'=>'GetChannelstatus','code'=>0,'value'=>['status'=>[['channel'=>2,'name'=>'Garten','online'=>1]]]]];
 $form = $r->GetConfigurationForm();
+assert($r->t['FeatureCheck'] === 1000 && $r->a['FeatureCursor'] === 1);
 assert(str_contains($form, 'EnableNvrWrites'));
 assert(str_contains($form, 'Garten') && !$queue);
 $elements = json_decode($form, true, 512, JSON_THROW_ON_ERROR)['elements'];
@@ -238,6 +239,50 @@ assert(!$call('apiWritePushPayloads', true));
 $queue = ['invalid JSON'];
 $call('pollGroup', ['IR', 'WhiteLed']);
 assert($r->a['BatchRetry'] > time() && !$queue);
+// Check all missing features asynchronously, including disabled flags. No writes or motor commands.
+$r->p['EnableApiPTZ'] = false;
+$r->p['EnableApiFTP'] = false;
+$r->RequestAction('ResetApiCache', true);
+assert($r->t['FeatureCheck'] === 1000 && !$queue);
+$call('apiVersionSet', 'email', 'v20');
+$start = count($calls);
+$queue = [['cmd'=>'GetAbility','code'=>0,'value'=>['Ability'=>['scheduleVersion'=>['ver'=>1]]]],
+    ['cmd'=>'GetFtpV20','code'=>1,'error'=>['rspCode'=>-3]]];
+foreach (['GetFtp','GetRecV20','GetAudioAlarmV20','GetWhiteLed','GetIrLights','GetMdAlarm',
+          'GetAiAlarm','GetPushV20','GetAiCfg','GetPtzPreset','GetZoomFocus'] as $command) {
+    $queue[] = ['cmd'=>$command, 'code'=>0, 'value'=>['channel'=>0]];
+}
+$r->CheckNextFeature();
+assert($r->a['FeatureCursor'] === 3 && $r->t['FeatureCheck'] === 1000);
+$call('scheduleFeatureCheck');
+assert($r->a['FeatureCursor'] === 3);
+for ($i=0; $i<15 && $r->t['FeatureCheck']; ++$i) $r->CheckNextFeature();
+assert(!$queue && $r->t['FeatureCheck'] === 0 && $r->a['LastFeatureCheck'] > 0);
+$updated = json_decode($r->fields['ApiFeatureMatrix']['values'], true);
+assert(count($updated) === 12 && array_unique(array_column($updated, 'supported')) === ['Bestätigt']);
+assert($updated[1]['version'] === 'Legacy');
+foreach (array_slice($calls, $start) as $requests) {
+    foreach ($requests as $request) assert(str_starts_with($request['cmd'], 'Get') && $request['cmd'] !== 'GetEmailV20');
+}
+$call('scheduleFeatureCheck');
+assert(!$r->t['FeatureCheck']);
+// An inconclusive probe must not turn a device hint into a confirmed command.
+$r->a['LastFeatureCheck'] = time() - 301;
+$versions = json_decode($r->a['ApiVersionCache'], true);
+unset($versions['ftp']);
+$r->a['ApiVersionCache'] = json_encode($versions);
+$r->a['AbilityCache'] = json_encode(['ts'=>time(), 'ability'=>['abilityChn'=>[['ftp'=>['ver'=>1]]]]]);
+$queue = array_fill(0, 2, ['code'=>1, 'error'=>['rspCode'=>-3]]);
+$call('scheduleFeatureCheck');
+$r->CheckNextFeature();
+$r->CheckNextFeature();
+assert(!$queue && !$r->t['FeatureCheck']);
+$inconclusive = json_decode($r->fields['ApiFeatureMatrix']['values'], true);
+assert($inconclusive[1]['version'] === 'Offen' && $inconclusive[1]['supported'] === 'Gemeldet');
+$r->p['InstanceStatus'] = false;
+$r->RequestAction('ResetApiCache', true);
+assert(!$r->t['FeatureCheck'] && !$queue);
+
 require "$root/ReolinkDiscovery/module.php";
 $manifest = json_decode(file_get_contents("$root/ReolinkDiscovery/module.json"), true, 512, JSON_THROW_ON_ERROR);
 assert($manifest['type'] === 5 && $manifest['id'] !== $module['id']);

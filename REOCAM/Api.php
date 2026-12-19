@@ -8,11 +8,100 @@ trait ReolinkApi
 
     public function ResetApiCache(): void
     {
+        $this->stopFeatureCheck();
+        $this->WriteAttributeInteger('LastFeatureCheck', 0);
         $this->WriteAttributeString('ApiVersionCache', '{}');
         $this->WriteAttributeString('ApiCache', '{}');
         $this->WriteAttributeString('AbilityCache', '');
         $this->WriteAttributeInteger('BatchRetry', 0);
         $this->SendDebug('API', 'Cache manuell gelöscht', 0);
+    }
+
+    private function stopFeatureCheck(): void
+    {
+        $this->SetTimerInterval('FeatureCheck', 0);
+        $this->WriteAttributeInteger('FeatureCursor', 0);
+    }
+
+    private function scheduleFeatureCheck(): void
+    {
+        if (!$this->isActive() || $this->ReadAttributeInteger('FeatureCursor') !== 0
+            || time() - $this->ReadAttributeInteger('LastFeatureCheck') < 300) return;
+        foreach (['CameraIP', 'Username', 'Password'] as $key) {
+            if ($this->ReadPropertyString($key) === '') return;
+        }
+        $this->WriteAttributeInteger('FeatureCursor', 1);
+        $this->SetTimerInterval('FeatureCheck', 1000);
+    }
+
+    private function featureProgress(): string
+    {
+        if ($this->ReadAttributeInteger('FeatureCursor') > 0) return 'API-Funktionen werden im Hintergrund geprüft …';
+        if (!$this->isActive()) return 'Prüfung pausiert. Instanz ist inaktiv.';
+        $last = $this->ReadAttributeInteger('LastFeatureCheck');
+        if ($last === 0) return 'Prüfung startet nach der Verbindung mit der Kamera.';
+        return 'Letzter Prüflauf um ' . date('H:i:s', $last) . '.';
+    }
+
+    private function refreshFeatureTable(): void
+    {
+        $this->UpdateFormField('ApiFeatureMatrix', 'values', json_encode($this->apiFeatureList()['values'], JSON_INVALID_UTF8_SUBSTITUTE));
+        $this->UpdateFormField('FeatureProgress', 'caption', $this->featureProgress());
+    }
+
+    // One missing feature per tick. Share the regular API lock, but never wait for it.
+    public function CheckNextFeature(): void
+    {
+        $lock = "REOCAM_{$this->InstanceID}_Exec";
+        if (!IPS_SemaphoreEnter($lock, 0)) return;
+        try {
+            $cursor = $this->ReadAttributeInteger('FeatureCursor');
+            if (!$this->isActive() || !$cursor) {
+                $this->stopFeatureCheck();
+                return;
+            }
+            $this->SetTimerInterval('FeatureCheck', 0);
+            if (!$this->apiEnsureToken()) {
+                $this->stopFeatureCheck();
+                $this->UpdateFormField('FeatureProgress', 'caption', 'Prüfung pausiert. Anmeldung nicht möglich.');
+                return;
+            }
+            if ($cursor === 1) $this->apiGetAbilityCached();
+            $features = $this->featureDefinitions();
+            $seen = json_decode($this->ReadAttributeString('ApiCache'), true) ?: [];
+            $index = 0;
+            foreach ($features as $domain => $def) {
+                if (++$index < $cursor) continue;
+                if (!empty($def['versioned'])) {
+                    if (in_array($this->apiVersionGet($domain), ['v20', 'legacy'], true)) continue;
+                    $this->apiProbe($domain, $def['getV20'], $def['getLegacy'], $def['actionGet']);
+                } elseif (($seen[$def['get']] ?? 0) > time() - 86400) {
+                    continue;
+                } elseif ($domain === 'sensitivityAi') {
+                    $this->GetAiSensitivity('people');
+                } elseif ($domain === 'presets' || $domain === 'zoom') {
+                    $this->postCmdDual($def['get'], ['channel' => $this->channel()],
+                        $domain === 'zoom' ? 'ZoomFocus' : 'GetPtzPreset', true);
+                } else {
+                    $this->apiFeatureGet($domain, 'PROBE');
+                }
+                break;
+            }
+            if ($this->ReadAttributeInteger('FeatureCursor') !== $cursor) return;
+            if ($index >= count($features)) {
+                $this->stopFeatureCheck();
+                $this->WriteAttributeInteger('LastFeatureCheck', time());
+            } else {
+                $this->WriteAttributeInteger('FeatureCursor', $index + 1);
+                $this->SetTimerInterval('FeatureCheck', 1000);
+            }
+            $this->refreshFeatureTable();
+        } catch (Throwable $e) {
+            $this->stopFeatureCheck();
+            $this->dbg('PROBE', 'Funktionsprüfung abgebrochen', $e->getMessage());
+        } finally {
+            IPS_SemaphoreLeave($lock);
+        }
     }
 
     public function GetToken(): void
@@ -157,11 +246,15 @@ trait ReolinkApi
                 return;
             }
             $this->WriteAttributeInteger('ExecLastTs', $now);
+            $online = @$this->GetIDForIdent('ApiOnline');
+            $wasOffline = $online && !GetValue($online);
             $this->UpdateOnlineStatus();
             if (!$this->apiEnsureToken()) return;
-            $online = @$this->GetIDForIdent('ApiOnline');
             if ($online && !GetValue($online)) return;
 
+            if ($force || $wasOffline || !$this->ReadAttributeInteger('LastFeatureCheck')) {
+                $this->scheduleFeatureCheck();
+            }
             $lastDev = (int)$this->ReadAttributeInteger('DevInfoLastRefresh');
             if (($now - $lastDev) > 600) {
                 $this->apiGetDevInfoCached(true);
@@ -383,7 +476,7 @@ trait ReolinkApi
         unset($value);
     }
 
-    private function apiGetAbilityCached(): array
+    private function apiGetAbilityCached(bool $cacheOnly = false): array
     {
         $attrName = 'AbilityCache';
         $raw = @$this->ReadAttributeString($attrName);
@@ -396,6 +489,7 @@ trait ReolinkApi
             }
         }
 
+        if ($cacheOnly) return [];
         $res = $this->apiCall([
             ["cmd"=>"GetAbility","param"=>["User"=>["userName"=>$this->ReadPropertyString("Username")]]]
         ], 'ABILITY', /*suppress*/ true);

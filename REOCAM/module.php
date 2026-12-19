@@ -316,6 +316,9 @@ class Reolink extends IPSModuleStrict
         $this->RegisterAttributeInteger("ExecLastTs", 0);
         $this->RegisterAttributeString('ApiVersionCache', '{}');
         $this->RegisterAttributeString('ApiCache', '{}');
+        $this->RegisterAttributeInteger('FeatureCursor', 0);
+        $this->RegisterAttributeInteger('LastFeatureCheck', 0);
+        $this->RegisterTimer('FeatureCheck', 0, 'REOCAM_CheckNextFeature($_IPS[\'TARGET\']);');
         $this->RegisterAttributeString('DevInfoCache', '');
         $this->RegisterAttributeString('ModelImageCache', '{}');
         $this->RegisterAttributeInteger('DevInfoLastRefresh', 0);
@@ -346,6 +349,7 @@ class Reolink extends IPSModuleStrict
     public function ApplyChanges(): void
     {
         parent::ApplyChanges();
+        $this->stopFeatureCheck();
 
         $enabled = $this->ReadPropertyBoolean("InstanceStatus");
         if (!$enabled) {
@@ -467,6 +471,8 @@ class Reolink extends IPSModuleStrict
 
             case "ResetApiCache":
                 $this->ResetApiCache();
+                $this->scheduleFeatureCheck();
+                $this->refreshFeatureTable();
                 break;
 
             case "Push_Besucher":
@@ -636,6 +642,7 @@ class Reolink extends IPSModuleStrict
             ];
         }
 
+        $this->scheduleFeatureCheck();
         $form = [
            'elements' => [
                 [
@@ -718,9 +725,10 @@ class Reolink extends IPSModuleStrict
                             : [['type' => 'CheckBox', 'name' => 'EnableFirmwareVariables', 'caption' => 'Firmware-Variablen']]),
                         [
                             'type'    => 'Button',
-                            'caption' => 'API-Cache zurücksetzen',
-                            'onClick' => "IPS_RequestAction(\$id, 'ResetApiCache', true); echo 'Cache gelöscht. Formular erneut öffnen, um die Anzeige zu aktualisieren.';"
+                            'caption' => 'API-Cache zurücksetzen und neu prüfen',
+                            'onClick' => "IPS_RequestAction(\$id, 'ResetApiCache', true);"
                         ],
+                        ['type' => 'Label', 'name' => 'FeatureProgress', 'caption' => $this->featureProgress()],
                         $this->apiFeatureList(),
                         ['type' => 'Label', 'caption' => 'Standard = fester Befehl. V20 und Legacy sind alternative Befehle. Offen = Variante noch nicht ermittelt.'],
                         ['type' => 'Label', 'caption' => 'Bestätigt = erfolgreich gelesen. Gemeldet = Geräteangabe. Unbekannt = bisher kein Nachweis.'],
@@ -1259,13 +1267,19 @@ class Reolink extends IPSModuleStrict
         };
     }
 
-    private function apiFeatureList(): array
+    private function featureDefinitions(): array
     {
-        $ability = $this->apiGetAbilityCached();
-        $seen = json_decode($this->ReadAttributeString('ApiCache'), true) ?: [];
         $features = self::API_DEFS;
         $features['presets'] = ['label' => 'PTZ / Presets', 'get' => 'GetPtzPreset'];
         $features['zoom'] = ['label' => 'Zoom / Fokus', 'get' => 'GetZoomFocus'];
+        return $features;
+    }
+
+    private function apiFeatureList(): array
+    {
+        $ability = $this->apiGetAbilityCached(true);
+        $seen = json_decode($this->ReadAttributeString('ApiCache'), true) ?: [];
+        $features = $this->featureDefinitions();
         $rows = [];
         foreach ($features as $domain => $def) {
             $variant = 'Standard';
