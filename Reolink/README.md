@@ -229,7 +229,8 @@ Das Protokoll orientiert sich an [reolink_aio](https://github.com/starkillerOG/r
 
 Das Debugfenster der Kamera öffnen und ein Ereignis auslösen. Die Ausgabe unterscheidet **TCP**, **WEBHOOK** und **POLLING**. **TIMER** meldet das Zurücksetzen nach der Nachlaufzeit. Eine Meldung über ein empfangenes Ereignis bedeutet noch nicht, dass die zugehörige Variable aktiviert ist.
 
-- **TCP** zeigt Socket-ID, zuständige Instanz, Anmeldung und Abonnement. Bei gemeinsamem Socket stehen die Anmeldedetails in der zuständigen Kamera-Instanz. Der API-Kanal beginnt bei 0, die Kanalnummer im Formular bei 01.
+- **TCP** zeigt für jedes vollständig empfangene Paket die Befehls-ID, auch für unbekannte Befehle und Verbindungsprüfungen (ID 93). Bei gemeinsamem Socket erscheinen die Pakete im Debug der zuständigen Kamera-Instanz.
+- **ID 580** meldet eine Konfigurationsänderung. Beispiel für FTP am dritten Kanal: `TCP | Empfangen · ID 580 · Konfigurationsänderung · Befehl 70 · FTP · API-Kanal 2 (Kanal 03)`. Fehlt die Kanalangabe, wird kein Kanal angenommen. Die IDs gehören zum TCP-Protokoll. Das Modul protokolliert keine Einstellungswerte und löst durch die Meldung keine zusätzliche API-Abfrage aus.
 - **FALLBACK** zeigt, weshalb die Instanz auf Polling zurückgreift. **POLLING** meldet die KI-Abfrage und Zustandswechsel.
 - **API** meldet ersetzte ungültige UTF-8-Zeichen in Textfeldern von FTP-, Push- und E-Mail-Statusantworten. Der Debug nennt den Befehl und den Feldpfad, zum Beispiel `GetFtpV20.value.Ftp.password`. Unbekannte Feldnamen erscheinen als Feldnummer. Feldwerte und Zugangsdaten werden dabei nicht ausgegeben. Verwertbare Statusantworten zählen als erfolgreich. Die Kameraeinstellungen bleiben unverändert.
 - **API** zeigt Befehle, bestätigte Varianten und verfügbare Fehlercodes. **NVR** zeigt, ob das Rücklesen den Schreibvorgang bestätigt hat.

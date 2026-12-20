@@ -1,7 +1,7 @@
 <?php
 
 // The camera receives the native Client Socket data directly.
-// Protocol reference: reolink_aio/baichuan (commands 1, 31, 33, 93).
+// Protocol reference: reolink_aio/baichuan (commands 1, 31, 33, 93, 580).
 trait ReolinkTcp
 {
     private const CAMERA = '{37A9DF25-CC0D-6EAB-1E0A-18EEB0D09E99}';
@@ -215,6 +215,8 @@ trait ReolinkTcp
                 $offset = $len === 24 ? unpack('V', $data, 20)[1] : 0;
                 if ($offset > $h['size']) { $this->dbg('TCP', 'Ungültige Paketlänge'); $this->resetSession(60); return; }
                 $body = substr($data, $len + $offset, $h['size'] - $offset);
+                // Log once per complete frame, including unknown commands and rejected requests.
+                $this->debugTcpFrame($h, $body, $h['cmd'] === 580 && $offset ? substr($data, $len, $offset) : '');
                 $data = substr($data, $len + $h['size']);
                 if ($len === 24 && !in_array($h['code'], [200,201,300], true)) {
                     if (in_array($h['cmd'], [1,31,93], true)) {
@@ -231,6 +233,72 @@ trait ReolinkTcp
             $this->SetBuffer('Pending', bin2hex($data));
         });
         return '';
+    }
+
+    private function debugTcpFrame(array $header, string $body, string $extension): void
+    {
+        $id = $header['cmd'];
+        $label = match ($id) {
+            1 => 'Anmeldung', 31 => 'Ereignisabonnement', 33 => 'Ereignis',
+            93 => 'Verbindungsprüfung', 580 => 'Konfigurationsänderung',
+            default => 'Unbekannter Befehl'
+        };
+        $message = "Empfangen · ID $id · $label";
+        if ($id === 580) {
+            // Diagnostics must not change the session, schedule reads or expose arbitrary XML.
+            try {
+                $message .= $this->configChangeDetails($body, $extension, $header['id'] & 255);
+            } catch (Throwable) {
+                $message .= ' · Details nicht lesbar';
+            }
+        }
+        $this->dbg('TCP', $message);
+    }
+
+    private function configMessageXml(string $data, int $offset): ?SimpleXMLElement
+    {
+        if ($data === '') return null;
+        $key = $this->GetBuffer('Key');
+        if (strlen($key) === 16) {
+            $plain = openssl_decrypt($data, 'aes-128-cfb', $key, OPENSSL_RAW_DATA, '0123456789abcdef');
+            $xml = $this->parseXml($plain ?: '');
+            if ($xml !== null) return $xml;
+        }
+        return $this->parseXml($this->loginEncoding($data, $offset)) ?? $this->parseXml(trim($data));
+    }
+
+    private function configChangeDetails(string $body, string $extension, int $offset): string
+    {
+        $xml = $this->configMessageXml($body, $offset);
+        if ($xml === null) return ' · Details nicht lesbar';
+        $commands = $xml->xpath('//cmdId') ?: [];
+        $channels = $xml->xpath('//channelId') ?: [];
+        if (!$channels && $extension !== '') {
+            $channels = $this->configMessageXml($extension, $offset)?->xpath('//channelId') ?: [];
+        }
+        $areas = [
+            54=>'Aufzeichnung', 56=>'Encoder', 70=>'FTP', 81=>'Aufzeichnung',
+            208=>'Status-LED / IR', 212=>'PIR', 217=>'E-Mail', 232=>'Sirene',
+            264=>'Audio', 342=>'KI-Alarm', 527=>'Linienüberquerung', 529=>'Eindringen',
+            531=>'Verweilen', 549=>'Zurückgelassener Gegenstand', 551=>'Entfernter Gegenstand',
+            574=>'Privatsphäre'
+        ];
+        $details = [];
+        $count = count($commands);
+        foreach (array_slice($commands, 0, 32) ?: [null] as $command) {
+            $raw = trim((string)$command);
+            $cmd = preg_match('/^[0-9]{1,10}$/D', $raw) && (int)$raw <= 4294967295 ? (int)$raw : null;
+            $label = $cmd === null ? 'Befehl nicht gemeldet' : "Befehl $cmd · " . ($areas[$cmd] ?? 'unbekannt');
+            $local = $command?->xpath('../channelId') ?: [];
+            $values = $local ?: ($count <= 1 || count($channels) === 1 ? $channels : []);
+            $channel = count($values) === 1 ? trim((string)$values[0]) : '';
+            $label .= preg_match('/^[0-9]{1,2}$/D', $channel) && (int)$channel <= 63
+                ? sprintf(' · API-Kanal %d (Kanal %02d)', $channel, (int)$channel + 1)
+                : ' · Kanal nicht eindeutig gemeldet';
+            $details[] = $label;
+        }
+        if ($count > 32) $details[] = 'Weitere Änderungen: ' . ($count - 32);
+        return ' · ' . implode(' | ', $details);
     }
 
     private function handleFrame(array $h, string $body): void
