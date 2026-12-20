@@ -506,6 +506,59 @@ trait ReolinkApi
         return sprintf('%s://%s', $scheme, $ip);
     }
 
+    // Compare two decodings only after a UTF-8 error. A genuine U+FFFD is identical in both.
+    // Never send arbitrary camera keys or values to the debug log.
+    private function locateEncodingErrors(array $fixed, array $ignored, string $path, array &$fields): bool
+    {
+        if (array_keys($fixed) !== array_keys($ignored)) return false;
+        $index = 0;
+        foreach ($fixed as $key => $value) {
+            ++$index;
+            if ($value === $ignored[$key]) continue;
+            $safe = in_array($key, [
+                'value','initial','range','Ftp','Push','Email','schedule','table','server','host','port',
+                'user','userName','username','password','passWord','passwd','pwd','address','path','remoteDir',
+                'dir','directory','fileName','filePrefix','prefix','suffix','name','url','token','sender','receiver',
+                'smtpServer','smtpPort','smtpUser','smtpPassword','emailAddr','emailName','ftpServer','ftpUser','ftpPassword'
+            ], true) ? $key : "Feld #$index";
+            $field = "$path.$safe";
+            if (is_array($value) && is_array($ignored[$key])) {
+                if (!$this->locateEncodingErrors($value, $ignored[$key], $field, $fields)) return false;
+                continue;
+            }
+            if (!is_string($value) || !is_string($ignored[$key])
+                || in_array($key, ['cmd','code','rspCode','channel','enable','scheduleEnable','interval','intervalSec',
+                    'textType','attachmentType','attachment'], true)) return false;
+            if (count($fields) < 8) $fields[] = $field;
+        }
+        return true;
+    }
+
+    private function recoverStatusUtf8(string $raw, array $payload): ?array
+    {
+        $commands = array_column($payload, 'cmd');
+        foreach ($commands as $cmd) {
+            if (!str_starts_with($cmd, 'Get')) return null;
+        }
+        $data = json_decode($raw, true, 512, JSON_INVALID_UTF8_SUBSTITUTE);
+        if (!is_array($data) || !array_is_list($data) || count($data) !== count($commands)) return null;
+        $ignored = json_decode($raw, true, 512, JSON_INVALID_UTF8_IGNORE);
+        if (!is_array($ignored) || array_keys($data) !== array_keys($ignored)) return null;
+        $fields = [];
+        foreach ($data as $i => $entry) {
+            if (!is_array($entry) || !is_array($ignored[$i])) return null;
+            if ($entry === $ignored[$i]) continue;
+            $cmd = $entry['cmd'] ?? (count($commands) === 1 ? $commands[0] : null);
+            if (!in_array($cmd, $commands, true)
+                || !in_array($cmd, ['GetFtp','GetFtpV20','GetPush','GetPushV20','GetEmail','GetEmailV20'], true)) return null;
+            if (!$this->locateEncodingErrors($entry, $ignored[$i], $cmd, $fields)) return null;
+        }
+        if (!$fields) return null;
+        $this->debugState('API', 'utf8-' . implode(',', $commands),
+            'Ungültiges UTF-8 ersetzt in ' . implode(', ', $fields));
+        return $data;
+    }
+
     private function apiHttpPostJson(string $url, array $payload, string $topic, bool $suppressError, int &$http, string &$problem): ?array
     {
         $commands = implode(', ', array_column($payload, 'cmd'));
@@ -549,9 +602,11 @@ trait ReolinkApi
         if ($http !== 200) return null;
 
         $data = json_decode($raw, true);
+        $jsonError = json_last_error();
+        if ($jsonError === JSON_ERROR_UTF8) $data = $this->recoverStatusUtf8($raw, $payload);
         if (!is_array($data) || !array_is_list($data) || !isset($data[0]['code'])) {
             // Never log the response body. FTP and mail settings can contain credentials.
-            $detail = match (json_last_error()) {
+            $detail = match ($jsonError) {
                 JSON_ERROR_NONE => 'unerwartete Struktur',
                 JSON_ERROR_UTF8 => 'ungültiges UTF-8',
                 JSON_ERROR_CTRL_CHAR => 'Steuerzeichen',

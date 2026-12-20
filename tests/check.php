@@ -894,6 +894,35 @@ $diag->a['ApiTokenExpiresAt'] = time()+600;
 $diag->a['ApiConnectionFailures'] = 0;
 $diag->a['ApiMinuteCounts'] = '{}';
 $inspect = static fn($fn,...$args) => (new ReflectionMethod($diag,$fn))->invoke($diag,...$args);
+// Invalid UTF-8 in an FTP text field must not discard a combined Push/FTP status response.
+$utf = clone $diag;
+$utf->debug = [];
+$utf->a['BatchRetry'] = 0;
+$probeUtf = static fn($fn,...$args) => (new ReflectionMethod($utf,$fn))->invoke($utf,...$args);
+$probeUtf('apiVersionSet','push','v20');
+$probeUtf('apiVersionSet','ftp','v20');
+$values['FTPEnabled'] = $values['PushNotify'] = false;
+$beforeUtf = GetValue('ApiErrors');
+$beforeCalls = count($calls);
+$ftpJson = '{"cmd":"GetFtpV20","code":0,"value":{"Ftp":{"enable":1,"server":"valid-�","password":"private-'
+    . "\xff" . '","userName":"private-user","private-key":"private-data' . "\xc3" . '"}}}';
+$queue = ['[' . $ftpJson . ',{"cmd":"GetPushV20","code":0,"value":{"Push":{"enable":1}}}]'];
+$probeUtf('pollGroup',['Push','FTP']);
+assert(!$queue && count($calls) === $beforeCalls + 1 && $utf->a['BatchRetry'] === 0);
+assert(GetValue('PushNotify') && GetValue('FTPEnabled') && GetValue('ApiErrors') === $beforeUtf);
+$messages = implode("\n",$utf->debug);
+assert(str_contains($messages,'GetFtpV20.value.Ftp.password') && str_contains($messages,'GetFtpV20.value.Ftp.Feld #5'));
+assert(!str_contains($messages,'private') && !str_contains($messages,'SECRET') && !str_contains($messages,'Ftp.server'));
+$queue = ['['.str_replace('GetFtpV20','GetFtp',$ftpJson).']'];
+$corrected = $probeUtf('apiCall',[['cmd'=>'GetFtp']]);
+assert($corrected[0]['value']['Ftp']['password'] === "private-\u{FFFD}");
+assert($corrected[0]['value']['Ftp']['server'] === "valid-\u{FFFD}");
+foreach (['{"invalid":"bad'."\xff".'"}', '['.$ftpJson, str_replace('"enable":1','"enable":"1'."\xff".'"','['.$ftpJson.']'),
+    str_replace('"password"', '"pass'."\xff".'word"', '['.$ftpJson.']')] as $invalid) {
+    assert($probeUtf('recoverStatusUtf8',$invalid,[['cmd'=>'GetFtpV20']]) === null);
+}
+assert($probeUtf('recoverStatusUtf8','['.$ftpJson.']',[['cmd'=>'SetFtpV20']]) === null);
+$values = $savedValues;
 $historical = GetValue('ApiErrors');
 $inspect('recordApi',microtime(true),true,true);
 $queue = ['{invalid SECRET', ['cmd'=>'GetZoomFocus','code'=>1,'error'=>['rspCode'=>-17]]];

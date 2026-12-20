@@ -234,6 +234,7 @@ Das Debugfenster der Kamera öffnen und ein Ereignis auslösen. Die Ausgabe unte
 
 - **TCP** zeigt Socket-ID, zuständige Instanz, Anmeldung und Abonnement. Bei gemeinsamem Socket stehen die Anmeldedetails in der zuständigen Kamera-Instanz. Der API-Kanal beginnt bei 0, die Kanalnummer im Formular bei 01.
 - **FALLBACK** zeigt, weshalb die Instanz auf Polling zurückgreift. **POLLING** meldet die KI-Abfrage und Zustandswechsel.
+- **API** meldet ersetzte ungültige UTF-8-Zeichen in Textfeldern von FTP-, Push- und E-Mail-Statusantworten. Der Debug nennt den Befehl und den Feldpfad, zum Beispiel `GetFtpV20.value.Ftp.password`. Unbekannte Feldnamen erscheinen als Feldnummer. Feldwerte und Zugangsdaten werden dabei nicht ausgegeben. Verwertbare Statusantworten zählen als erfolgreich. Die Kameraeinstellungen bleiben unverändert.
 - **API** zeigt Befehle, bestätigte Varianten und verfügbare Fehlercodes. **NVR** zeigt, ob das Rücklesen den Schreibvorgang bestätigt hat.
 - **DISCOVERY** zeigt im Debug der Gerätesuche eine Zusammenfassung der Treffer. In der Kamera-Instanz steht die Anzahl der gemeldeten und erreichbaren NVR-Kanäle.
 
