@@ -114,7 +114,7 @@ Das Modul kann direkt über den **IP-Symcon Module Store** installiert werden.
 | **Bildarchive anzeigen** | Erstellt Archive mit Schnappschüssen; Anzeige über separate Verlinkung im WebFront. |
 | **Anzahl Archivbilder** | Maximale Bildanzahl pro Archiv (Standard 20). |
 | **Webhook-Test anzeigen** | Nur für den Testalarm der Webhook-Funktion. Für TCP-Push eine echte Erkennung auslösen. |
-| **Besuchererkennung manuell aktivieren** | Bei einem erkannten Doorbell-Modell erstellt das Modul die Besuchervariable automatisch. Der Schalter bleibt für Geräte ohne eindeutige Modellangabe verfügbar. |
+| **Besuchererkennung manuell aktivieren** | Der Schalter erscheint nur bei unbekanntem Kameramodell. Am NVR zählt das Modell des gewählten Kanals. Bei einer erkannten Doorbell legt das Modul **Besucher erkannt** und **Besuchererkennung aktiviert** automatisch an. |
 | **Lichtsteuerung aktivieren** | Aktiviert die zusätzliche Lichtsteuerung. Die normale Kamera-Erkennung bleibt davon unabhängig. |
 | **Mensch / Tier / Fahrzeug als Auslöser** | Legt fest, welche Erkennungsarten die Lichtsteuerung auslösen dürfen. Mehrere Arten können kombiniert werden. |
 | **Schaltvariable** | Boolean-Variable mit Standardaktion oder Aktionsskript. Sie wird über `RequestAction` ein- und ausgeschaltet. |

@@ -836,7 +836,7 @@ class Reolink extends IPSModuleStrict
                         [
                             'type'    => 'CheckBox',
                             'name'    => 'ShowVisitorElements',
-                            'visible' => !$this->isDoorbell(),
+                            'visible' => $this->showManualVisitorOption(),
                             'caption' => 'Besuchererkennung manuell aktivieren'
                         ],
                         [
@@ -1592,14 +1592,33 @@ class Reolink extends IPSModuleStrict
         return $this->ReadPropertyBoolean('ShowVisitorElements') || $this->isDoorbell();
     }
 
+    private function knownCameraModel(mixed $model): bool
+    {
+        return is_string($model) && !in_array(strtoupper(trim($model)),
+            ['', '-', '–', 'IPC', 'UNKNOWN', 'NVR', 'N/A', 'UNBEKANNT', 'NICHT GEMELDET', 'NACH ANMELDUNG'], true);
+    }
+
+    private function showManualVisitorOption(): bool
+    {
+        if ($this->isDoorbell()) return false;
+        $channel = $this->ReadPropertyBoolean('ExperimentalNvr') ? $this->channel() : null;
+        if ($this->knownCameraModel($this->DiscoveryModels()[$channel ?? 0] ?? null)) return false;
+
+        // A recorder model or a discovery hint for a different channel is not a camera model.
+        $hint = json_decode($this->ReadPropertyString('DiscoveryInfo'), true);
+        return ($hint['ip'] ?? null) !== trim($this->ReadPropertyString('CameraIP'))
+            || ($hint['channel'] ?? null) !== $channel
+            || !$this->knownCameraModel($hint['model'] ?? null);
+    }
+
     private function detectDoorbell(mixed $model): void
     {
-        if (!is_string($model) || trim($model) === '' || in_array(strtoupper(trim($model)),['IPC','UNKNOWN','NVR'],true)) return;
+        if (!$this->knownCameraModel($model)) return;
+        $this->UpdateFormField('ShowVisitorElements','visible',false);
         $found = stripos($model,'doorbell') !== false;
         if ($found === $this->isDoorbell()) return;
         $this->WriteAttributeString('DoorbellSource',$found ? $this->doorbellSource() : '');
         if ($found) $this->CreateVisitorElements();
-        $this->UpdateFormField('ShowVisitorElements','visible',!$found);
     }
 
     private function CreateVisitorElements()

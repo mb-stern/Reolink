@@ -507,8 +507,16 @@ $v4->p['ShowVisitorElements']=false;
 $v4->p['ShowArchives']=false;
 $v4->p['ShowSnapshots']=false;
 $v4->p['ExperimentalNvr']=false;
+$queue=[['code'=>0,'value'=>['DevInfo'=>['model'=>'E Series E540']]]];
+$invoke4('apiGetDevInfoCached',true);
+assert(!$invoke4('showManualVisitorOption') && !$v4->fields['ShowVisitorElements']['visible']);
+assert(!$invoke4('visitorEnabled'));
+$v4->p['ShowVisitorElements']=true;
+assert(!$invoke4('showManualVisitorOption') && $invoke4('visitorEnabled'));
+$v4->p['ShowVisitorElements']=false;
 $queue=[['code'=>0,'value'=>['DevInfo'=>['model'=>'Reolink Video Doorbell WiFi']]]];
 $invoke4('apiGetDevInfoCached',true);
+assert(!$invoke4('showManualVisitorOption') && isset($v4->registered['Push_Besucher']));
 assert($invoke4('visitorEnabled') && isset($v4->registered['Besucher']) && $values['Push_Besucher']);
 $v4->RequestAction('Push_Besucher',false);
 $invoke4('detectDoorbell','Reolink Video Doorbell PoE');
@@ -519,7 +527,18 @@ $queue=[['code'=>0,'value'=>['status'=>[['channel'=>2,'online'=>1,'typeInfo'=>'V
 $invoke4('readNvrChannels');
 assert($invoke4('visitorEnabled') && !$values['Push_Besucher']);
 $v4->p['Channel']=3;
-assert(!$invoke4('visitorEnabled'));
+assert(!$invoke4('visitorEnabled') && $invoke4('showManualVisitorOption'));
+$hint = ['ip'=>$v4->p['CameraIP'],'model'=>'RLN8-410','channel'=>null];
+$v4->p['DiscoveryInfo']=json_encode($hint);
+assert($invoke4('showManualVisitorOption'));
+$hint['channel']=3;
+foreach (['IPC','–','UNKNOWN','RLC-810A'] as $model) {
+    $hint['model']=$model;
+    $v4->p['DiscoveryInfo']=json_encode($hint);
+    assert($invoke4('showManualVisitorOption') === ($model !== 'RLC-810A'));
+}
+$v4->p['DiscoveryInfo']='';
+assert(!$values['Push_Besucher'] && isset($v4->registered['Besucher'],$v4->registered['Push_Besucher']));
 $v4->RequestAction('PreviewEvents','tcp');
 assert(!isset($v4->fields['ShowTestElements']));
 $v4->p['ExperimentalNvr']=false;
