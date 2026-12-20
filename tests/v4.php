@@ -109,7 +109,7 @@ foreach (['manual', 'discovery', 'nvr'] as $origin) {
 $values = $savedValues4;
 // Verify static and dynamic positions, including the reserved snapshot/archive slots.
 $positions = [10,21,22,26,27,31,32,36,37,41,42,46,47];
-foreach (glob($root . '/REOCAM/*.php') as $file) {
+foreach (glob($root . '/Reolink/*.php') as $file) {
     preg_match_all('/RegisterVariable(?:Boolean|Integer|String|Float)\\([^\\n]+,\\s*(\\d+)\\);/', file_get_contents($file), $found);
     foreach ($found[1] as $position) $positions[] = (int)$position;
 }
@@ -125,7 +125,7 @@ $v4 = new Reolink();
 $v4->Create();
 foreach ($beta as $key=>$default) assert($v4->p[$key] === $default, $key);
 foreach (["Create","ApplyChanges","RequestAction","SetInstanceStatus","GetConfigurationForm","FirmwareCheckTimer","ProcessHookData","ResetMoveTimer","Polling","ResetApiCache","GetToken","ExecuteApiRequests","PTZ_SavePreset","PTZ_RenamePreset","PTZ_DeletePreset","PTZ_ListPresets","PTZ_GotoPresetByName","PTZ_GotoPreset","SetMdSensitivity","SetAiSensitivity","SetAutoTracking","SetAutoTrackingType","MessageSink","MotionLightTimer"] as $method) assert(method_exists($v4,$method));
-$source = file_get_contents($root . '/REOCAM/module.php') . file_get_contents($root . '/REOCAM/MotionLighting.php');
+$source = file_get_contents($root . '/Reolink/module.php') . file_get_contents($root . '/Reolink/MotionLighting.php');
 foreach (["Person","Tier","Fahrzeug","Bewegung","Test","Besucher","Push_Besucher","IRLights","WhiteLed","Mode","Bright","EmailNotify","EmailInterval","EmailContent","PushNotify","FTPEnabled","MdDetectionArea","MdSensitivity","AiSensitivityPerson","AiSensitivityVehicle","AiSensitivityAnimal","SirenEnabled","SirenAction","RecEnabled","PTZ_HTML","AutoTracking","AutoTrackPerson","AutoTrackVehicle","AutoTrackAnimal","KameraOnline","FirmwareUpdateAvailable","FirmwareDownloadUrl","MotionLightActive"] as $ident) assert(str_contains($source,$ident));
 assert($module['id'] === '{37A9DF25-CC0D-6EAB-1E0A-18EEB0D09E99}');
 $invoke4 = static fn($fn,...$args) => (new ReflectionMethod($v4,$fn))->invoke($v4,...$args);

@@ -13,6 +13,6 @@ jobs:
         with:
           persist-credentials: false
       - name: PHP syntax
-        run: find REOCAM ReolinkDiscovery libs tests -name '*.php' -print0 | xargs -0 -n1 php -n -l
+        run: find Reolink ReolinkDiscovery libs tests -name '*.php' -print0 | xargs -0 -n1 php -n -l
       - name: Symcon structure and simulated camera responses
         run: php -n -d zend.assertions=1 -d assert.exception=1 tests/check.php

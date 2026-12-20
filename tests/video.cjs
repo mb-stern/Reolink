@@ -2,7 +2,7 @@
 const assert = require('node:assert/strict');
 const vm = require('node:vm');
 const fs = require('node:fs');
-const source = fs.readFileSync(__dirname+'/../REOCAM/LocalVideo.html','utf8').split('<script>')[1].split('</script>')[0];
+const source = fs.readFileSync(__dirname+'/../Reolink/LocalVideo.html','utf8').split('<script>')[1].split('</script>')[0];
 const ui = {}, track = {stop(){this.stopped=true;}};
 const chunks = [], names=[];
 let closed=0, aborted=0, fail=false, size=0;
