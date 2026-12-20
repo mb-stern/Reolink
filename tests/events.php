@@ -106,6 +106,12 @@ $deliver($frame(547,'<body><SirenStatus><channel>0</channel><status>0</status></
 $deliver($frame(291,'<body><Light><status>2</status></Light></body>').$frame(547,'private'));
 $deliver($frame(79,'<body><Serial><baudRate>private</baudRate><controlProtocol>private</controlProtocol></Serial></body>'));
 $deliver($frame(291,'<body><Light><channel>0</channel><status>1</status></Light></body>',403));
+// ID 547 diagnostics: alternate casing, namespaces, lists, missing and ambiguous states.
+$deliver($frame(547,$encryptConfig('<body xmlns="urn:reolink"><sirenStatusList><item><channelId>3</channelId><State>1</State></item><item channel="5" status="0"/></sirenStatusList></body>')));
+$deliver($frame(547,'<body><SirenStatusList/></body>'));
+$deliver($frame(547,'<body><SirenStatus><channel>1</channel><status>0</status><state>1</state></SirenStatus></body>'));
+$deliver($frame(547,'<body><Other><channel>6</channel><status>1</status></Other></body>'));
+$deliver($frame(547,'<body><SirenInfo version="private"><enable>1</enable><password>private</password></SirenInfo></body>'));
 assert($priorValues === $values && $priorAttributes === $receiver->a);
 $trace = implode("\n",array_slice($receiver->debug,$debugFrom));
 assert(str_contains($trace,'ID 78 · Bildeinstellungen · API-Kanal 0 (Kanal 01) · Helligkeit 128, Kontrast 99, Sättigung 87, Farbton 45'));
@@ -113,6 +119,12 @@ assert(str_contains($trace,'ID 79 · Serielle Schnittstelle · API-Kanal 2 (Kana
 assert(substr_count($trace,'ID 291 · LED-Scheinwerfer · API-Kanal 0 (Kanal 01) · AUS (0) | API-Kanal 2 (Kanal 03) · EIN (1)')===2);
 assert(str_contains($trace,'ID 547 · Sirenenstatus · API-Kanal 4 (Kanal 05) · EIN (1)'));
 assert(str_contains($trace,'ID 547 · Sirenenstatus · API-Kanal 0 (Kanal 01) · AUS (0)'));
+assert(str_contains($trace,'ID 547 · Sirenenstatus · API-Kanal 3 (Kanal 04) · EIN (1) | API-Kanal 5 (Kanal 06) · AUS (0)'));
+assert(str_contains($trace,'ID 547 · Sirenenstatus · Leere Sirenenliste · kein Status gemeldet'));
+assert(str_contains($trace,'ID 547 · Sirenenstatus · API-Kanal 1 (Kanal 02) · Status nicht eindeutig'));
+assert(str_contains($trace,'ID 547 · Sirenenstatus · API-Kanal 6 (Kanal 07) · Status 1'));
+assert(str_contains($trace,'Kein Statusfeld erkannt · XML-Elemente: body, SirenInfo, enable'));
+assert(!str_contains($trace,'password'));
 assert(str_contains($trace,'ID 291 · LED-Scheinwerfer · Kanal nicht eindeutig gemeldet · Status 2'));
 assert(str_contains($trace,'ID 291 · LED-Scheinwerfer · Reolink-Code 403'));
 assert(substr_count($trace,'Empfangen · ID 580 ·') === 6);

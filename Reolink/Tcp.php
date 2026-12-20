@@ -349,13 +349,57 @@ trait ReolinkTcp
         return $this->parseXml($this->loginEncoding($data, $offset)) ?? $this->parseXml(trim($data));
     }
 
+    // ID 547 is diagnostic only. Match local names across XML namespaces and firmware casing.
+    private function sirenDetails(SimpleXMLElement $xml, string $extension, int $offset): string
+    {
+        $name = "translate(local-name(),'ABCDEFGHIJKLMNOPQRSTUVWXYZ','abcdefghijklmnopqrstuvwxyz')";
+        $status = "./*[$name='status' or $name='state'] | ./@*[$name='status' or $name='state']";
+        $channel = "./*[$name='channel' or $name='channelid'] | ./@*[$name='channel' or $name='channelid']";
+        $siren = "$name='siren' or $name='sirenstatus' or $name='sirenstatuslist' or $name='sirenstate'";
+        $nodes = $xml->xpath("//*[($status) and (ancestor-or-self::*[$siren] or ($channel) or $name='body')]") ?: [];
+        if (!$nodes) {
+            $empty = $xml->xpath("//*[$name='sirenstatuslist' and not(*) and not(normalize-space(.))]") ?: [];
+            if ($empty) return ' · Leere Sirenenliste · kein Status gemeldet';
+            // Expose only bounded element names, never XML content or attribute values.
+            $tags = [];
+            foreach ($xml->xpath('(//*)[position() <= 16]') ?: [] as $element) {
+                $tag = $element->getName();
+                if (preg_match('/^[a-z][a-z0-9_-]{0,31}$/iD', $tag)
+                    && !preg_match('/pass|secret|token|user|key|auth|credential/i', $tag)) $tags[$tag] = true;
+            }
+            return ' · Kein Statusfeld erkannt · XML-Elemente: ' . (implode(', ', array_keys($tags)) ?: 'unbekannt');
+        }
+        $fallback = count($nodes) === 1 && $extension !== ''
+            ? ($this->configMessageXml($extension, $offset)?->xpath("//*[$name='channel' or $name='channelid']") ?: []) : [];
+        $details = [];
+        foreach (array_slice($nodes, 0, 64) as $node) {
+            $channels = $node->xpath($channel) ?: $fallback;
+            $number = count($channels) === 1 ? trim((string)$channels[0]) : '';
+            $label = preg_match('/^[0-9]{1,2}$/D', $number) && (int)$number <= 63
+                ? sprintf('API-Kanal %d (Kanal %02d)', $number, (int)$number + 1)
+                : 'Kanal nicht eindeutig gemeldet';
+            $states = $node->xpath($status) ?: [];
+            $raw = count($states) === 1 ? trim((string)$states[0]) : '';
+            $value = 'Status nicht eindeutig';
+            if (preg_match('/^-?[0-9]{1,5}$/D', $raw)) {
+                $value = "Status $raw";
+                if ($node->xpath("ancestor-or-self::*[$siren]")) {
+                    $value = match ($raw) { '0'=>'AUS (0)', '1'=>'EIN (1)', default=>$value };
+                }
+            }
+            $details[] = "$label · $value";
+        }
+        return ' · ' . implode(' | ', $details);
+    }
+
     private function tcpStatusDetails(int $id, string $body, string $extension, int $offset): string
     {
         $xml = $this->configMessageXml($body, $offset);
         if ($xml === null) return ' · Details nicht lesbar';
+        if ($id === 547) return $this->sirenDetails($xml, $extension, $offset);
         // The floodlight list container varies by model. Keep each status with its own channel.
         $path = match ($id) {
-            78 => '//VideoInput', 79 => '//Serial', 291 => '//*[status]', 547 => '//SirenStatus'
+            78 => '//VideoInput', 79 => '//Serial', 291 => '//*[status]'
         };
         $nodes = $xml->xpath($path) ?: [];
         if (!$nodes) return ' · Keine passenden Daten';
@@ -369,7 +413,7 @@ trait ReolinkTcp
                 ? sprintf('API-Kanal %d (Kanal %02d)', $channel, (int)$channel + 1)
                 : 'Kanal nicht eindeutig gemeldet';
             $values = [];
-            if ($id === 291 || $id === 547) {
+            if ($id === 291) {
                 $status = count($node->status) === 1 ? trim((string)$node->status) : '';
                 $values[] = match ($status) {
                     '0'=>'AUS (0)', '1'=>'EIN (1)',
