@@ -1717,43 +1717,51 @@ class Reolink extends IPSModuleStrict
     private function pollAiState(): void
     {
         $this->checkTimerGeneration();
-        $hasMotion = $hasVisitor = false;
-        $aiState = $this->extendedEvents($hasMotion, $hasVisitor);
-        $motionSource = $hasMotion || $hasVisitor ? 'GetEvents' : '';
-        if (!$hasMotion && $this->ReadPropertyBoolean('ExperimentalNvr')) {
-            $md = $this->apiCall([['cmd'=>'GetMdState','action'=>0,'param'=>['channel'=>$this->channel()]]], 'POLLING', true);
-            $state = $md[0]['value']['state'] ?? null;
-            if (in_array($state, [0,1,'0','1',false,true], true)) {
-                $this->updateDetectionState('motion', (int)$state, 'POLLING');
-                $motionSource = 'GetMdState';
+        $read = fn(string $cmd) => $this->readEventCommand($cmd, 'POLLING');
+        $alarm = self::eventAlarm(...);
+        $tryEvents = time() >= (int)$this->GetBuffer('EventsRetry');
+        $events = $tryEvents ? $read('GetEvents') : [];
+        $motion = $alarm($events['md'] ?? null);
+        if (!$this->ReadPropertyBoolean('ExperimentalNvr')) $motion ??= $alarm($events['ai']['other'] ?? null);
+        $visitor = $alarm($events['visitor'] ?? null);
+        $aiStates = static function ($data) use ($alarm): array {
+            $states = [];
+            foreach (['dog_cat','people','vehicle'] as $type) {
+                $state = $alarm($data[$type] ?? null);
+                if ($state !== null) $states[$type] = $state;
             }
+            return $states;
+        };
+        $ai = $aiStates($events['ai'] ?? []);
+        $sources = [];
+        if ($motion !== null || $visitor !== null || $ai) {
+            $sources[] = 'GetEvents';
+        } elseif ($tryEvents) {
+            $this->SetBuffer('EventsRetry', (string)(time()+600));
+            $this->debugState('POLLING','events','GetEvents ohne verwertbare Daten. Einzelabfragen werden verwendet.');
         }
-        $cmd = 'GetEvents';
-        if ($aiState === null) {
-            $cmd = 'GetAiState';
-            $response = $this->apiCall([['cmd'=>$cmd,'action'=>0,'param'=>['channel'=>0]]], 'POLLING');
-            $aiState = $response[0]['value'] ?? null;
+        if ($motion === null) {
+            $motion = $alarm(['alarm_state'=>$read('GetMdState')['state'] ?? null]);
+            if ($motion !== null) $sources[] = 'GetMdState';
         }
-        if (!is_array($aiState) && $motionSource !== '') {
-            $cmd = $motionSource;
-            $aiState = [];
-        } elseif ($motionSource !== '' && $cmd !== $motionSource) {
-            $cmd .= ' + ' . $motionSource;
+        if ($motion !== null) $this->updateDetectionState('motion', $motion, 'POLLING');
+        if ($visitor !== null && $this->visitorEnabled()) {
+            $switch = @$this->GetIDForIdent('Push_Besucher');
+            if (!$switch || GetValue($switch)) $this->updateDetectionState('visitor', $visitor, 'POLLING');
         }
-        if (!is_array($aiState)) {
+        if (!$ai) {
+            $ai = $aiStates($read('GetAiState'));
+            if ($ai) $sources[] = 'GetAiState';
+        }
+        if (!$sources) {
             if ($this->eventMode() === 'poll') $this->confirmReceipt('Polling ohne gültige Antwort. Kanal und Berechtigungen prüfen.');
-            $this->debugState('POLLING', 'health', $this->debugChannel() . ' – GetAiState ohne gültige Antwort');
+            $this->debugState('POLLING', 'health', $this->debugChannel() . ' – Keine gültigen Ereignisdaten');
             return;
         }
+        $cmd = implode(' + ', $sources);
         if ($this->eventMode() === 'poll') $this->confirmReceipt("Polling bestätigt. $cmd empfangen.");
         $this->debugState('POLLING', 'health', $this->debugChannel() . " – $cmd empfangen");
-
-        foreach (['dog_cat', 'people', 'vehicle'] as $type) {
-            $state = $aiState[$type]['alarm_state'] ?? null;
-            if (in_array($state, [0, 1, '0', '1', false, true], true)) {
-                $this->updateDetectionState($type, (int)$state, 'POLLING');
-            }
-        }
+        foreach ($ai as $type => $state) $this->updateDetectionState($type, $state, 'POLLING');
     }
 
     private function updateDetectionState(string $type, int $state, string $source, ?int &$snapshots = null): void

@@ -462,6 +462,21 @@ trait ReolinkEvents
         }
     }
 
+    private function readEventCommand(string $cmd, string $topic): array
+    {
+        $channel = $this->channel();
+        $result = $this->apiCall([['cmd'=>$cmd,'action'=>0,'param'=>['channel'=>$channel]]], $topic, true);
+        $data = $result[0]['value'] ?? null;
+        return is_array($data) && in_array($data['channel'] ?? $channel, [$channel, (string)$channel], true)
+            ? $data : [];
+    }
+
+    private static function eventAlarm(mixed $node): ?int
+    {
+        $state = $node['alarm_state'] ?? null;
+        return ($node['support'] ?? 1) == 1 && in_array($state, [0,1,'0','1',false,true], true) ? (int)$state : null;
+    }
+
     private function verifyPushDetections(): void
     {
         $due = [];
@@ -487,16 +502,8 @@ trait ReolinkEvents
         if (!$due) return;
 
         // Never hold the push lock during network I/O.
-        $read = function (string $cmd): array {
-            $result = $this->apiCall([['cmd'=>$cmd,'action'=>0,'param'=>['channel'=>$this->channel()]]], 'TCP', true);
-            $data = $result[0]['value'] ?? null;
-            return is_array($data) && in_array($data['channel'] ?? $this->channel(), [$this->channel(), (string)$this->channel()], true)
-                ? $data : [];
-        };
-        $alarm = static function ($node) {
-            $state = $node['alarm_state'] ?? null;
-            return ($node['support'] ?? 1) == 1 && in_array($state, [0,1,'0','1',false,true], true) ? (int)$state : null;
-        };
+        $read = fn(string $cmd) => $this->readEventCommand($cmd, 'TCP');
+        $alarm = self::eventAlarm(...);
         $events = $read('GetEvents');
         $states = [];
         $ai = null;

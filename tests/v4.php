@@ -145,7 +145,7 @@ for ($mask=0;$mask<2048;$mask++) {
     foreach ($flags as $i=>$key) $v4->p[$key] = (bool)($mask & (1 << $i));
     $snapshot = $invoke4('managedOptions');
     foreach ($flags as $key) assert($snapshot[$key] === $v4->p[$key]);
-    assert(!$snapshot['LocalVideo'] && !$snapshot['ManualRec'] && !$snapshot['ExtendedEvents']);
+    assert(!$snapshot['LocalVideo'] && !$snapshot['ManualRec'] && !isset($snapshot['ExtendedEvents']));
 }
 $v4->p = array_replace($v4->p,$beta,['BatchSize'=>$oldConfig['BatchSize']],['CameraIP'=>'camera.local','Username'=>'user','Password'=>'private']);
 $v4->a['ApiToken']='test';
@@ -361,16 +361,13 @@ assert($values['PushConfig']===false && $poll('selectionRows')['PushConfig']['re
 $scheduled->p['EventMode']='tcp';
 $scheduled->SetBuffer('PushStatus','TCP-Push bestätigt.');
 $scheduled->SetBuffer('PushFallback','');
-$scheduled->p['ApiSelection'] = '[{"option":"ExtendedEvents","active":true}]';
-$eventRow = $poll('selectionRows')['ExtendedEvents'];
-assert($eventRow['active'] && $eventRow['feature']==='Erweitertes Polling');
-assert($eventRow['readCmd']==='GetEvents' && $eventRow['interval']==='Bei Polling');
-assert(!str_contains(json_encode($poll('selectionRows')), 'TCP-Push'));
-assert($scheduled->UsesTcpPush());
+foreach ([true,false] as $oldSetting) {
+    $scheduled->p['ApiSelection'] = json_encode([['option'=>'ExtendedEvents','active'=>$oldSetting],['option'=>'Volume','active'=>true]]);
+    $rows = $poll('selectionRows');
+    assert(!isset($rows['ExtendedEvents']) && $rows['Volume']['active'] && $scheduled->UsesTcpPush());
+    assert(!str_contains(json_encode($rows), 'TCP-Push'));
+}
 $scheduled->SetBuffer('PushFallback','1');
-assert($poll('selectionRows')['ExtendedEvents']===$eventRow);
-$enable([]);
-assert(!$poll('selectionRows')['ExtendedEvents']['active'] && $scheduled->UsesTcpPush());
 $scheduled->p['ExperimentalNvr']=true;
 $enable(['PowerLed','Battery']);
 $queue=[[$ledAnswers[0],['cmd'=>'GetBatteryInfo','code'=>1,'error'=>['rspCode'=>-9]]]];
@@ -466,6 +463,24 @@ foreach (['Storage','Wifi','Battery','ChannelInfo','PushConfig'] as $key) assert
 assert(str_contains($values['Storage'],'75 %') && $values['Wifi']===3 && $values['Battery']===82);
 assert($v4->DiscoveryModels()[2]==='RLC-810A' && str_contains($values['ChannelInfo'],'3.x'));
 assert($values['PushConfig'] === true);
+// Direct cameras use the same automatic selection, regardless of the old checkbox.
+$directPoll = clone $v4;
+$directPoll->p['ExperimentalNvr'] = false;
+$directPoll->p['EventMode'] = 'poll';
+$directPoll->p['ShowSnapshots'] = false;
+foreach ([true,false] as $oldSetting) {
+    $directPoll->p['ApiSelection'] = json_encode([['option'=>'ExtendedEvents','active'=>$oldSetting]]);
+    $directPoll->SetBuffer('EventsRetry','');
+    $queue = [$eventOn];
+    $directPoll->Polling();
+    assert(!$queue && end($calls)[0]['cmd']==='GetEvents');
+    $queue = [['code'=>0,'value'=>['md'=>['alarm_state'=>0]]],$on];
+    $directPoll->Polling();
+    assert(!$queue && end($calls)[0]['cmd']==='GetAiState');
+    $queue = [['code'=>0,'value'=>['ai'=>$on['value']]],['code'=>0,'value'=>['state'=>1]]];
+    $directPoll->Polling();
+    assert(!$queue && end($calls)[0]['cmd']==='GetMdState' && $directPoll->GetBuffer('Detection_POLLING_Bewegung')==='1');
+}
 $v4->p['ShowVisitorElements']=true;
 $v4->p['ShowSnapshots']=false;
 $v4->p['EventMode']='poll';

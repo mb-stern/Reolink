@@ -17,7 +17,6 @@ trait ReolinkExtras
         'EnableFirmwareVariables'=>['Firmware','Versionsinformationen anzeigen','Bei einem NVR beziehen sich diese Angaben auf den Rekorder.'],
         'LedProgram'=>['Lichtprogramme','Weitere Scheinwerfermodi','Ohne Modusliste ist das aktuelle Lichtprogramm nur lesbar. Der bisherige LED-Schalter bleibt erhalten.'],
         'PushConfig'=>['Push-Status','App-Push am Gerät prüfen','Liest den geräteweiten Push-Status. Ändert weder Benachrichtigungen noch den Ereignisempfang.'],
-        'ExtendedEvents'=>['Erweitertes Polling','Bewegung und Klingeln zusätzlich zur KI abfragen','GetEvents liest beim Polling auch allgemeine Bewegung und Klingelereignisse, sofern die Kamera sie meldet. Fehlen KI-Daten, verwendet das Modul GetAiState.'],
         'ManualRec'=>['Manuelle Aufnahme','Auf Kamera oder NVR aufnehmen','Startet eine Aufnahme für bis zu zehn Minuten. Benötigt Gerätespeicher. Kein Video wird auf Symcon gespeichert.'],
         'Volume'=>['Lautsprecher','Lautstärke einstellen','Ändert die Kameralautstärke über die lokale HTTP-API, sofern unterstützt.'],
         'RecordAudio'=>['Tonaufnahme','Ton im Kamerastream','Schaltet die Audiospur des Encoders. Das kann auch Aufnahmen betreffen.'],
@@ -156,16 +155,12 @@ trait ReolinkExtras
         }
         $parts['EnableFirmwareVariables'][] = ['Standard','GetDevInfo',null,
             $errors['GetDevInfo'] ?? (($seen['GetDevInfo'] ?? 0) > time()-86400 ? 'Bestätigt' : 'Noch nicht geprüft'),'Geräteinfo'];
-        $eventStatus = $errors['GetEvents'] ?? (isset($extra['ExtendedEvents'])
-            ? ($extra['ExtendedEvents'] ? 'Bestätigt' : 'Daten fehlen') : 'Noch nicht geprüft');
-        if ($this->commandBlocked('GetEvents')) $eventStatus = 'Nicht unterstützt';
-        $parts['ExtendedEvents'][] = ['Standard','GetEvents',null,$eventStatus,'Erweitertes Polling'];
         $parts['LocalVideo'][] = ['Lokal','Stream / Snap',null,'Lokale Funktion','Video'];
         $intervals = [];
         foreach (self::API_POLL_MAP as $task=>$cfg) $intervals[$cfg['property']] = $this->pollInterval($task).' s';
         $rows = [];
         foreach (self::OPTIONS as $key=>[$name,$summary]) {
-            if (($key === 'ChannelInfo' && !$nvr) || ($key === 'ExtendedEvents' && $nvr)) continue;
+            if ($key === 'ChannelInfo' && !$nvr) continue;
             $entries = $parts[$key];
             $states = array_unique(array_column($entries,3));
             $status = count($states) === 1 ? reset($states)
@@ -181,7 +176,6 @@ trait ReolinkExtras
             if ($key === 'EnableApiSiren') $write = ($write === '–' ? '' : $write.' / ') . 'AudioAlarmPlay';
             $interval = match ($key) {
                 'EnableFirmwareVariables'=>'10 min / 24 h',
-                'ExtendedEvents'=>'Bei Polling',
                 'LocalVideo'=>'Bei Bedarf',
                 default=>$intervals[$key] ?? $this->pollInterval($key).' s'
             };
@@ -663,43 +657,5 @@ trait ReolinkExtras
         } finally {
             IPS_SemaphoreLeave($lock);
         }
-    }
-
-    private function extendedEvents(bool &$hasMotion, bool &$hasVisitor): ?array
-    {
-        $nvr = $this->ReadPropertyBoolean('ExperimentalNvr');
-        if ((!$nvr && !$this->selected('ExtendedEvents')) || time() < (int)$this->GetBuffer('EventsRetry')) return null;
-        $response = $this->apiCall([['cmd'=>'GetEvents','action'=>0,'param'=>['channel'=>$this->channel()]]],'POLLING',true);
-        $data = $response[0]['value'] ?? null;
-        $ai = is_array($data['ai'] ?? null) ? $data['ai'] : [];
-        $valid = false;
-        foreach (['people','vehicle','dog_cat','other'] as $key) {
-            if (in_array($ai[$key]['alarm_state'] ?? null,[0,1,'0','1',false,true],true)
-                && ($ai[$key]['support'] ?? 1) == 1) $valid = true;
-            else unset($ai[$key]);
-        }
-        if (!isset($data['md']['alarm_state']) && !isset($data['visitor']['alarm_state']) && !$valid) {
-            $seen = json_decode($this->GetBuffer('ExtraSeen'),true) ?: [];
-            $seen['ExtendedEvents'] = false;
-            $this->SetBuffer('ExtraSeen',json_encode($seen));
-            $this->SetBuffer('EventsRetry',(string)(time()+600));
-            $this->debugState('POLLING','events','GetEvents nicht verfügbar. GetAiState wird verwendet.');
-            return null;
-        }
-        $motion = ($data['md']['support'] ?? 1) == 1 ? ($data['md']['alarm_state'] ?? null) : null;
-        if (!$nvr) $motion ??= $ai['other']['alarm_state'] ?? null;
-        $hasMotion = in_array($motion,[0,1,'0','1',false,true],true);
-        if ($hasMotion) $this->updateDetectionState('motion',(int)$motion,'POLLING');
-        $visitor = $data['visitor']['alarm_state'] ?? null;
-        if ($this->visitorEnabled() && ($data['visitor']['support'] ?? 1) == 1
-            && in_array($visitor,[0,1,'0','1',false,true],true)) {
-            $hasVisitor = true;
-            $switch = @$this->GetIDForIdent('Push_Besucher');
-            if (!$switch || GetValue($switch)) $this->updateDetectionState('visitor',(int)$visitor,'POLLING');
-        }
-        $seen = json_decode($this->GetBuffer('ExtraSeen'),true) ?: [];
-        $seen['ExtendedEvents'] = true;
-        $this->SetBuffer('ExtraSeen',json_encode($seen));
-        return $valid && (!$nvr || isset($ai['people']) || isset($ai['vehicle']) || isset($ai['dog_cat'])) ? $ai : null;
     }
 }

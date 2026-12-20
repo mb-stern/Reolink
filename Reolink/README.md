@@ -141,7 +141,6 @@ Beim Übernehmen legt das Modul die ausgewählten API-Variablen sofort an und en
 | PTZ-Rückkehr | `SetPtzGuard` schaltet die automatische Rückkehr zu einer zuvor in Reolink gespeicherten Ruheposition. |
 | Speicher, WLAN und Push-Status | Nur lesend. Zeigt Datenträgerstatus, Belegung, den unveränderten WLAN-Signalwert und den geräteweiten Push-Status an. Bei NVRs betreffen diese Angaben den Rekorder. Fehlt bei einer Direktkamera der Schalter in `GetPushCfg`, kann das Modul den Hauptschalter `Push.enable` aus `GetPushV20` verwenden. Der Kanalzeitplan zählt dabei nicht als Hauptschalter. |
 | Akku und NVR-Kamera | `GetBatteryInfo` liefert den Akkustand. `GetChnTypeInfo` ergänzt Modell, Hardware und Firmware des ausgewählten Kanals. |
-| Erweitertes Polling | `GetEvents` liest beim Polling zusätzlich zur KI auch Bewegung und Klingelereignisse, soweit verfügbar. Fehlen KI-Daten, verwendet das Modul `GetAiState`. Die Auswahl gilt auch beim automatischen Rückfall auf Polling. |
 
 ### Kamera-Neustart
 
@@ -210,6 +209,8 @@ Das Modul unterscheidet bei V20 zwischen dem Hauptschalter `enable` und dem Kana
 **Ereignisse am NVR** — Reolink bietet [keinen zentralen NVR-Webhook](https://support.reolink.com/articles/46238508855193-Overview-of-Webhook-in-Reolink-Cameras/). Bei neuen NVR-Instanzen übernimmt Polling erst nach einem fehlgeschlagenen TCP-Verbindungsversuch. Das Intervall beträgt zunächst zwei Sekunden je Instanz. Bestehende Einstellungen bleiben erhalten. Beim Polling fragt das Modul zuerst `GetEvents` für den gewählten Kanal ab. Fehlen KI-Daten, fragt es `GetAiState` ab. Fehlt der Bewegungsstatus, verwendet es `GetMdState`. Klingeln lässt sich über diese beiden Ersatzbefehle nicht erkennen. Sehr kurze Ereignisse können zwischen zwei Abfragen liegen. Bei neuen NVR-Instanzen versucht das Modul zuerst TCP-Push. ONVIF-Ereignisse sind nicht implementiert.
 
 Nach dem Schalten eines NVR-Zeitplans oder Hauptschalters liest das Modul die Einstellung erneut. Bei einer Abweichung wird kein anderer Schalter als Ersatz betätigt. Für die Sirene gilt bei V20 `Audio.enable` mit `schedule.channel`.
+
+Beim Polling verwendet das Modul automatisch `GetEvents`. Fehlen Bewegungs- oder KI-Daten, fragt es sie mit `GetMdState` bzw. `GetAiState` ab. Diese Ersatzbefehle liefern keine Klingelereignisse. Das gilt auch beim automatischen Rückfall auf Polling.
 
 ### TCP-Push
 
