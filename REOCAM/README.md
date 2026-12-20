@@ -1,5 +1,7 @@
 # Reolink für IP-Symcon
 
+[Reolink Discovery](../ReolinkDiscovery/README.md) · [Versionsverlauf](../README.md#versionsverlauf)
+
 ## Inhaltsverzeichnis
 1. [Funktionsumfang](#1-funktionsumfang)  
 2. [Voraussetzungen](#2-voraussetzungen)  
@@ -10,14 +12,13 @@
 7. [Webhook](#7-webhook)  
 8. [Erweiterte Instanzfunktionen](#8-erweiterte-instanzfunktionen)  
 9. [Lichtsteuerung](#9-lichtsteuerung)  
-10. [Versionen](#10-versionen)  
-11. [Lizenz](#11-lizenz)
+10. [Lizenz](#10-lizenz)
 
 ---
 
 ## 1. Funktionsumfang
 
-**Ab Version 4.0 bevorzugt das Modul TCP-Push für den Ereignisempfang.** Bei neuen Kameras und NVR-Kanälen prüft das Modul automatisch, ob der Medienport TCP 9000 erreichbar ist. Bei aktivem [TCP-Push](#tcp-push-experimentell) empfängt IP-Symcon Ereignisse direkt von der Kamera oder dem NVR. Dafür ist kein Webhook nötig.
+**Für den Ereignisempfang empfehlen wir [TCP-Push](#tcp-push).** Die Kamera oder der NVR meldet Ereignisse direkt an IP-Symcon. Dafür ist kein Webhook nötig.
 
 Bestehende Instanzen behalten beim Update ihren bisherigen Kommunikationsweg. Wer wechseln möchte, wählt in der Instanz unter **Ereignisempfang** die Option **TCP-Push** und übernimmt die Änderung.
 
@@ -90,7 +91,7 @@ Das Modul kann direkt über den **IP-Symcon Module Store** installiert werden.
 
 ### Instanzen anlegen
 
-**Bitte zuerst eine Instanz „Reolink Discovery“ anlegen.** Anschliessend die [Gerätesuche](#reolink-discovery) öffnen. Dort lassen sich eine oder mehrere Kameras auswählen und als eigene Instanzen erstellen. Bereits eingerichtete Kameras müssen nicht erneut angelegt werden.
+**Bitte zuerst eine Instanz „Reolink Discovery“ anlegen.** Anschliessend die [Gerätesuche](../ReolinkDiscovery/README.md) öffnen. Dort lassen sich eine oder mehrere Kameras auswählen und als eigene Instanzen erstellen. Bereits eingerichtete Kameras müssen nicht erneut angelegt werden.
 
 - **Direktkamera ohne Discovery** – Unter **Instanz hinzufügen** das Modul **Reolink** wählen, Kamera-IP, Benutzername und Passwort eintragen und die Änderungen übernehmen.
 - **Kamera über NVR (experimentell)** – In der Discovery den Rekorder auswählen und mit dessen Zugangsdaten die Kameras abfragen. Für jeden gewünschten Kanal eine Instanz erstellen. Die Discovery setzt den NVR-Modus und die Kanalnummer. Die Rekorder-IP allein aktiviert diesen Modus in einer manuell angelegten Direktkamera nicht. [Einrichtung am NVR](#nvr-und-kamerasuche-experimentell)
@@ -166,21 +167,7 @@ Clips werden nicht auf Symcon gespeichert. Für den Zugriff auf die Visu HTTPS v
 
 ### Reolink Discovery
 
-In der Symcon-Gerätesuche **Reolink Discovery** öffnen. Falls der Eintrag fehlt, die Discovery-Instanz einmal anlegen. Die automatische Suche verwendet den lokalen Reolink-Broadcast ohne ONVIF und ohne Anmeldung. Wer keine Zugangsdaten vorgibt, kann die Geräte wie bisher anlegen und die Anmeldung in der jeweiligen Instanz einrichten.
-
-**Direkt in der Discovery anmelden**
-
-1. In der Discovery-Instanz **Zugangsdaten (optional)** öffnen. Die Geräteadresse kontrollieren und auswählen. **Alle aufgeführten Adressen** nur verwenden, wenn alle angezeigten Ziele vertrauenswürdig sind und dasselbe Konto verwenden. Bei unterschiedlichen Konten die Geräte einzeln abfragen und jeweils direkt erstellen.
-2. Benutzername und Passwort des lokalen Gerätekontos eingeben. **Geräte abfragen und Zugangsdaten vormerken** meldet sich direkt an und liest mit `GetDevInfo` Modell und Gerätetyp. Für einen NVR dessen Zugangsdaten verwenden. Die Kamera-Passwörter werden dafür nicht benötigt.
-3. Die Ergebnisse kontrollieren. Über den Konfigurator einzelne Kameras oder mit **Alle erstellen** alle angebotenen Instanzen anlegen. Bei fehlgeschlagener Anmeldung oder Kanalabfrage erscheint ein Hinweis in der Statusspalte. Für diese Adresse wird keine neue Instanz angeboten, bis die Abfrage gelingt oder die Vormerkung entfernt wird.
-
-- **Kameras am NVR** — Ein erkannter Rekorder wird mit `GetChannelstatus` abgefragt. Für jede neu erkannte Kamera erscheint eine Zeile mit Name, Modell, NVR-Adresse und Kanal. „Über NVR · Kanal 03“ entspricht API-Kanal 2. Für die erste Einrichtung ist keine separate Rekorderinstanz nötig. Bei fehlendem Modell fragt die Discovery für Online-Kanäle zusätzlich `GetChnTypeInfo` ab, soweit das Gerät dies unterstützt und das Zeitbudget reicht. Offline-Kanäle werden nur mit Modell oder Gerätekennung angeboten. Leere Anschlüsse bleiben ausgeblendet.
-- **Vorhandene Instanzen** — Die Discovery übernimmt keine Passwörter aus vorhandenen Instanzen und ändert diese nicht. Bei einem bereits eingerichteten NVR werden nur zusätzliche Kameras angeboten. Ohne erneute Anmeldung können höchstens 15 Minuten alte Kanaldaten aus bestehenden Instanzen verwendet werden. Die Schaltfläche **Kameras am NVR suchen** in der Instanz aktualisiert diese Daten.
-- **Gültigkeit** — Die Vormerkung gilt nur für das aktuelle Formular. Eine neue Abfrage ersetzt die vorige Vormerkung. **Vormerkung entfernen** oder erneutes Öffnen verwirft sie. Nach der Abfrage meldet die Discovery die temporäre Sitzung ab. Die Zugangsdaten stehen im Formular für die Erstellung bereit und werden in den neu erstellten Instanzen gespeichert. Suchcache und Debug enthalten keine Zugangsdaten.
-- **Kommunikation** — Die Suche prüft HTTPS (443) und HTTP (80) parallel ohne Anmeldung für bis zu zwei Sekunden. Fehlt die HTTPS-Antwort, folgt ein weiterer Versuch mit bis zu drei Sekunden per GET. Bei „Unbestätigt“ prüft **Aktualisieren** beide Protokolle auch innerhalb des 15-Sekunden-Suchcaches erneut. Bei erreichbarem HTTPS wird dieses bevorzugt. Bei unbestätigtem Zugriff versucht die angemeldete Abfrage ausschliesslich HTTPS. Nach einem fehlgeschlagenen Login wird kein anderes Protokoll versucht. Bei HTTP werden Zugangsdaten unverschlüsselt übertragen. Die Portprüfung bestätigt keine Geräteidentität. Insbesondere bei selbstsignierten Zertifikaten die Adressen vor der Anmeldung prüfen.
-- **Ohne Anmeldung** — Nur eine bekannte Modellkennung im Gerätefeld der LAN-Antwort aktiviert den NVR-Modus. Ein frei gewählter Gerätename genügt nicht. Fehlende Kameramodelle ergänzt die Discovery nach einer erfolgreichen Anmeldung in der Instanz bei der nächsten Aktualisierung.
-- **Wiedererkennung** — Bei Neuanlage über die native Suche speichert das Modul einen Hash aus der gemeldeten Kennung, ersatzweise der MAC-Adresse. Bei einer IP-Änderung die Adresse manuell prüfen und korrigieren. Ältere und manuell erstellte Instanzen werden über ihre IP zugeordnet. Am NVR zählt zusätzlich der Kanal. Ein Kameratausch am selben Anschluss ändert diese Zuordnung nicht.
-- **Grenzen** — Die Suche verwendet das [lokale Reolink-Protokoll](https://github.com/xannor/ha_reolink_discovery) mit UDP 2000 und Antwortport 3000. Der Port muss frei sein. Broadcasts erreichen in der Regel nur das eigene Netz. Schlafende Geräte, andere Firmwarevarianten oder Geräte ohne verwertbare Kennung können fehlen. Die Geräteangaben sind keine authentifizierten Identitätsnachweise.
+Die [Anleitung zur Gerätesuche](../ReolinkDiscovery/README.md) beschreibt die Anmeldung, die Kamerasuche am NVR und die Zuordnung bestehender Instanzen.
 
 ### NVR und Kamerasuche (experimentell)
 
@@ -188,7 +175,7 @@ Ein Netzwerk-Videorekorder (NVR) stellt die angeschlossenen Kameras über seine 
 
 [Reolink nennt alle eigenen NVRs mit CGI- und RTSP-Zugriff](https://support.reolink.com/articles/900000617826-Which-Reolink-Products-Support-CGI-RTSP-ONVIF/), beispielsweise **RLN8-410, RLN16-410, RP-PN8, NVS8 und NVS16**. Das Modul wurde mit simulierten Antworten geprüft. Ein Gerätetest dieser Modelle steht aus. Firmware, Berechtigungen und angeschlossene Kameras bestimmen den Funktionsumfang.
 
-Mit Zugangsdaten in der [Discovery](#reolink-discovery) die Kameras direkt anlegen. Alternativ lässt sich der Rekorder zuerst ohne Anmeldung in der Discovery einrichten.
+Mit Zugangsdaten in der [Discovery](../ReolinkDiscovery/README.md) die Kameras direkt anlegen. Alternativ lässt sich der Rekorder zuerst ohne Anmeldung in der Discovery einrichten.
 
 1. Den Rekorder in **Reolink Discovery** auswählen und die Instanz anlegen. Vor dem Anlegen prüfen, ob **NVR einrichten** angezeigt wird.
 2. In der Instanz die NVR-IP kontrollieren, Zugangsdaten eintragen und **Übernehmen** wählen. Die Instanz übernimmt den Zugriffsweg aus Discovery.
@@ -224,7 +211,7 @@ Das Modul unterscheidet bei V20 zwischen dem Hauptschalter `enable` und dem Kana
 
 Nach dem Schalten eines NVR-Zeitplans oder Hauptschalters liest das Modul die Einstellung erneut. Bei einer Abweichung wird kein anderer Schalter als Ersatz betätigt. Für die Sirene gilt bei V20 `Audio.enable` mit `schedule.channel`.
 
-### TCP-Push (experimentell)
+### TCP-Push
 
 Die Instanz prüft den [Reolink-Medienport](https://support.reolink.com/articles/900000628846-What-is-the-Media-Port-for-Reolink-Cameras/) automatisch. Er heisst je nach Firmware auch **Basic Service Port** und ist üblicherweise auf TCP 9000 voreingestellt. Den Port nur im lokalen Netz für Symcon freigeben. Nur wenn der Port bei ausgewähltem TCP-Push nicht erreichbar ist, erscheint **TCP 9000 nicht erreichbar – erneut prüfen**. Ein erreichbarer Port allein belegt keine Unterstützung für Ereignisse.
 
@@ -368,137 +355,8 @@ Die Boolean-Variable **Bewegungsmelder aktiv** ist nur eine Statusanzeige. Sie z
 
 ---
 
-## 10. Versionen
+## 10. Lizenz
 
-### Version 4.0 (Beta-Vorschau)
-- Neue Reolink Discovery für Direktkameras und Netzwerk-Videorekorder. Bei der ersten Einrichtung empfiehlt sich die Discovery. Direktkameras bleiben manuell einrichtbar.
-- Experimentelle NVR-Unterstützung mit einer Instanz je Kamerakanal und getrennt freigebbaren Rekordereinstellungen.
-- Deutlich erweiterte Kamera-API mit einer Auswahltabelle. Beim Übernehmen erscheinen die gewählten Variablen sofort, auch wenn die Kamera offline ist.
-- Manuelle Aufnahme am Gerät, Tonaufnahme, Lautstärke, Status-LED, Lichtprogramme, Tag-/Nachtmodus und PTZ-Rückkehr ergänzt.
-- Speicher, WLAN, Akku und geräteweiten Push-Status anzeigen. Am NVR stehen Kameramodell, Hardware und Firmware pro Kanal zur Verfügung.
-- Erweiterte Ereignisabfrage für Bewegung, Personen, Tiere, Fahrzeuge und Besucher. Doorbell-Modelle aktivieren die Besuchervariable automatisch.
-- Livevorschau und lokale Aufnahme auf dem Visu-PC ergänzt.
-
-- Experimenteller TCP-Ereignisempfang für Direktkameras und NVR-Kanäle mit Portprüfung und automatischem KI-Polling als Rückfall.
-
-- Bestehende Instanzen in Discovery erkennen, bisherige Direktstreams und Profile beim Update erhalten.
-- HTTPS und TCP-Push bei der Neuanlage bevorzugen. Bei fehlgeschlagener TCP-Verbindung kann Polling den Ereignisempfang übernehmen.
-- V20 pro Funktion prüfen, Schreibparameter für Kamera und Rekorder trennen und NVR-Schalter zurücklesen.
-- Fehlende Webhooks auf unterstützten Direktkameras nach Bestätigung eintragen.
-
-- API-Diagnose, gebündelte Abfragen, Geräteerkennung und konfigurierbare Ereignistimer
-- Getrennte Webhook- und PTZ-Authentifizierung, optionale TLS-Prüfung und Token für Snapshots
-- PHP-Tests mit simulierten Antworten und aufgeteilte Moduldateien
-
-### Version 3.2 (10.10.2026)
-- Fehler behoben: Die Helligkeitsvariable der Lichtsteuerung ist optional. Ohne Auswahl wird unabhängig von der Helligkeit eingeschaltet und nachgetriggert. Ausgewählte ungültige Sensoren bleiben Konfigurationsfehler.
-
-### Version 3.1 (25.09.2026)
-- Bewegungsmelder-/Lichtsteuerung ergänzt – vielen Dank an [**Sol-IoTiv**](https://community.symcon.de/u/sol-iotiv) für die Umsetzung.
-
-### Version 3.0 (16.05.2026)
-- Massiver interner Umbau mit Zentralisierung der API-Konfiguration.
-- Änderung der API-Abfrage. Es wird nun alle Endpunkt der Reihe nach im Sekunden-Abstand abgefragt, um eine Überlastung der API zu verhindern.
-- Verbesserung der V20-Erkennung (neuere Bereiche in der API).
-- Sensitivität nun für MD (Motion Detection) und AI (Artificial Intelligence) einstellbar.
-- Bewegungserkennung für MD (Motion Detection) lässt sich aktivieren und deaktivieren, die voreingestellten Bereiche werden beibehalten.
-- Push-Benachrichtigung lässt sich aktivieren und deaktivieren. Vorsicht, diese Funktion deaktiviert auch die komplette Bewegungserkennung von der Kamera über Webhook, nicht nur die Benachrichtigung in der Reolink-App.
-- Konfigurationsformalar überarbeitet.
-
-### Version 2.17 (02.05.2026)
-- Die Auto-Tracking Funktion lässt sich nun ein- und ausschalten und der Tracking-Typ bestimmen.
-
-### Version 2.16 (22.02.2026)
-- Eine zusätzliche Variable zum deaktivieren der Besuchererkennung wurde hinzugefügt.
-- Einige Fehlfunktionen unter Linux behoben, unter anderem wurden die Bilder-Kategorien beim erstellen des Moduls nicht angelegt und der aktuelle Schnappschuss nicht erstellt.
-- Die Firmware-Variablen wurden beim erstellen der Instanz nicht korrekt befüllt.
-
-### Version 2.15 (15.02.2026)
-- Fehlermeldungen unter Linux behoben, dass einige Variablen nicht existieren.
-- Einige Variablen wurden doppelt registriert.
-- Funktion der Firmwarevariablen unter Linux verbessert.
-
-### Version 2.14 (03.01.2026)
-- Umbau auf IPSModuleStrict und Kompatibilität hochgezogen auf 8.2.
-- Verbesserung der Variablenprofile zur Darstellung einer Auswahlliste
-
-### Version 2.13 (24.12.2025)
-- Kamera-Infos und Produktbild werden im Konfigurationsformular angezeigt.
-- Die aktuelle Firmware wird auf https://raw.githubusercontent.com/AT0myks/reolink-fw-archive/main/README.md (inoffiziell) geprüft und eine neuere Version kann direkt im Konfigurationsformualer oder in der entsprechenden Variable heruntergeladen werden.
-- Timeout-Problem bei fehlerhafter Verbindungen behoben.
-- Die Kommunikation mit der Kamera kann von http auf https umgeschaltet werden.
-
-### Version 2.12 (09.11.2025)
-- Fehler beim setzen der Sensitivität behoben.
-- Aktivieren/Deaktivieren der Instanz über 'REOCAM_SetInstanceStatus'  hinzugefügt.
-- Anfahren der PTZ Presets über 'REOCAM_PTZ_GotoPreset' oder 'REOCAM_PTZ_GotoPresetByName' möglich.
-- API-Punkt 'IR-Beleuchtung' hinzugefügt.
-- Online-Check der Kamera hinzugefügt.
-
-### Version 2.11 (28.10.2025)
-- API-Abfrage und Debug-Log weiter umgebaut und vereinheitlicht.
-- Zurücksetzen des Versions-Cache in die API-Funktionen eingefügt, falls Kamera nach Update die neue API unterstützt.
-- Konfigurationsformular überarbeitet.
-
-### Version 2.10 (26.10.2025)
-- Einige Variablen konnten nicht über das Konfigurationsformular gelöscht werden.
-- API-Punkt 'FTP-Upload', 'Sensitivität', 'Kameraaufzeichnung' und 'Sirene' hinzugefügt.
-- Weitere Code-Optimierungen
-
-### Version 2.9 (23.10.2025)
-- Verbesserte Erkennung der Server-IP-Adresse im Konfigurationsformular
-- Einige Variablen konnten nicht über das Konfigurationsformular gelöscht werden
-- API-Punkt 'FTP-Upload' hinzugefügt
-
-### Version 2.8 (30.09.2025)
-- Neuer Schalter *Instanz deaktivieren*  
-- Vollständiger Webhook-Pfad im Formular  
-- Überarbeitete Debug-Ausgabe  
-- Optimierte API-Abfragen
-
-### Version 2.7 (04.09.2025)
-- Neue API-Funktion *PTZ-Steuerung* (Zoom & Presets)  
-- Eigene Rubrik für API-Funktionen im Formular
-
-### Version 2.6 (25.08.2025)
-- Neue API-Funktion *E-Mail-Versand*  
-- Diverse interne Code-Anpassungen
-
-### Version 2.5 (15.06.2025)
-- Code-Optimierungen für LED-Parameter
-
-### Version 2.4 (14.02.2025)
-- `urlencode()`-Erweiterung für einfache Sonderzeichen
-
-### Version 2.3 (02.01.2025)
-- Fehlerbehebung bei Instanz-Erstellung  
-- Verbesserte Debug-Ausgabe und API-Verarbeitung
-
-### Version 2.2 (28.12.2024)
-- Verbesserte Fehlerbehandlung in `SendApiRequest`  
-- Automatische Aktualisierung der API-Werte
-
-### Version 2.1 (22.12.2024)
-- Anpassung Modulname  
-- Überarbeitete Readme-URL
-
-### Version 2.0 (07.12.2024)
-- Vorbereitung auf Store-Kompatibilität  
-- Diverse interne Anpassungen
-
-### Version 1.2 (19.11.2024)
-- Unterstützung für Kameras ohne Webhook (Polling)
-
-### Version 1.1 (17.11.2024)
-- Unterstützung Doorbell  
-- Neue API-Funktion LED-Licht
-
-### Version 1.0 (16.11.2024)
-- Initiale Beta-Version
-
----
-
-9. Lizenz
 Dieses Modul steht unter der MIT-Lizenz.
 © 2025 Stefan Künzli
 https://opensource.org/licenses/MIT
