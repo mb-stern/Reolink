@@ -17,7 +17,7 @@ trait ReolinkExtras
         'EnableFirmwareVariables'=>['Firmware','Versionsinformationen anzeigen','Bei einem NVR beziehen sich diese Angaben auf den Rekorder.'],
         'LedProgram'=>['Lichtprogramme','Weitere Scheinwerfermodi','Ohne Modusliste ist das aktuelle Lichtprogramm nur lesbar. Der bisherige LED-Schalter bleibt erhalten.'],
         'PushConfig'=>['Push-Status','App-Push am Gerät prüfen','Liest den geräteweiten Push-Status. Ändert weder Benachrichtigungen noch den Ereignisempfang.'],
-        'ExtendedEvents'=>['Ereignisse','Bewegung, KI und Klingel abfragen','Verwendet GetEvents im Polling und als TCP-Rückfall. Bei fehlender Unterstützung bleibt GetAiState verfügbar.'],
+        'ExtendedEvents'=>['Erweitertes Polling','Bewegung und Klingeln zusätzlich zur KI abfragen','GetEvents liest beim Polling auch allgemeine Bewegung und Klingelereignisse, sofern die Kamera sie meldet. Fehlen KI-Daten, verwendet das Modul GetAiState.'],
         'ManualRec'=>['Manuelle Aufnahme','Auf Kamera oder NVR aufnehmen','Startet eine Aufnahme für bis zu zehn Minuten. Benötigt Gerätespeicher. Kein Video wird auf Symcon gespeichert.'],
         'Volume'=>['Lautsprecher','Lautstärke einstellen','Ändert die Kameralautstärke über die lokale HTTP-API, sofern unterstützt.'],
         'RecordAudio'=>['Tonaufnahme','Ton im Kamerastream','Schaltet die Audiospur des Encoders. Das kann auch Aufnahmen betreffen.'],
@@ -156,12 +156,10 @@ trait ReolinkExtras
         }
         $parts['EnableFirmwareVariables'][] = ['Standard','GetDevInfo',null,
             $errors['GetDevInfo'] ?? (($seen['GetDevInfo'] ?? 0) > time()-86400 ? 'Bestätigt' : 'Noch nicht geprüft'),'Geräteinfo'];
-        $tcpActive = $this->tcpSubscriptionActive();
         $eventStatus = $errors['GetEvents'] ?? (isset($extra['ExtendedEvents'])
             ? ($extra['ExtendedEvents'] ? 'Bestätigt' : 'Daten fehlen') : 'Noch nicht geprüft');
         if ($this->commandBlocked('GetEvents')) $eventStatus = 'Nicht unterstützt';
-        $parts['ExtendedEvents'][] = ['Standard','GetEvents / GetAiState',null,
-            $tcpActive ? 'TCP-Push aktiv' : $eventStatus,'Ereignisse'];
+        $parts['ExtendedEvents'][] = ['Standard','GetEvents',null,$eventStatus,'Erweitertes Polling'];
         $parts['LocalVideo'][] = ['Lokal','Stream / Snap',null,'Lokale Funktion','Video'];
         $intervals = [];
         foreach (self::API_POLL_MAP as $task=>$cfg) $intervals[$cfg['property']] = $this->pollInterval($task).' s';
@@ -183,7 +181,7 @@ trait ReolinkExtras
             if ($key === 'EnableApiSiren') $write = ($write === '–' ? '' : $write.' / ') . 'AudioAlarmPlay';
             $interval = match ($key) {
                 'EnableFirmwareVariables'=>'10 min / 24 h',
-                'ExtendedEvents'=>$tcpActive ? 'Bei TCP-Ausfall' : 'Bei Polling',
+                'ExtendedEvents'=>'Bei Polling',
                 'LocalVideo'=>'Bei Bedarf',
                 default=>$intervals[$key] ?? $this->pollInterval($key).' s'
             };

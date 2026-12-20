@@ -141,7 +141,7 @@ Beim Übernehmen legt das Modul die ausgewählten API-Variablen sofort an und en
 | PTZ-Rückkehr | `SetPtzGuard` schaltet die automatische Rückkehr zu einer zuvor in Reolink gespeicherten Ruheposition. |
 | Speicher, WLAN und Push-Status | Nur lesend. Zeigt Datenträgerstatus, Belegung, den unveränderten WLAN-Signalwert und den geräteweiten Push-Status an. Bei NVRs betreffen diese Angaben den Rekorder. Fehlt bei einer Direktkamera der Schalter in `GetPushCfg`, kann das Modul den Hauptschalter `Push.enable` aus `GetPushV20` verwenden. Der Kanalzeitplan zählt dabei nicht als Hauptschalter. |
 | Akku und NVR-Kamera | `GetBatteryInfo` liefert den Akkustand. `GetChnTypeInfo` ergänzt Modell, Hardware und Firmware des ausgewählten Kanals. |
-| Ereignisse | Bei Polling oder TCP-Ausfall liest `GetEvents` auch allgemeine Bewegung und Klingeln, soweit verfügbar. Fehlen KI-Daten, verwendet das Modul `GetAiState`. Bei bestätigtem TCP-Abo erscheint **TCP-Push aktiv**. Dann pausieren diese Ereignisabfragen. |
+| Erweitertes Polling | `GetEvents` liest beim Polling zusätzlich zur KI auch Bewegung und Klingelereignisse, soweit verfügbar. Fehlen KI-Daten, verwendet das Modul `GetAiState`. Die Auswahl gilt auch beim automatischen Rückfall auf Polling. |
 
 ### Kamera-Neustart
 

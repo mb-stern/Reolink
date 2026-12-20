@@ -361,9 +361,16 @@ assert($values['PushConfig']===false && $poll('selectionRows')['PushConfig']['re
 $scheduled->p['EventMode']='tcp';
 $scheduled->SetBuffer('PushStatus','TCP-Push bestätigt.');
 $scheduled->SetBuffer('PushFallback','');
-assert($poll('selectionRows')['ExtendedEvents']['status']==='TCP-Push aktiv');
+$scheduled->p['ApiSelection'] = '[{"option":"ExtendedEvents","active":true}]';
+$eventRow = $poll('selectionRows')['ExtendedEvents'];
+assert($eventRow['active'] && $eventRow['feature']==='Erweitertes Polling');
+assert($eventRow['readCmd']==='GetEvents' && $eventRow['interval']==='Bei Polling');
+assert(!str_contains(json_encode($poll('selectionRows')), 'TCP-Push'));
+assert($scheduled->UsesTcpPush());
 $scheduled->SetBuffer('PushFallback','1');
-assert($poll('selectionRows')['ExtendedEvents']['status']!=='TCP-Push aktiv');
+assert($poll('selectionRows')['ExtendedEvents']===$eventRow);
+$enable([]);
+assert(!$poll('selectionRows')['ExtendedEvents']['active'] && $scheduled->UsesTcpPush());
 $scheduled->p['ExperimentalNvr']=true;
 $enable(['PowerLed','Battery']);
 $queue=[[$ledAnswers[0],['cmd'=>'GetBatteryInfo','code'=>1,'error'=>['rspCode'=>-9]]]];
