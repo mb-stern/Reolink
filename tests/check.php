@@ -42,6 +42,7 @@ function curl_exec($ch) {
     }
     if (!$queue) throw new RuntimeException('Unexpected request');
     $item = array_shift($queue);
+    if ($item === false) return false;
     return is_string($item) ? $item : json_encode(array_is_list($item) ? $item : [$item]);
 }
 function curl_multi_init() { return true; }
@@ -55,6 +56,10 @@ function curl_getinfo($ch, $option) {
     return $httpsStatus[$ch] ?? 200;
 }
 function curl_close($ch) {}
+function IPS_GetKernelDir() { return '/test/'; }
+function IPS_SetMediaFile($id,$file,$cached) {}
+function IPS_SetMediaContent($id,$data) { global $snapshotData; $snapshotData[$id] = base64_decode($data); }
+function IPS_SendMediaEvent($id) {}
 function IPS_MediaExists($id) { return $id === 45678; }
 function IPS_GetMedia($id) { assert($id === 45678); return ['MediaFile'=>'rtsp://user:private@camera.local:554/h264Preview_01_sub']; }
 function IPS_VariableProfileExists($name) { return true; }
@@ -70,6 +75,17 @@ function IPS_GetInstance($id) {
     return ['ModuleInfo'=>['ModuleID'=>$id===99902?'{3CFF0FD9-E306-41DB-9B5A-9D06D38576C3}':($id===99901 && !empty($foreignIO)?'other':$module['id'])],
         'InstanceStatus'=>$connected?102:104, 'ConnectionID'=>$socketID ?? 0];
 }
+function REOCAM_QueuePush($id,$owner,$channel,$payload) {
+    global $secondChannel;
+    assert($id === $secondChannel->InstanceID);
+    return $secondChannel->QueuePush($owner,$channel,$payload);
+}
+function REOCAM_ProcessPush($id) {
+    global $secondChannel;
+    assert($id === $secondChannel->InstanceID);
+    $secondChannel->ProcessPush();
+}
+function IPS_RunScriptText($script) { global $snapshotJobs; $snapshotJobs[] = $script; return true; }
 function REOCAM_ChannelState($id,$channel) {
     global $receiver;
     assert($id === $receiver->InstanceID);
@@ -89,9 +105,10 @@ function IPS_SetProperty($id,$key,$value) {
     return true;
 }
 function IPS_ApplyChanges($id) {
-    global $createdIO,$applyCount;
+    global $createdIO,$applyCount,$onSocketApply;
     $applyCount = ($applyCount ?? 0) + 1;
     assert($id === 99902 && $createdIO === ['Host'=>'camera.local','Port'=>9000,'Open'=>true]);
+    if (isset($onSocketApply)) $onSocketApply();
     return true;
 }
 function IPS_ConnectInstance($id,$parent) {
@@ -108,11 +125,14 @@ function IPS_GetProperty($id, $key) {
 function IPS_GetName($id) { global $socketName, $videoName; if ($id === 'LocalVideo') return $videoName ?? 'Video am Visu-PC'; return $id === 99902 ? ($socketName ?? '') : 'Bestehender Eingang'; }
 function IPS_SetName($id,$name) { global $socketName; assert($id === 99902, 'Only the test client socket may be renamed'); $socketName = $name; return true; }
 function IPS_GetKernelRunlevel() { return KR_READY; }
-function IPS_SemaphoreEnter($name, $timeout) { return true; }
+function IPS_SemaphoreEnter($name, $timeout) {
+    global $busyLocks;
+    return empty($busyLocks[$name]);
+}
 function IPS_SemaphoreLeave($name) { global $released; $released[] = $name; }
-function GetValue($id) { global $values; return $values[$id === 42 ? 'Person' : $id] ?? false; }
+function GetValue($id) { global $values; return $values[[42=>'Person',43=>'Tier',44=>'Fahrzeug'][$id] ?? $id] ?? false; }
 function IPS_GetVariable($id) { global $actions; return ['VariableAction'=>$actions[$id] ?? 0]; }
-function IPS_GetObject($id) { global $hidden; return ['ObjectIsHidden'=>$hidden[$id] ?? false]; }
+function IPS_GetObject($id) { global $hidden; return ['ObjectPosition'=>20,'ObjectIsHidden'=>$hidden[$id] ?? false]; }
 function IPS_SetHidden($id, $state) { global $hidden; $hidden[$id] = $state; }
 class IPSModuleStrict
 {
@@ -138,7 +158,7 @@ class IPSModuleStrict
     public function EnableAction($ident) { global $actions; $actions[$ident] = $this->InstanceID; }
     public function DisableAction($ident) { global $actions; $actions[$ident] = 0; }
     public function GetStatus() { return 102; }
-    public function GetIDForIdent($k) { if (isset($this->registered[$k])) return $k; if ($k === 'StreamURL') return 45678; if ($k === 'Person') return 42; return in_array($k, ['Person','ApiLastSuccess','ApiOnline','ApiErrors','ApiLatency','KameraOnline','IRLights','WhiteLed','NvrPush','NvrFTP','NvrRecord','NvrEmail','EmailNotify','FTPEnabled','PushNotify','RecEnabled','EmailInterval','EmailContent','SirenEnabled']) ? $k : false; }
+    public function GetIDForIdent($k) { if (isset($this->registered[$k])) return ['Tier'=>43,'Fahrzeug'=>44][$k] ?? $k; if ($k === 'StreamURL') return 45678; if ($k === 'Person') return 42; return in_array($k, ['Person','ApiLastSuccess','ApiOnline','ApiErrors','ApiLatency','KameraOnline','IRLights','WhiteLed','NvrPush','NvrFTP','NvrRecord','NvrEmail','EmailNotify','FTPEnabled','PushNotify','RecEnabled','EmailInterval','EmailContent','SirenEnabled']) ? $k : false; }
     public function SetTimerInterval($k, $v) { assert(isset($this->timers[$k])); $this->t[$k] = $v; }
     public function SendDebug($k, $msg, $f) { assert($f === 0); $this->debug[] = $k . ' | ' . $msg; }
     public array $log = [];
@@ -185,8 +205,9 @@ assert($call('apiVersionGet', 'push') === 'legacy');
 $r->ResetApiCache();
 $login = ['code'=>0, 'value'=>['Token'=>['name'=>'SECRET','leaseTime'=>600]]];
 $on = ['code'=>0, 'value'=>['people'=>['alarm_state'=>1]]];
-$queue = [$login, $on, $on, ['code'=>0,'value'=>[]], ['code'=>1,'error'=>['rspCode'=>-6]], $login,
-    ['code'=>0,'value'=>['people'=>['alarm_state'=>0]]]];
+$eventOn = ['cmd'=>'GetEvents','code'=>0,'value'=>['md'=>['alarm_state'=>0],'ai'=>$on['value']]];
+$eventOff = ['cmd'=>'GetEvents','code'=>0,'value'=>['md'=>['alarm_state'=>0],'ai'=>['people'=>['alarm_state'=>0]]]];
+$queue = [$login, $eventOn, $eventOn, $eventOn, ['code'=>1,'error'=>['rspCode'=>-6]], $login, $eventOff];
 $r->Polling();
 assert(GetValue('Person') && $r->t['TokenRenewalTimer'] === 500000 && $calls[1][0]['param']['channel'] === 0);
 assert($tls === [true, 2] && GetValue('ApiOnline') && GetValue('ApiLastSuccess') > 0);
@@ -216,6 +237,26 @@ $call('debugState','TEST','health','stabil');
 assert(count(array_keys($r->debug,'TEST | stabil',true)) === 1);
 $r->ResetMoveTimer('Person');
 assert(!GetValue('Person'));
+$capture = clone $r;
+$opts = new ReflectionMethod($capture,'snapshotOptions');
+assert(!$opts->invoke($capture)['visible']);
+$capture->RequestAction('PreviewSnapshots',true);
+assert($capture->fields['SnapshotTypes']['visible'] && !$capture->p['ShowSnapshots']);
+$capture->p['ShowSnapshots'] = true;
+$allowed = new ReflectionMethod($capture,'snapshotEnabled');
+foreach (['Person','Tier','Fahrzeug','Bewegung'] as $type) {
+    assert($allowed->invoke($capture,$type));
+    $capture->p['Capture'.$type] = false;
+    assert(!$allowed->invoke($capture,$type));
+}
+assert($allowed->invoke($capture,'Besucher') && $allowed->invoke($capture,'Test'));
+$beforeImages = count($calls);
+(new ReflectionMethod($capture,'ProcessAllData'))->invoke($capture,['alarm'=>['type'=>'PEOPLE']]);
+assert(GetValue('Person') && count($calls)===$beforeImages);
+$capture->ResetMoveTimer('Person');
+(new ReflectionMethod($capture,'updateDetectionState'))->invoke($capture,'people',1,'POLLING');
+assert(GetValue('Person') && count($calls)===$beforeImages);
+$capture->ResetMoveTimer('Person');
 $r->p['WebhookSecret'] = 'key';
 assert(!$call('authorizedHook', false));
 $_SERVER['HTTP_X_REOLINK_KEY'] = 'key';
@@ -272,23 +313,34 @@ assert(str_contains($form, 'Garten') && !$queue);
 $elements = json_decode($form, true, 512, JSON_THROW_ON_ERROR)['elements'];
 assert(!in_array('ApiFeatureMatrix', array_column($elements, 'name'), true));
 $panel = array_column($elements, null, 'caption')['API-Funktionen'];
-$details = array_column($panel['items'],null,'caption')['Technische Details'];
-$afterDetails = $panel['items'][array_search($details,$panel['items'],true) + 1];
-assert($afterDetails['type'] === 'CheckBox' && $afterDetails['name'] === 'ApiDiagnostics');
-assert(!in_array('ApiDiagnostics', array_column($panel['items'][0]['values'],'option'), true));
-$list = array_column($details['items'],null,'name')['ApiFeatureMatrix'];
-$rows = array_column($list['values'], null, 'label');
-assert($rows['IR-Beleuchtung']['supported'] === 'Bestätigt' && $rows['IR-Beleuchtung']['version'] === 'Standard');
-assert($rows['Spotlight / Weißlicht']['supported'] === 'Bestätigt');
-assert($rows['PTZ / Presets']['supported'] === 'Gemeldet');
-assert($rows['Zoom / Fokus']['supported'] === 'Unbekannt');
-assert($rows['FTP Upload']['version'] === 'Legacy' && $rows['E-Mail Alarm']['version'] === 'V20');
-assert($rows['Aufnahme / Record']['version'] === 'Offen');
-assert($rows['E-Mail Alarm']['readCmd'] === 'GetEmailV20' && $rows['E-Mail Alarm']['writeCmd'] === 'SetEmailV20');
-assert($rows['FTP Upload']['readCmd'] === 'GetFtp' && $rows['FTP Upload']['writeCmd'] === 'SetFtp');
-assert($rows['IR-Beleuchtung']['readCmd'] === 'GetIrLights' && $rows['IR-Beleuchtung']['writeCmd'] === 'SetIrLights');
-assert($rows['Aufnahme / Record']['readCmd'] === '–' && $rows['Aufnahme / Record']['writeCmd'] === '–');
-assert($list['rowCount'] === count($rows) && !str_contains($form, 'nicht gemeldet'));
+$items = array_column($panel['items'],null,'name');
+assert(!str_contains($form, 'ApiFeatureMatrix') && !$items['ApiTechnical']['value']);
+assert(end($panel['items'])['name']==='ApiDiagnostics');
+$list=$items['ApiSelection'];
+assert(count(array_filter($panel['items'],fn($item)=>$item['type']==='List'))===1);
+$rows = array_column($list['values'],null,'option');
+assert(!isset($rows['ApiDiagnostics']) && isset($rows['ChannelInfo']) && !isset($rows['ExtendedEvents']));
+assert($rows['EnableApiIR']['status']==='Bestätigt' && $rows['EnableApiIR']['version']==='Standard');
+assert($rows['EnableApiWhiteLed']['status']==='Bestätigt');
+assert($rows['EnableApiPTZ']['status']==='Gemeldet');
+assert($rows['EnableApiFTP']['version']==='Legacy' && $rows['EnableApiEmail']['version']==='V20');
+assert($rows['EnableApiRecord']['version']==='Unbestimmt');
+assert($rows['EnableApiEmail']['readCmd']==='GetEmailV20' && $rows['EnableApiEmail']['writeCmd']==='SetEmailV20');
+assert($rows['EnableApiFTP']['readCmd']==='GetFtp' && $rows['EnableApiFTP']['writeCmd']==='SetFtp');
+assert($rows['EnableApiIR']['readCmd']==='GetIrLights' && $rows['EnableApiIR']['writeCmd']==='SetIrLights');
+assert($rows['EnableApiRecord']['readCmd']==='–' && $rows['EnableApiRecord']['writeCmd']==='–');
+assert($rows['PowerLed']['readCmd']==='GetPowerLed' && $rows['PowerLed']['writeCmd']==='SetPowerLed');
+assert($rows['Battery']['writeCmd']==='–' && $rows['ChannelInfo']['readCmd']==='GetChnTypeInfo');
+assert(!str_contains($form, 'nicht gemeldet'));
+$selectionBefore = $r->p['ApiSelection'];
+foreach ([true,false] as $technical) {
+    $r->RequestAction('ApiTechnical',$technical);
+    $cols=json_decode($r->fields['ApiSelection']['columns'],true);
+    assert(array_column(array_filter($cols,fn($col)=>$col['save']),'name')===['option','active']);
+    assert(count(array_filter($cols,fn($col)=>$col['visible']??true))===($technical?8:4));
+    assert(!isset($r->fields['ApiSelection']['values']) && $selectionBefore===$r->p['ApiSelection']);
+    if (!$technical) assert($cols===$list['columns']);
+}
 foreach (['ExperimentalNvr','FindLan','FindDevices','DiscoveredDevice','ShowNvr','ONVIF'] as $removed) assert(!str_contains($form, $removed));
 $r->p['ExperimentalNvr'] = false;
 $adviceCamera = clone $r;
@@ -322,10 +374,10 @@ assert(str_contains($directForm, 'Kamera-IP') && !str_contains($directForm, 'Sca
 $r->p['ExperimentalNvr'] = true;
 $r->ResetApiCache();
 $r->a['AbilityCache'] = json_encode(['ts'=>time(), 'ability'=>[]]);
-$cleared = array_column($call('apiFeatureList')['values'], null, 'label');
-assert($cleared['IR-Beleuchtung']['supported'] === 'Unbekannt' && $cleared['E-Mail Alarm']['version'] === 'Offen');
+$cleared = $call('selectionRows');
+assert($cleared['EnableApiIR']['status'] === 'Noch nicht geprüft' && $cleared['EnableApiEmail']['version'] === 'Unbestimmt');
 assert(isset(json_decode($form, true, 512, JSON_THROW_ON_ERROR)['elements']));
-foreach (['ScanNvr','RLN8-410','ApiFeatureMatrix','EventMode','VerifyTLS'] as $key) assert(str_contains($form, $key));
+foreach (['ScanNvr','RLN8-410','ApiSelection','EventMode','VerifyTLS'] as $key) assert(str_contains($form, $key));
 assert(!str_contains($form, $r->a['PtzKey']) && !str_contains(implode($r->debug), 'SECRET'));
 // An upgrade has no previous snapshot and must not clean up existing objects.
 $options = $call('managedOptions');
@@ -581,16 +633,21 @@ $call('scheduleFeatureCheck');
 assert($r->a['FeatureCursor'] === 3);
 for ($i=0; $i<15 && $r->t['FeatureCheck']; ++$i) $r->CheckNextFeature();
 assert(!$queue && $r->t['FeatureCheck'] === 0 && $r->a['LastFeatureCheck'] > 0);
-$updated = json_decode($r->fields['ApiFeatureMatrix']['values'], true);
-assert(count($updated) === 12 && array_unique(array_column($updated, 'supported')) === ['Bestätigt']);
+$updated = $call('selectionRows');
+assert(!isset($r->fields['ApiSelection']['values']));
+foreach ($updated as $key=>$row) {
+    if (str_starts_with($key,'EnableApi')) assert($row['status']==='Bestätigt', $key);
+}
 assert(end($calls)[0] === ['cmd'=>'GetZoomFocus','action'=>0,'param'=>['channel'=>0]]);
-assert($updated[1]['version'] === 'Legacy');
+assert($updated['EnableApiFTP']['version'] === 'Legacy');
 assert(str_contains(implode("\n",$r->debug), 'Legacy bestätigt (GetFtp)'));
 assert(str_contains(implode("\n",$r->debug), 'rspCode=-3'));
 assert(array_map(fn($batch) => $batch[0]['cmd'], array_slice($calls, $start, 4)) ===
     ['GetAbility', 'GetFtpV20', 'GetFtp', 'GetRecV20']);
-assert($updated[2]['version'] === 'V20' && $updated[2]['readCmd'] === 'GetRecV20');
-assert($updated[6]['readCmd'] === 'GetMdAlarm' && $updated[6]['writeCmd'] === 'SetMdAlarm');
+assert($updated['EnableApiRecord']['version'] === 'V20' && $updated['EnableApiRecord']['readCmd'] === 'GetRecV20');
+assert($updated['EnableApiSensitivity']['readCmd'] === 'GetMdAlarm / GetAiAlarm');
+assert($updated['EnableApiSensitivity']['writeCmd'] === 'SetMdAlarm / SetAiAlarm');
+assert(str_contains($updated['EnableApiPTZ']['writeCmd'],'PtzCtrl'));
 $countBefore = count($calls);
 assert($call('apiCmd', 'ftp', 'set') === 'SetFtp' && $call('apiCmd', 'record', 'set') === 'SetRecV20');
 assert(count($calls) === $countBefore);
@@ -610,10 +667,24 @@ $call('scheduleFeatureCheck');
 $r->CheckNextFeature();
 $r->CheckNextFeature();
 assert(!$queue && !$r->t['FeatureCheck']);
-$inconclusive = json_decode($r->fields['ApiFeatureMatrix']['values'], true);
-assert($inconclusive[1]['version'] === 'Offen' && $inconclusive[1]['supported'] === 'Gemeldet');
+$inconclusive = $call('selectionRows')['EnableApiFTP'];
+assert($inconclusive['version'] === 'Unbestimmt' && $inconclusive['status'] === 'Abfrage fehlgeschlagen');
+// Device rejections must not be inferred from a numeric error alone.
+foreach ([['not supported','Nicht unterstützt'],['login failed','Abfrage fehlgeschlagen'],['','Abfrage fehlgeschlagen']] as [$detail,$expected]) {
+    $r->ResetApiCache(); // Simulate independent devices, not another request after a definitive rejection.
+    $queue=[['cmd'=>'GetBatteryInfo','code'=>1,'error'=>['rspCode'=>-9,'detail'=>$detail]]];
+    $call('pollGroup',['Battery']);
+    assert($call('selectionRows')['Battery']['status']===$expected);
+    $r->RequestAction('ApiHelp','Battery');
+    assert(str_contains($r->fields['ApiDetails']['caption'],$expected));
+    assert(!str_contains($r->ReadAttributeString('FeatureErrors'),'login failed'));
+}
+$r->WriteAttributeString('ExtraSeen',json_encode(['Battery'=>true]));
+$call('rememberReadErrors',[['cmd'=>'GetBatteryInfo']],[['code'=>0,'value'=>['Battery'=>['batteryPercent'=>90]]]],false,true);
+assert($call('selectionRows')['Battery']['status']==='Bestätigt');
 $r->p['InstanceStatus'] = false;
 $r->RequestAction('ResetApiCache', true);
+assert($call('selectionRows')['Battery']['status']==='Noch nicht geprüft');
 assert(!$r->t['FeatureCheck'] && !$queue);
 
 require "$root/ReolinkDiscovery/module.php";
@@ -854,7 +925,8 @@ $config = $upgrade->p;
 $start = count($calls);
 $dev = ['cmd'=>'GetDevInfo','code'=>0,'value'=>['DevInfo'=>['model'=>'RLC']]];
 $read = ['cmd'=>'GetPushV20','code'=>0,'value'=>['Push'=>['enable'=>1]]];
-$queue = [$login, $dev, $read, $read, $read];
+// Each apply needs one read. The first successful V20 probe supplies the value.
+$queue = [$login, $dev, $read, $read];
 $upgrade->ApplyChanges();
 $upgrade->ApplyChanges();
 assert(!$queue && $config === $upgrade->p && $upgrade->GetIDForIdent('StreamURL') === 45678);
@@ -1030,6 +1102,60 @@ $diag->a['ApiCache'] = '{}';
 $beforeProbe = count($calls);
 $diag->CheckNextFeature();
 assert(count($calls) === $beforeProbe && !$diag->a['FeatureCursor']);
+// Unsupported reads are neutral for diagnostics; other errors in the same packet still count.
+$diag->ResetApiCache();
+$diag->p['ApiSelection']='[{"option":"Battery","active":true},{"option":"ManualRec","active":true}]';
+$unchanged=$diag->p;
+$fw=static fn($version)=>['cmd'=>'GetDevInfo','code'=>0,'value'=>['DevInfo'=>['firmVer'=>$version]]];
+$unsupported=static fn($cmd)=>['cmd'=>$cmd,'code'=>1,'error'=>['rspCode'=>-9,'detail'=>'not support']];
+$queue=[$fw('v1')];
+$inspect('apiCall',[['cmd'=>'GetDevInfo']]);
+$failConnection();
+$failConnection();
+$failConnection();
+$counts=$diag->a['ApiMinuteCounts'];
+$priorError=GetValue('ApiLastError');
+$priorTotal=GetValue('ApiErrors');
+$queue=[$unsupported('GetBatteryInfo')];
+assert($inspect('apiCall',[['cmd'=>'GetBatteryInfo']])===null && !$queue);
+assert(GetValue('ApiOnline') && $diag->a['ApiConnectionFailures']===0);
+assert($diag->a['ApiMinuteCounts']===$counts && GetValue('ApiErrors')===$priorTotal && GetValue('ApiLastError')===$priorError);
+assert(!in_array('Battery',$inspect('buildApiPollingQueue'),true));
+$beforeProbe=count($calls);
+$inspect('pollGroup',['Battery']);
+assert(count($calls)===$beforeProbe);
+$priorOk=GetValue('ApiSuccess60m');
+$queue=[[$unsupported('Unknown'), ['cmd'=>'GetWifiSignal','code'=>0,'value'=>['wifiSignal'=>3]]]];
+$inspect('apiCall',[['cmd'=>'GetWifiSignal'],['cmd'=>'GetManualRec']]);
+assert(GetValue('ApiSuccess60m')===$priorOk+1 && GetValue('ApiErrors')===$priorTotal && GetValue('ApiLastError')===$priorError);
+$queue=[[$unsupported('GetAudioCfg'),['cmd'=>'GetIsp','code'=>1,'error'=>['rspCode'=>-17]]]];
+$inspect('apiCall',[['cmd'=>'GetAudioCfg'],['cmd'=>'GetIsp']]);
+assert(GetValue('ApiErrors')===$priorTotal+1 && str_contains(GetValue('ApiLastError'),'GetIsp') && GetValue('ApiRejected60m')===1);
+assert(!$inspect('commandBlocked','GetIsp'));
+$queue=[$unsupported('GetAiAlarm')];
+$inspect('apiCall',[['cmd'=>'GetAiAlarm','param'=>['ai_type'=>'people']]]);
+assert($inspect('readBlocked',['cmd'=>'GetAiAlarm','param'=>['ai_type'=>'people']]));
+assert(!$inspect('readBlocked',['cmd'=>'GetAiAlarm','param'=>['ai_type'=>'vehicle']]));
+$restart=clone $diag;
+$restart->buffers=[];
+$restored=static fn($method,...$args)=>(new ReflectionMethod($restart,$method))->invoke($restart,...$args);
+assert($restored('selectionRows')['ManualRec']['status']==='Nicht unterstützt');
+assert(!in_array('Battery',$restored('buildApiPollingQueue'),true));
+$restart->p['CameraIP']='different.local';
+assert(in_array('Battery',$restored('buildApiPollingQueue'),true));
+$queue=[$fw(''),$fw('v1'),$fw('v2')];
+foreach ([true,true,false] as $blocked) {
+    $inspect('apiCall',[['cmd'=>'GetDevInfo']]);
+    assert($inspect('commandBlocked','GetBatteryInfo')===$blocked);
+}
+assert(!$queue && in_array('ManualRec',$inspect('buildApiPollingQueue'),true) && $diag->p===$unchanged);
+$queue=[$unsupported('GetFtpV20'),['cmd'=>'GetFtp','code'=>0,'value'=>['Ftp'=>['enable'=>1]]]];
+assert($inspect('apiCmd','ftp','get')==='GetFtp' && !$queue);
+$diag->a['ApiVersionCache']='{}';
+$queue=[['cmd'=>'GetFtp','code'=>0,'value'=>['Ftp'=>['enable'=>1]]]];
+assert($inspect('apiCmd','ftp','get')==='GetFtp' && !$queue);
+$diag->ResetApiCache();
+assert(!$inspect('commandBlocked','GetFtpV20') && $diag->p===$unchanged);
 $values = $savedValues;
 // Module replacement during an in-flight timer must not process the old response.
 $stale = clone $upgrade;
@@ -1052,7 +1178,7 @@ $released = [];
 $stale->Polling();
 assert(!$queue && $stale->a['ApiToken'] === '');
 assert(in_array('REOCAM_12345_GetToken',$released,true) && in_array('REOCAM_12345_AiPoll',$released,true));
-$queue = [$login,$on];
+$queue = [$login,$eventOn];
 $stale->Polling();
 assert(!$queue && $stale->a['ApiToken'] === 'SECRET');
 $values = $beforeValues;

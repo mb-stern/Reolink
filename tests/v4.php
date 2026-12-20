@@ -29,6 +29,15 @@ foreach (['manual', 'discovery', 'nvr'] as $origin) {
         $fresh->p['ExperimentalNvr'] = $origin === 'nvr';
     }
     $runFresh = static fn($method,...$args) => (new ReflectionMethod($fresh,$method))->invoke($fresh,...$args);
+    assert($fresh->p['BatchSize'] === 5);
+    assert($runFresh('apiGroups',['IR','WhiteLed','PowerLed','Volume','Wifi']) === [['IR','WhiteLed','PowerLed','Volume','Wifi']]);
+    foreach ([1,2,3,4,5] as $limit) {
+        $saved = json_encode(['configuration'=>['ApiDiagnostics'=>false,'BatchSize'=>$limit]]);
+        assert($fresh->Migrate($saved) === '');
+    }
+    $implicit = $fresh->Migrate('{"configuration":{"ApiDiagnostics":false},"attributes":{}}');
+    assert(json_decode($implicit,true)['configuration'] === ['ApiDiagnostics'=>false,'BatchSize'=>3]);
+    assert($fresh->Migrate($implicit) === '');
     assert(!$runFresh('usesLegacyApiDefaults'));
     assert(!array_filter(array_column($runFresh('selectionForm')['values'], 'active')));
     // A prior release already has a stream or saved options, even for Discovery cameras.
@@ -60,7 +69,8 @@ foreach (['manual', 'discovery', 'nvr'] as $origin) {
         assert($result['configuration']['BatchSize'] === 2 && $result['attributes'] === $legacy['attributes']);
         assert($fresh->Migrate($migrated) === '');
     }
-    assert(!json_decode($fresh->Migrate('{"configuration":{},"attributes":{}}'),true)['configuration']['ApiDiagnostics']);
+    $oldConfig = json_decode($fresh->Migrate('{"configuration":{},"attributes":{}}'),true)['configuration'];
+    assert(!$oldConfig['ApiDiagnostics'] && $oldConfig['BatchSize'] === 3);
     $fresh->p['ApiDiagnostics'] = true;
     $runFresh('configureRuntime');
     $positions = [];
@@ -135,15 +145,15 @@ for ($mask=0;$mask<2048;$mask++) {
     foreach ($flags as $i=>$key) $v4->p[$key] = (bool)($mask & (1 << $i));
     $snapshot = $invoke4('managedOptions');
     foreach ($flags as $key) assert($snapshot[$key] === $v4->p[$key]);
-    assert(!$snapshot['LocalVideo'] && !$snapshot['ManualRec'] && !$snapshot['ExtendedEvents']);
+    assert(!$snapshot['LocalVideo'] && !$snapshot['ManualRec'] && !isset($snapshot['ExtendedEvents']));
 }
-$v4->p = array_replace($v4->p,$beta,['CameraIP'=>'camera.local','Username'=>'user','Password'=>'private']);
+$v4->p = array_replace($v4->p,$beta,['BatchSize'=>$oldConfig['BatchSize']],['CameraIP'=>'camera.local','Username'=>'user','Password'=>'private']);
 $v4->a['ApiToken']='test';
 $v4->a['ApiTokenExpiresAt']=time()+500;
 $v4->a['ManagedOptions']=json_encode($invoke4('managedOptions'));
-assert(count($invoke4('apiGroups',$invoke4('buildApiPollingQueue'))) === 4);
+assert(count($invoke4('apiGroups',$invoke4('buildApiPollingQueue'))) === 7);
 $v4->p['EnableApiAutoTracking']=$v4->p['EnableApiPTZ']=true;
-assert(count($invoke4('apiGroups',$invoke4('buildApiPollingQueue'))) === 6);
+assert(count($invoke4('apiGroups',$invoke4('buildApiPollingQueue'))) === 8);
 $v4->p['EnableApiAutoTracking']=$v4->p['EnableApiPTZ']=false;
 $selection=$invoke4('selectionForm');
 assert(!$selection['loadValuesFromConfiguration'] && $selection['columns'][1]['edit']['type']==='CheckBox');
@@ -154,7 +164,7 @@ $stored=array_map(static fn($row)=>['option'=>$row['option'],'active'=>$row['act
 $v4->p['ApiSelection']=json_encode($stored);
 assert(!$invoke4('disabledOptions',$invoke4('managedOptions')));
 $invoke4('configureExtras',[]);
-$invoke4('refreshExtras');
+assert(!in_array('ManualRec', $invoke4('buildApiPollingQueue'), true));
 assert(!$queue);
 $v4->RequestAction('ApiHelp','ManualRec');
 assert(str_contains($v4->fields['ApiDetails']['caption'],'SetManualRec'));
@@ -190,6 +200,282 @@ $queue=[['code'=>1,'error'=>['rspCode'=>-4]],$jpg4];
 assert($invoke4('fetchSnapshot',true)===$jpg4 && !$queue);
 assert(!str_contains(end($urls),'width=') && str_contains(end($urls),'channel=2'));
 $node4 = static fn($name,$params)=>['code'=>0,'value'=>[$name=>['channel'=>2]+$params]];
+// Exercise the scheduler without waiting for wall-clock timers.
+$scheduled = clone $v4;
+$poll = static fn($method,...$args) => (new ReflectionMethod($scheduled,$method))->invoke($scheduled,...$args);
+$enable = static function(array $keys) use ($scheduled,$poll,$all) {
+    $scheduled->p['ApiSelection'] = json_encode(array_map(static fn($key)=>['option'=>$key,'active'=>in_array($key,$keys,true)],$all));
+    $poll('resetPollSchedule');
+};
+$scheduled->a['BatchRetry'] = 0;
+$scheduled->p['BatchSize'] = 3;
+// Ten minutes of fast answers, all camera options, no probes or retries.
+$enable($all);
+$tasks4=$poll('buildApiPollingQueue');
+$due4=array_fill_keys($tasks4,0);
+$freq4=array_fill_keys($tasks4,0);
+$groups4=0;
+for ($tick4=0;$tick4<600;$tick4+=5) {
+    $groupsAt4=$poll('scheduledGroups',$tasks4,$due4,$tick4,4);
+    $groups4+=count($groupsAt4);
+    foreach ($groupsAt4 as $batch4) {
+        assert(count($batch4)<=3);
+        foreach ($batch4 as $task4) {
+            $freq4[$task4]++;
+            $due4[$task4]=$tick4+$poll('pollInterval',$task4);
+        }
+    }
+}
+assert(min($freq4)>0 && !isset($freq4['LedProgram']));
+foreach (['IR','WhiteLed','PowerLed'] as $light4) assert($freq4[$light4]===120);
+echo "10 min simulated: $groups4 groups, ".array_sum($freq4)." tasks, ".count($tasks4)." distinct tasks.\n";
+// With the maximum configured batch size, respect the same LED deadlines.
+$scheduled->p['BatchSize']=5;
+$due4=array_fill_keys($tasks4,0);
+$groups5=0;
+for ($tick4=0;$tick4<600;$tick4+=5) {
+    $groupsAt4=$poll('scheduledGroups',$tasks4,$due4,$tick4,4);
+    $groups5+=count($groupsAt4);
+    assert(!array_diff(['IR','WhiteLed','PowerLed'],$groupsAt4[0]));
+    foreach ($groupsAt4 as $batch4) {
+        assert(count($batch4)<=5);
+        foreach ($batch4 as $task4) $due4[$task4]=$tick4+$poll('pollInterval',$task4);
+    }
+}
+assert($groups5<$groups4);
+echo "Batch size 5: $groups5 groups.\n";
+$scheduled->p['BatchSize']=3;
+$enable(['EnableApiIR','EnableApiWhiteLed','LedProgram','PowerLed','Volume']);
+$scheduledRows=$poll('selectionRows');
+assert($scheduledRows['EnableApiIR']['interval']==='5 s' && $scheduledRows['Volume']['interval']==='30 s');
+assert($scheduledRows['LedProgram']['interval']==='5 s' && $scheduledRows['Battery']['interval']==='–');
+assert($scheduledRows['LocalVideo']['status']==='Lokale Funktion');
+$withoutZoom=clone $scheduled;
+$withoutZoom->a['ApiCache']=json_encode(['GetPtzPreset'=>time()]);
+$withoutZoom->a['AbilityCache']=json_encode(['ts'=>time(),'ability'=>['abilityChn'=>[2=>['ptzCtrl'=>['ver'=>0]]]]]);
+$withoutZoom->RequestAction('ApiHelp','EnableApiPTZ');
+assert(str_contains($withoutZoom->fields['ApiDetails']['caption'],'Nicht unterstützt'));
+assert((new ReflectionMethod($withoutZoom,'selectionRows'))->invoke($withoutZoom)['EnableApiPTZ']['status']==='Teilweise bestätigt');
+$ledAnswers = [
+    $node4('PowerLed',['state'=>'KeepOn']) + ['cmd'=>'GetPowerLed'],
+    $node4('WhiteLed',['state'=>1,'mode'=>3]) + ['cmd'=>'GetWhiteLed','range'=>['WhiteLed'=>['mode'=>[0,1,3]]]],
+    $node4('IrLights',['state'=>'Auto']) + ['cmd'=>'GetIrLights']
+];
+$now4 = time();
+// The first pass must leave the open selection list untouched.
+$live = clone $scheduled;
+$liveCall = static fn($method,...$args) => (new ReflectionMethod($live,$method))->invoke($live,...$args);
+$liveKeys = ['DayNight','Storage','Wifi','Guard'];
+$live->p['BatchSize'] = 5;
+$live->p['ApiSelection'] = json_encode(array_map(static fn($key)=>['option'=>$key,'active'=>in_array($key,$liveKeys,true)],$all));
+$live->fields = [];
+$live->p['ApiDiagnostics']=true;
+$liveCall('configureRuntime');
+$liveCall('clearApiChecks');
+$live->a['ApiToken']='SECRET';
+$live->a['ApiTokenExpiresAt']=time()+600;
+$live->SetBuffer('InitialReads','');
+$live->SetBuffer('PollDue',json_encode(array_fill_keys($liveKeys,$now4+600)));
+$formRows = $liveCall('selectionForm')['values'];
+$liveIndices = array_flip(array_column($formRows,'option'));
+$formRows[$liveIndices['Wifi']]['active'] = false;
+$liveCall('beginFeatureSweep');
+$liveAnswers = [[
+    ['cmd'=>'GetHddInfo','code'=>0,'value'=>['HddInfo'=>[['capacity'=>1000,'size'=>250,'mount'=>1]]]],
+    $node4('PtzGuard',['benable'=>0,'bexistPos'=>1])+['cmd'=>'GetPtzGuard'],
+    ['cmd'=>'GetWifiSignal','code'=>0,'value'=>['wifiSignal'=>3]],
+    $node4('Isp',['dayNight'=>'Auto'])+['cmd'=>'GetIsp']
+]];
+$queue = $liveAnswers;
+$liveCall('pollScheduled',$now4);
+$liveCall('refreshFeatureProgress');
+assert(!$queue && count(end($calls))===4);
+assert(!isset($live->fields['ApiSelection']));
+assert(!$formRows[$liveIndices['Wifi']]['active'] && $liveCall('selected','Wifi'));
+$live->RequestAction('ApiHelp','Wifi');
+assert(str_contains($live->fields['ApiDetails']['caption'],'Bestätigt'));
+assert(!isset($live->fields['ApiSelection']));
+$live->buffers=[];
+foreach ($liveKeys as $key) assert($liveCall('selectionRows')[$key]['status']==='Bestätigt');
+$live->a['ApiConnectionFailures']=3;
+$liveCall('updateApiDiagnostics',true,true);
+assert($live->GetBuffer('InitialReads')==='1');
+$live->SetBuffer('PollDue',json_encode(array_fill_keys($liveKeys,$now4+600)));
+$live->SetBuffer('PushQueue',"pending\n");
+$liveCall('pollScheduled',$now4+5);
+assert($live->GetBuffer('InitialReads')==='1');
+$live->SetBuffer('PushQueue','');
+$live->a['BatchRetry']=0;
+$live->a['ApiToken']='SECRET';
+$live->a['ApiTokenExpiresAt']=time()+600;
+$queue = $liveAnswers;
+$liveCall('pollScheduled',$now4+5);
+assert(!$queue && !$live->GetBuffer('InitialReads'));
+$afterSweep=json_decode($live->GetBuffer('PollDue'),true);
+foreach (['Storage'=>600,'Wifi'=>120,'DayNight'=>30,'Guard'=>30] as $key=>$seconds)
+    assert($afterSweep[$key]===$now4+5+$seconds);
+$liveCall('pollScheduled',$now4+10);
+$live->p['Channel']=3;
+$liveCall('configureRuntime');
+assert($liveCall('selectionRows')['Storage']['status']==='Noch nicht geprüft');
+$before4 = count($calls);
+$queue = [$ledAnswers,$node4('AudioCfg',['volume'=>34])];
+$poll('pollScheduled',$now4);
+assert(!$queue && count($calls)===$before4+2 && $values['Volume']===34 && $values['LedProgram']===3);
+assert(array_column($calls[$before4],'cmd') === ['GetIrLights','GetWhiteLed','GetPowerLed']);
+assert($calls[$before4][1]['action']===1 && array_column(array_column($calls[$before4],'param'),'channel')===[2,2,2]);
+$poll('pollScheduled',$now4+4);
+$queue=[$ledAnswers];
+$poll('pollScheduled',$now4+5);
+assert(!$queue && count($calls)===$before4+3);
+$poll('markSnapshot','first',true);
+$poll('markSnapshot','second',true);
+$poll('markSnapshot','first',false);
+$poll('pollScheduled',$now4+10);
+assert(count($calls)===$before4+3);
+$poll('markSnapshot','second',false);
+$queue=[$ledAnswers];
+$poll('pollScheduled',$now4+10);
+assert(!$queue);
+// Three changes share one channel-scoped write and a single verification.
+$before4=count($calls);
+$queue=[$success,$node4('WhiteLed',['state'=>1,'mode'=>1,'bright'=>65])+['range'=>['WhiteLed'=>['mode'=>[0,1]]]]];
+assert($scheduled->SetCameraSettings('{"WhiteLed":true,"Mode":1,"Bright":65}'));
+assert(!$queue && $values['LedProgram']===1);
+$writes4=array_values(array_filter(array_slice($calls,$before4),static fn($c)=>str_starts_with($c[0]['cmd'],'Set')));
+assert(count($writes4)===1 && $writes4[0][0]['param']===['WhiteLed'=>['channel'=>2,'state'=>1,'mode'=>1,'bright'=>65]]);
+assert(end($calls)[0]['cmd']==='GetWhiteLed');
+assert(!$scheduled->SetCameraSettings('{"WhiteLed":true,"Bright":101}'));
+assert(!$scheduled->SetCameraSettings('{"WhiteLed":true,"AutoTracking":false}'));
+assert(!$scheduled->SetCameraSettings('{"EmailInterval":60,"EmailContent":2}'));
+$enable(['EnableApiAutoTracking']);
+$queue=[['code'=>0,'value'=>['channel'=>2,'bSmartTrack'=>0,'trackType'=>['people'=>1,'vehicle'=>0,'dog_cat'=>1]]],
+    $success,['code'=>0,'value'=>['channel'=>2,'bSmartTrack'=>1,'trackType'=>['people'=>0,'vehicle'=>1,'dog_cat'=>1]]]];
+assert($scheduled->SetCameraSettings('{"AutoTracking":true,"AutoTrackPerson":false,"AutoTrackVehicle":true}'));
+assert(!$queue && $calls[count($calls)-2][0]['param']===['channel'=>2,'bSmartTrack'=>1,'trackType'=>['people'=>0,'vehicle'=>1,'dog_cat'=>1]]);
+$enable(['EnableApiEmail']);
+assert(!$scheduled->SetCameraSettings('{"EmailInterval":60,"EmailContent":2}'));
+$direct4=clone $scheduled;
+$direct4->p['ExperimentalNvr']=false;
+$direct4->SetBuffer('DirectSession',(new ReflectionMethod($direct4,'cameraSession'))->invoke($direct4,$direct4->a['ApiToken']));
+(new ReflectionMethod($direct4,'apiVersionSet'))->invoke($direct4,'email','v20');
+$queue=[['code'=>0,'value'=>['Email'=>['intervalSec'=>30,'attachment'=>'no']]],$success,
+    ['code'=>0,'value'=>['Email'=>['intervalSec'=>60,'attachment'=>'picture']]]];
+assert($direct4->SetCameraSettings('{"EmailInterval":60,"EmailContent":2}'));
+assert(!$queue && $calls[count($calls)-2][0]['param']===['Email'=>['intervalSec'=>60,'attachment'=>'picture']]);
+// A valid mode without a usable list is readable, never a licence to write.
+$enable(['EnableApiWhiteLed','LedProgram']);
+$queue=[$node4('WhiteLed',['mode'=>'1','state'=>1])];
+$poll('pollGroup',['WhiteLed']);
+assert($values['LedProgram']===1 && IPS_GetVariable('LedProgram')['VariableAction']===0);
+assert($poll('selectionRows')['LedProgram']['status']==='Nur lesbar');
+assert($poll('selectionRows')['LedProgram']['writeCmd']==='–');
+$queue=[$node4('WhiteLed',['mode'=>1])];
+assert(!$poll('writeExtra','LedProgram',3) && !$queue);
+$queue=[$node4('WhiteLed',['mode'=>1])+['range'=>['WhiteLed'=>['mode'=>['0','1','3']]]]];
+$poll('pollGroup',['WhiteLed']);
+assert(IPS_GetVariable('LedProgram')['VariableAction']===$scheduled->InstanceID);
+assert($poll('selectionRows')['LedProgram']['status']==='Bestätigt');
+assert($poll('ledModes',['min'=>0,'max'=>2])===[0,1,2]);
+assert($poll('ledModes',['min'=>0,'max'=>999999])===[]);
+$queue=[$node4('WhiteLed',['state'=>1])];
+$poll('pollGroup',['WhiteLed']);
+assert($poll('selectionRows')['LedProgram']['status']==='Daten fehlen');
+assert($poll('selectionRows')['EnableApiWhiteLed']['status']==='Bestätigt');
+// The NVR push master must never be guessed from a channel schedule.
+$enable(['PushConfig']);
+$queue=[['code'=>0,'value'=>['PushCfg'=>['token'=>'private']]]];
+$poll('pollGroup',['PushConfig']);
+assert(!$poll('usePushFallback') && $poll('selectionRows')['PushConfig']['status']==='Daten fehlen');
+$scheduled->p['ExperimentalNvr']=false;
+$values['PushConfig']=true;
+$queue=[['code'=>0,'value'=>['enable'=>'0']]];
+$poll('pollGroup',['PushConfig']);
+assert($values['PushConfig']===false && $poll('selectionRows')['PushConfig']['status']==='Bestätigt');
+$queue=[['code'=>0,'value'=>['PushCfg'=>['token'=>'private']]]];
+$poll('pollGroup',['PushConfig']);
+assert($poll('usePushFallback') && !str_contains(implode("\n",$scheduled->debug),'private'));
+$queue=[['cmd'=>'GetPushV20','code'=>0,'value'=>['Push'=>['scheduleEnable'=>1]]]];
+$poll('pollGroup',['PushConfig']);
+assert(end($calls)[0]['cmd']==='GetPushV20' && $values['PushConfig']===false);
+assert($poll('selectionRows')['PushConfig']['status']==='Daten fehlen');
+$poll('apiVersionSet','push','v20');
+$enable(['PushConfig','EnableApiPush']);
+assert($poll('buildApiPollingQueue')===['Push']);
+$queue=[['cmd'=>'GetPushV20','code'=>0,'value'=>['Push'=>['enable'=>1,'scheduleEnable'=>0]]]];
+$poll('pollGroup',['Push']);
+assert($values['PushConfig']===true && $poll('selectionRows')['PushConfig']['readCmd']==='GetPushV20');
+assert($poll('selectionRows')['PushConfig']['status']==='Bestätigt');
+assert(substr_count(implode("\n",$scheduled->debug),'V20-Rückfall erfolgreich')===1);
+$queue=[['cmd'=>'GetPushV20','code'=>0,'value'=>['Push'=>['enable'=>0]]]];
+$poll('pollGroup',['Push']);
+assert(substr_count(implode("\n",$scheduled->debug),'V20-Rückfall erfolgreich')===1);
+$scheduled->WriteAttributeString('PushCfgRetry','');
+$queue=[['code'=>0,'value'=>['PushCfg'=>['enable'=>false]]]];
+$poll('pollGroup',['PushConfig']);
+assert($values['PushConfig']===false && $poll('selectionRows')['PushConfig']['readCmd']==='GetPushCfg');
+$scheduled->p['EventMode']='tcp';
+$scheduled->SetBuffer('PushStatus','TCP-Push bestätigt.');
+$scheduled->SetBuffer('PushFallback','');
+foreach ([true,false] as $oldSetting) {
+    $scheduled->p['ApiSelection'] = json_encode([['option'=>'ExtendedEvents','active'=>$oldSetting],['option'=>'Volume','active'=>true]]);
+    $rows = $poll('selectionRows');
+    assert(!isset($rows['ExtendedEvents']) && $rows['Volume']['active'] && $scheduled->UsesTcpPush());
+    assert(!str_contains(json_encode($rows), 'TCP-Push'));
+}
+$scheduled->SetBuffer('PushFallback','1');
+$scheduled->p['ExperimentalNvr']=true;
+$enable(['PowerLed','Battery']);
+$queue=[[$ledAnswers[0],['cmd'=>'GetBatteryInfo','code'=>1,'error'=>['rspCode'=>-9]]]];
+$poll('pollScheduled',$now4);
+$deadlines=json_decode($scheduled->GetBuffer('PollDue'),true);
+assert(!$queue && $deadlines['Battery']===$now4+300 && $deadlines['PowerLed']===$now4+5);
+assert($scheduled->a['BatchRetry']===0 && json_decode($scheduled->GetBuffer('PollLoad'),true)['level']===0);
+$enable(['EnableApiSensitivity']);
+$poll('apiVersionSet','sensitivityMd','v20');
+$before4=count($calls);
+$queue=[$node4('MdAlarm',['scope'=>['cols'=>2,'rows'=>1,'table'=>'01'],'newSens'=>['sensDef'=>20]]),
+    $node4('AiAlarm',['sensitivity'=>11]),$node4('AiAlarm',['sensitivity'=>12]),$node4('AiAlarm',['sensitivity'=>13])];
+$poll('pollScheduled',$now4);
+assert(!$queue && array_column(array_map(static fn($c)=>$c[0],array_slice($calls,$before4)),'cmd')
+    === ['GetMdAlarm','GetAiAlarm','GetAiAlarm','GetAiAlarm']);
+assert($poll('dueTasks',['Wifi','IR','Record','Email'],['Wifi'=>11,'IR'=>12,'Record'=>12,'Email'=>12],12)
+    === ['Wifi','IR','Record','Email']);
+foreach (['WhiteLed'=>5,'AutoTracking'=>10,'PTZ'=>15,'Volume'=>30,'Battery'=>120,'Storage'=>600] as $task=>$delay)
+    assert($poll('pollInterval',$task)===$delay);
+$load4=$poll('adjustPollLoad',[],800,false,100);
+assert($load4['next']===105);
+$load4=$poll('adjustPollLoad',$load4,850,false,105);
+assert($load4['next']===115);
+$load4=$poll('adjustPollLoad',$load4,0,true,115);
+assert($load4['next']===135);
+for ($i=1;$i<=8;$i++) {
+    $load4=$poll('adjustPollLoad',$load4,100,false,$load4['next']);
+    assert($load4['level']===2-intdiv($i,4));
+}
+$enable(['EnableApiIR','PowerLed','Volume','Wifi','Battery']);
+$scheduled->p['BatchSize']=5;
+assert(count($poll('apiGroups',$poll('buildApiPollingQueue'))[0])===5);
+$scheduled->p['BatchSize']=1;
+assert(count($poll('apiGroups',$poll('buildApiPollingQueue')))===5);
+$before4=count($calls);
+$queue=[$ledAnswers[2]];
+$duringRequest = static fn() => $scheduled->SetBuffer('PushQueue','busy');
+$poll('pollScheduled',$now4);
+assert(!$queue && count($calls)===$before4+1);
+$scheduled->SetBuffer('PushQueue','');
+// A transport outage stops the tick even if other tasks are ready.
+$poll('resetPollSchedule');
+$before4=count($calls);
+$queue=[false];
+$poll('pollScheduled',$now4);
+assert(!$queue && count($calls)===$before4+1);
+assert(json_decode($scheduled->GetBuffer('PollLoad'),true)['next']===$now4+10);
+$poll('pollScheduled',$now4+5);
+assert(count($calls)===$before4+1);
+$queue=[$ledAnswers[0],$node4('AudioCfg',['volume'=>32])];
+$poll('pollScheduled',$now4+10);
+assert(!$queue && count($calls)===$before4+3);
 foreach ([
     ['ManualRec','Rec','enable',0,1,true,'SetManualRec'],
     ['Volume','AudioCfg','volume',20,55,55,'SetAudioCfg'],
@@ -233,6 +519,24 @@ foreach (['Storage','Wifi','Battery','ChannelInfo','PushConfig'] as $key) assert
 assert(str_contains($values['Storage'],'75 %') && $values['Wifi']===3 && $values['Battery']===82);
 assert($v4->DiscoveryModels()[2]==='RLC-810A' && str_contains($values['ChannelInfo'],'3.x'));
 assert($values['PushConfig'] === true);
+// Direct cameras use the same automatic selection, regardless of the old checkbox.
+$directPoll = clone $v4;
+$directPoll->p['ExperimentalNvr'] = false;
+$directPoll->p['EventMode'] = 'poll';
+$directPoll->p['ShowSnapshots'] = false;
+foreach ([true,false] as $oldSetting) {
+    $directPoll->p['ApiSelection'] = json_encode([['option'=>'ExtendedEvents','active'=>$oldSetting]]);
+    $directPoll->SetBuffer('EventsRetry','');
+    $queue = [$eventOn];
+    $directPoll->Polling();
+    assert(!$queue && end($calls)[0]['cmd']==='GetEvents');
+    $queue = [['code'=>0,'value'=>['md'=>['alarm_state'=>0]]],$on];
+    $directPoll->Polling();
+    assert(!$queue && end($calls)[0]['cmd']==='GetAiState');
+    $queue = [['code'=>0,'value'=>['ai'=>$on['value']]],['code'=>0,'value'=>['state'=>1]]];
+    $directPoll->Polling();
+    assert(!$queue && end($calls)[0]['cmd']==='GetMdState' && $directPoll->GetBuffer('Detection_POLLING_Bewegung')==='1');
+}
 $v4->p['ShowVisitorElements']=true;
 $v4->p['ShowSnapshots']=false;
 $v4->p['EventMode']='poll';
@@ -259,8 +563,16 @@ $v4->p['ShowVisitorElements']=false;
 $v4->p['ShowArchives']=false;
 $v4->p['ShowSnapshots']=false;
 $v4->p['ExperimentalNvr']=false;
+$queue=[['code'=>0,'value'=>['DevInfo'=>['model'=>'E Series E540']]]];
+$invoke4('apiGetDevInfoCached',true);
+assert(!$invoke4('showManualVisitorOption') && !$v4->fields['ShowVisitorElements']['visible']);
+assert(!$invoke4('visitorEnabled'));
+$v4->p['ShowVisitorElements']=true;
+assert(!$invoke4('showManualVisitorOption') && $invoke4('visitorEnabled'));
+$v4->p['ShowVisitorElements']=false;
 $queue=[['code'=>0,'value'=>['DevInfo'=>['model'=>'Reolink Video Doorbell WiFi']]]];
 $invoke4('apiGetDevInfoCached',true);
+assert(!$invoke4('showManualVisitorOption') && isset($v4->registered['Push_Besucher']));
 assert($invoke4('visitorEnabled') && isset($v4->registered['Besucher']) && $values['Push_Besucher']);
 $v4->RequestAction('Push_Besucher',false);
 $invoke4('detectDoorbell','Reolink Video Doorbell PoE');
@@ -271,7 +583,18 @@ $queue=[['code'=>0,'value'=>['status'=>[['channel'=>2,'online'=>1,'typeInfo'=>'V
 $invoke4('readNvrChannels');
 assert($invoke4('visitorEnabled') && !$values['Push_Besucher']);
 $v4->p['Channel']=3;
-assert(!$invoke4('visitorEnabled'));
+assert(!$invoke4('visitorEnabled') && $invoke4('showManualVisitorOption'));
+$hint = ['ip'=>$v4->p['CameraIP'],'model'=>'RLN8-410','channel'=>null];
+$v4->p['DiscoveryInfo']=json_encode($hint);
+assert($invoke4('showManualVisitorOption'));
+$hint['channel']=3;
+foreach (['IPC','–','UNKNOWN','RLC-810A'] as $model) {
+    $hint['model']=$model;
+    $v4->p['DiscoveryInfo']=json_encode($hint);
+    assert($invoke4('showManualVisitorOption') === ($model !== 'RLC-810A'));
+}
+$v4->p['DiscoveryInfo']='';
+assert(!$values['Push_Besucher'] && isset($v4->registered['Besucher'],$v4->registered['Push_Besucher']));
 $v4->RequestAction('PreviewEvents','tcp');
 assert(!isset($v4->fields['ShowTestElements']));
 $v4->p['ExperimentalNvr']=false;

@@ -15,9 +15,8 @@ trait ReolinkExtras
         'EnableApiAutoTracking'=>['Auto-Tracking','Objekten automatisch folgen','Verfolgung und verfügbare Objektarten bei kompatiblen Kameras.'],
         'EnableApiPTZ'=>['PTZ und Zoom','Kamera bewegen und ausrichten','Schwenken, Neigen, Zoom und gespeicherte Positionen der Kamera.'],
         'EnableFirmwareVariables'=>['Firmware','Versionsinformationen anzeigen','Bei einem NVR beziehen sich diese Angaben auf den Rekorder.'],
-        'LedProgram'=>['Lichtprogramme','Weitere Scheinwerfermodi','Zeigt nur ausdrücklich gemeldete Betriebsarten. Der bisherige LED-Schalter bleibt erhalten.'],
+        'LedProgram'=>['Lichtprogramme','Weitere Scheinwerfermodi','Ohne Modusliste ist das aktuelle Lichtprogramm nur lesbar. Der bisherige LED-Schalter bleibt erhalten.'],
         'PushConfig'=>['Push-Status','App-Push am Gerät prüfen','Liest den geräteweiten Push-Status. Ändert weder Benachrichtigungen noch den Ereignisempfang.'],
-        'ExtendedEvents'=>['Ereignisse','Bewegung, KI und Klingel abfragen','Verwendet GetEvents im Polling und als TCP-Rückfall. Bei fehlender Unterstützung bleibt GetAiState verfügbar.'],
         'ManualRec'=>['Manuelle Aufnahme','Auf Kamera oder NVR aufnehmen','Startet eine Aufnahme für bis zu zehn Minuten. Benötigt Gerätespeicher. Kein Video wird auf Symcon gespeichert.'],
         'Volume'=>['Lautsprecher','Lautstärke einstellen','Ändert die Kameralautstärke über die lokale HTTP-API, sofern unterstützt.'],
         'RecordAudio'=>['Tonaufnahme','Ton im Kamerastream','Schaltet die Audiospur des Encoders. Das kann auch Aufnahmen betreffen.'],
@@ -80,39 +79,112 @@ trait ReolinkExtras
         return str_starts_with($key, 'Enable') && $this->usesLegacyApiDefaults() && $this->ReadPropertyBoolean($key);
     }
 
-    private function selectionForm(): array
+    private function selectionColumns(bool $technical): array
     {
-        $rows = [];
-        $matrix = $this->apiFeatureList()['values'];
-        $seen = json_decode($this->GetBuffer('ExtraSeen'), true) ?: [];
-        foreach (self::OPTIONS as $key=>[$name,$summary]) {
-            if ($key === 'ChannelInfo' && !$this->ReadPropertyBoolean('ExperimentalNvr')) continue;
-            if ($key === 'ExtendedEvents' && $this->ReadPropertyBoolean('ExperimentalNvr')) continue;
-            $active = $this->selected($key);
-            $status = isset($seen[$key]) ? ($seen[$key] ? 'Bestätigt' : 'Offen') : '–';
-            foreach (array_values(self::API_DEFS) as $index=>$def) {
-                if ($def['prop'] === $key) { $status = $matrix[$index]['supported']; break; }
-            }
-            if ($key === 'EnableApiPTZ') $status = $matrix[count(self::API_DEFS)]['supported'];
-            $rows[] = ['option'=>$key,'active'=>$active,'feature'=>$name,'summary'=>$summary,'status'=>$status];
+        $columns = [
+            ['name'=>'option','caption'=>'ID','width'=>'0px','visible'=>false,'save'=>true],
+            ['name'=>'active','caption'=>'Aktiv','width'=>'65px','edit'=>['type'=>'CheckBox'],'save'=>true],
+            ['name'=>'feature','caption'=>'Funktion','width'=>'200px','save'=>false,
+                'onClick'=>'IPS_RequestAction($id, "ApiHelp", $ApiSelection["option"]);'],
+            ['name'=>'summary','caption'=>'Beschreibung','width'=>'auto','save'=>false],
+            ['name'=>'status','caption'=>'Erkennung','width'=>'195px','save'=>false]
+        ];
+        foreach (['version'=>['Variante',145], 'readCmd'=>['Lesen',240],
+            'writeCmd'=>['Schreiben',310], 'interval'=>['Zielintervall',120]] as $key=>[$label,$width]) {
+            $columns[] = ['name'=>$key,'caption'=>$label,'width'=>$width.'px','visible'=>$technical,'save'=>false];
         }
-        return ['type'=>'List','name'=>'ApiSelection','rowCount'=>10,'add'=>false,'delete'=>false,
-            'loadValuesFromConfiguration'=>false,
-            'onSelectionChanged'=>'IPS_RequestAction($id, "ApiHelp", $ApiSelection["option"]);',
-            'columns'=>[
-                ['name'=>'option','caption'=>'ID','width'=>'0px','visible'=>false,'save'=>true],
-                ['name'=>'active','caption'=>'Aktiv','width'=>'65px','edit'=>['type'=>'CheckBox'],'save'=>true],
-                ['name'=>'feature','caption'=>'Funktion','width'=>'175px','save'=>false],
-                ['name'=>'summary','caption'=>'Beschreibung','width'=>'auto','save'=>false],
-                ['name'=>'status','caption'=>'Erkennung','width'=>'115px','save'=>false]
-            ], 'values'=>$rows];
+        return $columns;
     }
 
-    private function extraCommands(string $key): string
+    private function selectionForm(): array
     {
-        if ($key === 'ExtendedEvents') return 'GetEvents / GetAiState';
-        if (isset(self::EXTRA[$key])) return implode(' / ', array_filter([self::EXTRA[$key][0],self::EXTRA[$key][3]]));
-        return '';
+        $rows = $this->selectionRows();
+        foreach ($rows as $key=>$_) unset($rows[$key]['details']);
+        return ['type'=>'List','name'=>'ApiSelection','rowCount'=>10,'add'=>false,'delete'=>false,
+            'loadValuesFromConfiguration'=>false,
+            'columns'=>$this->selectionColumns(false), 'values'=>array_values($rows)];
+    }
+
+    private function selectionRows(): array
+    {
+        $ability = $this->apiGetAbilityCached(true);
+        $seen = json_decode($this->ReadAttributeString('ApiCache'), true) ?: [];
+        $extra = json_decode($this->ReadAttributeString('ExtraSeen'), true) ?: [];
+        $errors = json_decode($this->ReadAttributeString('FeatureErrors'), true) ?: [];
+        $nvr = $this->ReadPropertyBoolean('ExperimentalNvr');
+        $parts = [];
+        foreach ($this->featureDefinitions() as $domain=>$def) {
+            $key = $def['prop'] ?? 'EnableApiPTZ';
+            $versioned = !empty($def['versioned']);
+            $version = $versioned ? $this->apiVersionGet($domain) : null;
+            $variant = $versioned ? match ($version) {
+                'v20'=>'V20', 'legacy'=>'Legacy', default=>'Unbestimmt'
+            } : 'Standard';
+            $read = $this->resolveApiCommand($def, 'get', $version);
+            $write = $this->resolveApiCommand($def, 'set', $version);
+            $confirmed = $versioned ? $version !== null : ($seen[$read] ?? 0) > time()-86400;
+            $reported = $this->apiAbilitySupportsDomain($domain === 'presets' ? 'ptz' : $domain, $ability);
+            $status = $confirmed ? 'Bestätigt' : ($reported ? 'Gemeldet' : 'Noch nicht geprüft');
+            if ($read && isset($errors[$read])) $status = $errors[$read];
+            if (!$read && isset($errors[$def['getV20']], $errors[$def['getLegacy']])) {
+                $status = $errors[$def['getV20']] === 'Nicht unterstützt' && $errors[$def['getLegacy']] === 'Nicht unterstützt'
+                    ? 'Nicht unterstützt' : 'Abfrage fehlgeschlagen';
+            }
+            if (!$confirmed && in_array($domain,['presets','zoom'],true)) {
+                $cap = $domain === 'zoom' ? 'ptzCtrl' : 'ptzPreset';
+                if (in_array($ability['abilityChn'][$this->channel()][$cap]['ver'] ?? null,[0,'0'],true)) $status = 'Nicht unterstützt';
+            }
+            if ($this->definitionBlocked($def)) $status = 'Nicht unterstützt';
+            $parts[$key][] = [$variant,$read,$write,$status,$def['label']];
+        }
+        foreach (self::EXTRA as $key=>[$cmd,,,$write]) {
+            $variant = 'Standard';
+            if ($key === 'PushConfig' && $this->usePushFallback() && $this->ReadAttributeString('PushCfgSource') !== '') {
+                $cmd = 'GetPushV20';
+                $variant = 'V20 (Ersatz)';
+                $extra[$key] = $this->ReadAttributeString('PushCfgSource') === 'GetPushV20';
+            }
+            $status = $errors[$cmd] ?? (isset($extra[$key])
+                ? ($extra[$key] ? 'Bestätigt' : 'Daten fehlen') : 'Noch nicht geprüft');
+            if ($key === 'LedProgram' && $status === 'Bestätigt' && $this->ReadAttributeString('LedReadOnly') === '1') {
+                $status = 'Nur lesbar';
+                $write = null;
+            }
+            if ($this->readBlocked($this->extraRequest($key))) $status = 'Nicht unterstützt';
+            $parts[$key][] = [$variant,$cmd,$write,$status,self::OPTIONS[$key][0]];
+        }
+        $parts['EnableFirmwareVariables'][] = ['Standard','GetDevInfo',null,
+            $errors['GetDevInfo'] ?? (($seen['GetDevInfo'] ?? 0) > time()-86400 ? 'Bestätigt' : 'Noch nicht geprüft'),'Geräteinfo'];
+        $parts['LocalVideo'][] = ['Lokal','Stream / Snap',null,'Lokale Funktion','Video'];
+        $intervals = [];
+        foreach (self::API_POLL_MAP as $task=>$cfg) $intervals[$cfg['property']] = $this->pollInterval($task).' s';
+        $rows = [];
+        foreach (self::OPTIONS as $key=>[$name,$summary]) {
+            if ($key === 'ChannelInfo' && !$nvr) continue;
+            $entries = $parts[$key];
+            $states = array_unique(array_column($entries,3));
+            $status = count($states) === 1 ? reset($states)
+                : (in_array('Bestätigt',$states,true) ? 'Teilweise bestätigt'
+                : (in_array('Gemeldet',$states,true) ? 'Gemeldet' : 'Teilweise geprüft'));
+            $join = static fn(int $index) => implode(' / ',array_unique(array_filter(array_column($entries,$index)))) ?: '–';
+            $details = [];
+            foreach ($entries as [, $read, $write, $state, $label]) {
+                $details[] = implode(' · ',array_filter([$label,$state,$read,$write]));
+            }
+            $write = $join(2);
+            if ($key === 'EnableApiPTZ') $write .= ' / PtzCtrl';
+            if ($key === 'EnableApiSiren') $write = ($write === '–' ? '' : $write.' / ') . 'AudioAlarmPlay';
+            $interval = match ($key) {
+                'EnableFirmwareVariables'=>'10 min / 24 h',
+                'LocalVideo'=>'Bei Bedarf',
+                default=>$intervals[$key] ?? $this->pollInterval($key).' s'
+            };
+            $active = $this->selected($key);
+            $rows[$key] = ['option'=>$key,'active'=>$active,'feature'=>$name,'summary'=>$summary,'status'=>$status,
+                'version'=>$join(0),'readCmd'=>$join(1),'writeCmd'=>$write,'interval'=>$active && $status !== 'Nicht unterstützt' ? $interval : '–',
+                'details'=>implode(' | ',$details)];
+        }
+        return $rows;
     }
 
     private function restartForm(): array
@@ -225,7 +297,7 @@ trait ReolinkExtras
                 $this->LogMessage($state['message'], $timeout ? KL_WARNING : KL_MESSAGE);
                 $this->dbg('REBOOT',$state['message']);
                 if (!$timeout) $this->SetValueIfChanged('KameraOnline', true);
-                $this->SetBuffer('ApiRoundStart', '');
+                $this->resetPollSchedule();
                 $this->SetBuffer('PushStart', (string)microtime(true));
             }
         }
@@ -304,10 +376,7 @@ trait ReolinkExtras
 
     private function configureExtras(array $disabled): void
     {
-        $this->SetBuffer('ApiRoundStart','');
-        $this->SetBuffer('NextRoundReport','');
-        $this->SetBuffer('ExtraDue','{}');
-        $this->SetBuffer('ExtraSeen','{}');
+        $this->resetPollSchedule();
         $this->SetBuffer('EventsRetry','0');
         $this->SetBuffer('ChannelDetails','');
         foreach (self::EXTRA as $key=>$def) {
@@ -382,27 +451,6 @@ trait ReolinkExtras
     }
 
     // Share the five-second API timer and its lock. At most one optional read per tick.
-    private function refreshExtras(): void
-    {
-        $due = json_decode($this->GetBuffer('ExtraDue'),true) ?: [];
-        $next = [];
-        foreach (self::EXTRA as $key=>$def) {
-            if ($this->selected($key) && ($due[$key] ?? 0) <= time()) $next[$key] = $due[$key] ?? 0;
-        }
-        if (!$next) return;
-        asort($next);
-        $key = array_key_first($next);
-        $ok = $this->readExtra($key) !== null;
-        $interval = match ($key) {
-            'Storage','ChannelInfo'=>600, 'Wifi','Battery'=>120, 'ManualRec'=>10, default=>30
-        };
-        $due[$key] = time() + ($ok ? $interval : 300);
-        $this->SetBuffer('ExtraDue', json_encode($due));
-        $seen = json_decode($this->GetBuffer('ExtraSeen'),true) ?: [];
-        $seen[$key] = $ok;
-        $this->SetBuffer('ExtraSeen',json_encode($seen));
-    }
-
     private function storageSummary(array $drives): ?string
     {
         if (isset($drives['capacity'])) $drives = [$drives];
@@ -434,7 +482,7 @@ trait ReolinkExtras
             return $parts ? implode(' · ',$parts) : null;
         }
         $raw = $node[$field] ?? null;
-        if ($type === 'program') return is_numeric($raw) && isset(self::ENUMS['program'][(int)$raw]) ? (int)$raw : null;
+        if ($type === 'program') return $this->ledMode($raw);
         if (isset(self::ENUMS[$type])) {
             $index = array_search($raw, array_keys(self::ENUMS[$type]), true);
             return $index === false ? null : $index;
@@ -450,24 +498,106 @@ trait ReolinkExtras
         };
     }
 
-    private function readExtra(string $key): ?array
+    private function ledMode(mixed $value): ?int
     {
-        [$cmd,$nodeName,,$write,$type] = self::EXTRA[$key];
+        if (!is_int($value) && !(is_string($value) && preg_match('/^[0-9]$/D', $value))) return null;
+        return isset(self::ENUMS['program'][(int)$value]) ? (int)$value : null;
+    }
+
+    private function ledModes(mixed $range): array
+    {
+        if (!is_array($range)) return [];
+        if (isset($range['min'], $range['max']) && is_int($range['min']) && is_int($range['max'])
+            && $range['min'] >= 0 && $range['max'] <= 5 && $range['max'] >= $range['min']
+            && ($range['step'] ?? 1) === 1) {
+            $range = range($range['min'], $range['max']);
+        }
+        if (!array_is_list($range)) return [];
+        $modes = [];
+        foreach ($range as $raw) {
+            $mode = $this->ledMode($raw);
+            if ($mode !== null) $modes[$mode] = true;
+        }
+        return array_keys(array_intersect_key(self::ENUMS['program'], $modes));
+    }
+
+    private function usePushFallback(): bool
+    {
+        return !$this->ReadPropertyBoolean('ExperimentalNvr')
+            && ($this->commandBlocked('GetPushCfg') || (int)$this->ReadAttributeString('PushCfgRetry') > time())
+            && !$this->commandBlocked('GetPushV20')
+            && (!$this->selected('EnableApiPush') || $this->apiVersionGet('push') === 'v20');
+    }
+
+    private function extraRequest(string $key): array
+    {
+        if ($key === 'PushConfig' && $this->usePushFallback()) {
+            return ['cmd'=>'GetPushV20','action'=>0,'param'=>['channel'=>$this->channel()]];
+        }
+        $cmd = self::EXTRA[$key][0];
         $host = in_array($key,['Storage','Wifi','PushConfig'],true);
         $param = $host ? (object)[] : ['channel'=>$this->channel()];
-        $result = $this->apiCall([['cmd'=>$cmd,'action'=>in_array($key,['PowerLed','LedProgram'],true) ? 1 : 0,'param'=>$param]],'EXTRA',true);
+        return ['cmd'=>$cmd,'action'=>in_array($key,['PowerLed','LedProgram'],true) ? 1 : 0,'param'=>$param];
+    }
+
+    private function readExtra(string $key, ?array $result = null): ?array
+    {
+        [, $nodeName, , $write] = self::EXTRA[$key];
+        $host = in_array($key,['Storage','Wifi','PushConfig'],true);
+        $ownRead = $result === null;
+        $result ??= $this->apiCall([$this->extraRequest($key)],'EXTRA',true);
         $data = $result[0]['value'] ?? null;
         $node = $nodeName === '' ? $data : ($data[$nodeName] ?? null);
+        if ($key === 'PushConfig') {
+            $cmd = $result[0]['cmd'] ?? ($this->usePushFallback() ? 'GetPushV20' : 'GetPushCfg');
+            if ($cmd === 'GetPushV20' && $this->usePushFallback()) {
+                // Never use scheduleEnable or a channel schedule as the device switch.
+                $node = $data['Push'] ?? null;
+            } elseif ($cmd !== 'GetPushCfg') {
+                return null;
+            } elseif (is_array($data) && !array_key_exists('PushCfg',$data)) {
+                $node = $data['pushCfg'] ?? null;
+                if ($node === null && !array_key_exists('channel',$data) && array_key_exists('enable',$data)) {
+                    $node = ['enable'=>$data['enable']];
+                }
+            }
+            $lastSource = $this->ReadAttributeString('PushCfgSource');
+            if (!is_array($node) || !in_array($node['enable'] ?? null,[0,1,'0','1',false,true],true)) {
+                $this->storeFeatureResult('PushCfgSource', $cmd === 'GetPushV20' ? 'missing' : '');
+                if ($cmd === 'GetPushCfg' && !$this->ReadPropertyBoolean('ExperimentalNvr') && isset($result[0])) {
+                    $this->storeFeatureResult('PushCfgRetry', (string)(time()+300));
+                }
+                $this->debugState('API','push-field',"$cmd – geräteweiter Push-Schalter fehlt");
+                return null;
+            }
+            if ($cmd === 'GetPushV20') {
+                if ($lastSource !== $cmd) $this->dbg('API','Push-Status – V20-Rückfall erfolgreich · GetPushV20 liefert den Hauptschalter');
+                $this->storeFeatureResult('PushCfgSource', $cmd);
+            } else {
+                $this->storeFeatureResult('PushCfgSource','');
+                $this->storeFeatureResult('PushCfgRetry','');
+            }
+            $node = ['enable'=>$node['enable']];
+        }
         if (!is_array($node)) return null;
         if ($write && $this->ReadPropertyBoolean('ExperimentalNvr') && !isset($node['channel']) && !isset($data['channel'])) return null;
         if (!$host && isset($node['channel']) && !in_array($node['channel'],[$this->channel(),(string)$this->channel()],true)) return null;
         $modes = [];
         if ($key === 'LedProgram') {
-            $modes = $result[0]['range']['WhiteLed']['mode'] ?? [];
-            if (!is_array($modes) || !array_is_list($modes)) return null;
-            $modes = array_values(array_intersect(array_keys(self::ENUMS['program']),array_filter($modes,'is_int')));
-            if (!in_array($node['mode'] ?? null,$modes,true)) return null;
+            if ($ownRead && $this->selected('EnableApiWhiteLed')) $this->apiUpdateMappedFeature('whiteLed', 'LED', $node);
+            $mode = $this->ledMode($node['mode'] ?? null);
+            $range = $result[0]['range'] ?? [];
+            $modes = $this->ledModes($range['WhiteLed']['mode'] ?? $range['mode'] ?? null);
+            if (count($modes) < 2 || !in_array($mode,$modes,true)) $modes = [];
             $node['_supported'] = $modes;
+            $this->storeFeatureResult('LedReadOnly', $modes ? '' : '1');
+            if (!$modes) {
+                if ($mode === null && ($id = @$this->GetIDForIdent($key)) && IPS_GetVariable($id)['VariableAction'] === $this->InstanceID) {
+                    $this->DisableAction($key);
+                }
+                $this->debugState('API','led-modes',$mode === null ? 'GetWhiteLed – gültiger Modus fehlt'
+                    : 'GetWhiteLed – Modus lesbar, keine passende Modusliste');
+            }
         }
         $value = $this->extraValue($key,$node);
         if ($value === null) return null;
@@ -478,9 +608,10 @@ trait ReolinkExtras
         }
         // A response from an earlier selection must never recreate a removed variable.
         if (!$this->selected($key) || !@$this->GetIDForIdent($key)) return null;
-        if ($key === 'LedProgram') $this->registerExtraVariable($key, $modes);
+        if ($key === 'LedProgram') $this->registerExtraVariable($key, $modes ?: [$value]);
         if ($write !== null) {
-            $canWrite = $key !== 'Guard' || ($node['bexistPos'] ?? 0) == 1;
+            $canWrite = ($key !== 'Guard' || ($node['bexistPos'] ?? 0) == 1)
+                && ($key !== 'LedProgram' || count($modes) > 1);
             $enabled = IPS_GetVariable($this->GetIDForIdent($key))['VariableAction'] === $this->InstanceID;
             if ($canWrite && !$enabled) $this->EnableAction($key);
             if (!$canWrite && $enabled) $this->DisableAction($key);
@@ -526,40 +657,5 @@ trait ReolinkExtras
         } finally {
             IPS_SemaphoreLeave($lock);
         }
-    }
-
-    private function extendedEvents(bool &$hasMotion, bool &$hasVisitor): ?array
-    {
-        $nvr = $this->ReadPropertyBoolean('ExperimentalNvr');
-        if ((!$nvr && !$this->selected('ExtendedEvents')) || time() < (int)$this->GetBuffer('EventsRetry')) return null;
-        $response = $this->apiCall([['cmd'=>'GetEvents','action'=>0,'param'=>['channel'=>$this->channel()]]],'POLLING',true);
-        $data = $response[0]['value'] ?? null;
-        $ai = is_array($data['ai'] ?? null) ? $data['ai'] : [];
-        $valid = false;
-        foreach (['people','vehicle','dog_cat','other'] as $key) {
-            if (in_array($ai[$key]['alarm_state'] ?? null,[0,1,'0','1',false,true],true)
-                && ($ai[$key]['support'] ?? 1) == 1) $valid = true;
-            else unset($ai[$key]);
-        }
-        if (!isset($data['md']['alarm_state']) && !isset($data['visitor']['alarm_state']) && !$valid) {
-            $this->SetBuffer('EventsRetry',(string)(time()+600));
-            $this->debugState('POLLING','events','GetEvents nicht verfügbar. GetAiState wird verwendet.');
-            return null;
-        }
-        $motion = ($data['md']['support'] ?? 1) == 1 ? ($data['md']['alarm_state'] ?? null) : null;
-        if (!$nvr) $motion ??= $ai['other']['alarm_state'] ?? null;
-        $hasMotion = in_array($motion,[0,1,'0','1',false,true],true);
-        if ($hasMotion) $this->updateDetectionState('motion',(int)$motion,'POLLING');
-        $visitor = $data['visitor']['alarm_state'] ?? null;
-        if ($this->visitorEnabled() && ($data['visitor']['support'] ?? 1) == 1
-            && in_array($visitor,[0,1,'0','1',false,true],true)) {
-            $hasVisitor = true;
-            $switch = @$this->GetIDForIdent('Push_Besucher');
-            if (!$switch || GetValue($switch)) $this->updateDetectionState('visitor',(int)$visitor,'POLLING');
-        }
-        $seen = json_decode($this->GetBuffer('ExtraSeen'),true) ?: [];
-        $seen['ExtendedEvents'] = true;
-        $this->SetBuffer('ExtraSeen',json_encode($seen));
-        return $valid && (!$nvr || isset($ai['people']) || isset($ai['vehicle']) || isset($ai['dog_cat'])) ? $ai : null;
     }
 }

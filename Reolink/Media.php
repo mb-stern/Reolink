@@ -2,9 +2,77 @@
 
 trait ReolinkMedia
 {
+    private const PUSH_IMAGES = ['Person'=>1, 'Fahrzeug'=>2, 'Tier'=>4, 'Bewegung'=>8, 'Besucher'=>16];
+
+    private const SNAPSHOT_TYPES = [
+        'Person'=>'Personen', 'Tier'=>'Tiere', 'Fahrzeug'=>'Fahrzeuge', 'Bewegung'=>'Allgemeine Bewegung'
+    ];
+
+    private function snapshotEnabled(string $ident): bool
+    {
+        return $this->ReadPropertyBoolean('ShowSnapshots')
+            && (!isset(self::SNAPSHOT_TYPES[$ident]) || $this->ReadPropertyBoolean('Capture' . $ident));
+    }
+
+    private function snapshotOptions(): array
+    {
+        $items = [];
+        foreach (self::SNAPSHOT_TYPES as $ident => $caption) {
+            $items[] = ['type'=>'CheckBox','name'=>'Capture' . $ident,'caption'=>$caption];
+        }
+        return ['type'=>'RowLayout','name'=>'SnapshotTypes','visible'=>$this->ReadPropertyBoolean('ShowSnapshots'),
+            'items'=>$items];
+    }
+
+    private function startPushSnapshot(int $mask): void
+    {
+        $id = (int)$this->InstanceID;
+        $this->SetBuffer('PushPriorityUntil', (string)(microtime(true) + 2));
+        $this->dbg('SNAPSHOT', 'TCP-Push – Bildabruf gestartet');
+        // Only numeric arguments. Do not block the socket or subsequent alarms on camera HTTP.
+        if (!IPS_RunScriptText("if (IPS_InstanceExists($id)) REOCAM_PushSnapshot($id, $mask);")) {
+            $this->PushSnapshot($mask);
+        }
+    }
+
+    public function PushSnapshot(int $mask): void
+    {
+        if (!$this->isActive() || !$this->UsesTcpPush() || $this->restartPending()
+            || !$this->ReadPropertyBoolean('ShowSnapshots')) return;
+        $start = microtime(true);
+        $image = null;
+        $saved = [];
+        foreach (self::PUSH_IMAGES as $ident => $bit) {
+            if (!($mask & $bit) || !$this->snapshotEnabled($ident) || ($ident === 'Besucher' && !$this->visitorEnabled())) continue;
+            $id = @$this->GetIDForIdent($ident);
+            if (!$id) continue;
+            $attr = 'LastSnapshot' . $ident;
+            $cooldown = $this->ReadPropertyInteger('SnapshotCooldown');
+            if (time() - $this->ReadAttributeInteger($attr) < $cooldown) continue;
+            // One frame for all detections in the same alarm. Only serialize media writes.
+            $image ??= $this->fetchSnapshot();
+            if ($image === null) return;
+            $lock = 'REOCAM_' . $this->InstanceID . '_Snapshot_' . $ident;
+            if (!IPS_SemaphoreEnter($lock, 10000)) {
+                $this->dbg('SNAPSHOT', "$ident – Medienobjekt weiter belegt");
+                continue;
+            }
+            try {
+                if (time() - $this->ReadAttributeInteger($attr) < $cooldown) continue;
+                $this->storeSnapshot($ident, IPS_GetObject($id)['ObjectPosition'] + 1, $image);
+                $this->WriteAttributeInteger($attr, time());
+                $saved[] = $ident;
+            } finally {
+                IPS_SemaphoreLeave($lock);
+            }
+        }
+        if ($saved) $this->dbg('SNAPSHOT', sprintf('TCP-Push – %s gespeichert in %.0f ms',
+            implode(', ', $saved), (microtime(true) - $start) * 1000));
+    }
+
     private function CreateSnapshotAtPosition(string $booleanIdent, int $position): void
     {
-        if (!$this->ReadPropertyBoolean('ShowSnapshots')) return;
+        if (!$this->snapshotEnabled($booleanIdent)) return;
         if ($booleanIdent === 'Test' && !$this->ReadPropertyBoolean('ShowTestElements')) return;
         if ($booleanIdent === 'Besucher' && !$this->visitorEnabled()) return;
         $lock = 'REOCAM_' . $this->InstanceID . '_Snapshot_' . $booleanIdent;
@@ -64,6 +132,7 @@ trait ReolinkMedia
     private function CreateOrUpdateArchives()
     {
         foreach (["Person","Tier","Fahrzeug","Bewegung","Besucher","Test"] as $cat) {
+            if (isset(self::SNAPSHOT_TYPES[$cat]) && !$this->ReadPropertyBoolean('Capture' . $cat)) continue;
             if ($cat === 'Test' && !$this->ReadPropertyBoolean('ShowTestElements')) continue;
             if ($cat === 'Besucher' && !$this->visitorEnabled()) continue;
             $this->CreateOrGetArchiveCategory($cat);
@@ -189,6 +258,30 @@ trait ReolinkMedia
     }
 
     private function fetchSnapshot(bool $video = false): ?string
+    {
+        if ($video) return $this->requestSnapshot(true);
+        // Several alarms may fetch images concurrently. Expire abandoned markers.
+        $key = bin2hex(random_bytes(8));
+        $this->markSnapshot($key, true);
+        try {
+            return $this->requestSnapshot(false);
+        } finally {
+            $this->markSnapshot($key, false);
+        }
+    }
+
+    private function markSnapshot(string $key, bool $active): void
+    {
+        $this->pushBufferLock(function () use ($key, $active) {
+            $workers = json_decode($this->GetBuffer('SnapshotWorkers'), true) ?: [];
+            $workers = array_filter($workers, static fn($until) => $until > time());
+            if ($active) $workers[$key] = time() + 30;
+            else unset($workers[$key]);
+            $this->SetBuffer('SnapshotWorkers', json_encode($workers));
+        });
+    }
+
+    private function requestSnapshot(bool $video): ?string
     {
         $legacy = $this->ReadPropertyBoolean('LegacySnapshot');
         $compact = $video && $this->GetBuffer('VideoNativeSize') === '1';
