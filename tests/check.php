@@ -105,9 +105,10 @@ function IPS_SetProperty($id,$key,$value) {
     return true;
 }
 function IPS_ApplyChanges($id) {
-    global $createdIO,$applyCount;
+    global $createdIO,$applyCount,$onSocketApply;
     $applyCount = ($applyCount ?? 0) + 1;
     assert($id === 99902 && $createdIO === ['Host'=>'camera.local','Port'=>9000,'Open'=>true]);
+    if (isset($onSocketApply)) $onSocketApply();
     return true;
 }
 function IPS_ConnectInstance($id,$parent) {

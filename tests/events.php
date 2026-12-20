@@ -37,8 +37,10 @@ foreach ([[],[99902,99903]] as $sockets) {
     }
 }
 $sockets = [];
+$initialApplies = $applyCount ?? 0;
 $receiver->SetBuffer('PortCheck', json_encode(['host'=>'camera.local','ts'=>time(),'open'=>true]));
 $receiver->Maintain();
+assert($applyCount === $initialApplies + 1);
 assert($createdIO === ['Host'=>'camera.local','Port'=>9000,'Open'=>true]);
 assert($socketName === 'Reolink · NVR · camera.local');
 $directCamera = clone $receiver;
@@ -113,7 +115,9 @@ $secondChannel->InstanceID = 99901;
 $secondChannel->Create();
 $secondChannel->p = array_replace($upgrade->p,['Channel'=>1]);
 $setup->invoke($secondChannel);
+$beforeSibling = $applyCount;
 $secondChannel->Maintain();
+assert($applyCount === $beforeSibling);
 assert(!$secondChannel->sent && $secondChannel->GetBuffer('Receiver') === '12345');
 $secondChannel->Polling();
 assert(count($calls) === $beforeConnect && str_contains($secondChannel->GetBuffer('PushStatus'),'bestätigt'));
@@ -387,4 +391,51 @@ assert(str_contains($log,'FALLBACK | NVR-Kanal 03'));
 foreach ([1,31,33,93,580] as $id) assert(str_contains($log,"TCP | Empfangen · ID $id ·"));
 assert(str_contains($log,'Anmeldung abgelehnt – Reolink-Code 401'));
 assert(!str_contains($log,'test123') && !str_contains($log,'private'));
+// Reload loses the session key while the native parent stays connected.
+$reload = static function () use ($receiver,$setup) {
+    (new ReflectionMethod($receiver,'resetSession'))->invoke($receiver);
+    $setup->invoke($receiver);
+};
+$prior = count($calls);
+$before = $applyCount;
+$sentBefore = count($receiver->sent);
+$reload();
+assert($applyCount === $before);
+$onSocketApply = static function () use ($receiver,$sentBefore) {
+    assert(count($receiver->sent) === $sentBefore && $receiver->GetBuffer('Phase') === '');
+};
+$receiver->Maintain();
+unset($onSocketApply);
+assert($applyCount === $before + 1 && count($receiver->sent) === $sentBefore + 1);
+assert($receiver->GetBuffer('Phase') === 'challenge');
+$deliver($challenge . $frame(1) . $frame(31));
+$receiver->Maintain();
+$receiver->Polling();
+assert($receiver->GetBuffer('Phase')==='listen' && $applyCount === $before + 1);
+assert(!$receiver->GetBuffer('PushFallback') && count($calls)===$prior);
+// A temporarily disconnected parent must not receive a challenge or start a timeout.
+$reload();
+$onSocketApply = static function () use (&$connected) { $connected = false; };
+$sentBefore = count($receiver->sent);
+$receiver->Maintain();
+unset($onSocketApply);
+assert(count($receiver->sent)===$sentBefore && $receiver->GetBuffer('Phase')==='');
+$connected = true;
+$receiver->Maintain();
+assert($applyCount === $before + 2 && $receiver->GetBuffer('Phase')==='challenge');
+$deliver($challenge . $frame(1) . $frame(31));
+assert($receiver->GetBuffer('Phase')==='listen');
+// Never commit a pending user edit or interrupt a different module.
+foreach (['pendingIO','foreignIO'] as $flag) {
+    $$flag = true;
+    $reload();
+    $receiver->Maintain();
+    $$flag = false;
+    assert($applyCount === $before + 2 && $receiver->GetBuffer('Phase')==='challenge');
+}
+$connected = false;
+$reload();
+$connected = true;
+$receiver->Maintain();
+assert($applyCount === $before + 2 && $receiver->GetBuffer('Phase')==='challenge');
 echo "TCP push protocol checks passed\n";

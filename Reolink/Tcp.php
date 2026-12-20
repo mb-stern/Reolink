@@ -108,6 +108,7 @@ trait ReolinkTcp
                 $ready = false;
             }
             if (!$ready) {
+                $this->SetBuffer('StartupSocket', '');
                 $this->debugState('TCP', 'socket', 'Client Socket nicht verbunden oder Adresse bzw. Port unpassend');
                 $this->SetBuffer('Receiver', '');
                 if ($this->GetBuffer('Phase') !== '') $this->resetSession();
@@ -119,6 +120,8 @@ trait ReolinkTcp
             $this->displayRetry(false);
             $socket = IPS_GetInstance($this->InstanceID)['ConnectionID'];
             $owner = $this->socketOwner();
+            $reused = (int)$this->GetBuffer('StartupSocket') === $socket;
+            if ($this->GetBuffer('StartupSocket') !== '') $this->SetBuffer('StartupSocket', '');
             $this->debugState('TCP', 'socket', "Client Socket #$socket verbunden – Empfang über Instanz #$owner");
             if (!$owner) $this->socketAttemptFailed('Client Socket und Benutzerkonto prüfen.');
             else $this->SetBuffer('SocketMiss', '');
@@ -133,6 +136,20 @@ trait ReolinkTcp
             $age = $now - (int)$this->GetBuffer('Sent');
             if ($phase === '') {
                 if ($now < (int)$this->GetBuffer('Retry')) return;
+                if ($reused) {
+                    try {
+                        $this->refreshPushSocket($socket);
+                    } catch (Throwable $e) {
+                        $this->dbg('TCP', "Client Socket #$socket vor Anmeldung nicht neu initialisiert – " . get_class($e));
+                    }
+                    // A socket can still be connecting after ApplyChanges. Do not start the
+                    // challenge timeout until the right parent and receiver are ready.
+                    if (!$this->validSocket() || IPS_GetInstance($this->InstanceID)['ConnectionID'] !== $socket
+                        || $this->socketOwner() !== $this->InstanceID) {
+                        $this->SetBuffer('Receiver', '');
+                        return;
+                    }
+                }
                 $this->startChallenge();
             } elseif ($phase !== 'listen') {
                 // A stale socket after a reload can swallow the initial challenge.

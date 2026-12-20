@@ -280,6 +280,10 @@ trait ReolinkEvents
             $this->startFallback('TCP-Push benötigt OpenSSL und SimpleXML.');
             return;
         }
+        // ApplyChanges discards our session key, but the parent may still be logged in.
+        // Defer any socket operation to the elected receiver's maintenance tick.
+        $this->SetBuffer('StartupSocket', $this->validSocket()
+            ? (string)IPS_GetInstance($this->InstanceID)['ConnectionID'] : '');
         $this->SetTimerInterval('Maintain', 5000);
         $this->showEventStatus('TCP-Push wird verbunden.');
     }
