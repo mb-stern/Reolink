@@ -230,9 +230,9 @@ trait ReolinkEvents
         $this->SetBuffer('PushFallback', '');
         $this->SetBuffer('HandshakeTimeouts', '');
         $this->SetBuffer('SocketMiss', '');
-        $this->SetBuffer('PushSeen', '{}');
+        $this->SetBuffer('PushQueue', '');
+        $this->SetBuffer('TcpInbox', '');
         $this->SetBuffer('PushTypes', '{}');
-        $this->SetBuffer('PushStart', (string)microtime(true));
         $this->SetBuffer('NextPoll', '0');
         $this->SetBuffer('Receiver', '');
         $this->SetBuffer('EventReceipt', '');
@@ -337,6 +337,48 @@ trait ReolinkEvents
         return $ok;
     }
 
+    // Called by the decoder on the socket owner, also for sibling NVR channels.
+    public function QueuePush(int $owner, int $channel, string $payload): bool
+    {
+        if ($channel !== $this->channel() || !$this->isActive() || !$this->UsesTcpPush()
+            || $this->restartPending() || !$this->validSocket()
+            || (int)$this->GetBuffer('Receiver') !== $owner) return false;
+        if ($owner !== $this->InstanceID && (!IPS_InstanceExists($owner)
+            || IPS_GetInstance($owner)['ConnectionID'] !== IPS_GetInstance($this->InstanceID)['ConnectionID']
+            || IPS_GetProperty($owner, 'Username') !== $this->ReadPropertyString('Username'))) return false;
+        $row = json_decode($payload, true);
+        if (!is_array($row['state'] ?? null)) return false;
+        return (bool)$this->pushBufferLock(function () use ($row) {
+            $this->SetBuffer('PushQueue', $this->GetBuffer('PushQueue') . json_encode($row['state']) . "\n");
+            return true;
+        });
+    }
+
+    public function ProcessPush(): void
+    {
+        $lock = 'REOCAM_PushApply_' . $this->InstanceID;
+        while ($this->GetBuffer('PushQueue') !== '') {
+            if (!IPS_SemaphoreEnter($lock, 0)) return;
+            try {
+                if (!$this->UsesTcpPush() || !$this->isActive() || $this->restartPending()) return;
+                $batch = $this->GetBuffer('PushQueue');
+                foreach (explode("\n", rtrim($batch, "\n")) as $line) {
+                    if ($line === '') continue;
+                    $this->applyPush(json_decode($line, true));
+                    // Acknowledge only after successful processing. Keep concurrent arrivals.
+                    $this->pushBufferLock(function () use ($line) {
+                        $queue = $this->GetBuffer('PushQueue');
+                        if (str_starts_with($queue, $line . "\n")) {
+                            $this->SetBuffer('PushQueue', substr($queue, strlen($line) + 1));
+                        }
+                    });
+                }
+            } finally {
+                IPS_SemaphoreLeave($lock);
+            }
+        }
+    }
+
     private function consumePush(): bool
     {
         $id = (int)$this->GetBuffer('Receiver');
@@ -361,25 +403,29 @@ trait ReolinkEvents
             return false;
         }
         if (!empty($row['failed'])) $this->startFallback('TCP-Anmeldung oder Ereignisabonnement fehlgeschlagen.');
-        if (empty($row['subscribed'])) return false;
-        if (empty($row['state'])) return true;
-        $previous = json_decode($this->GetBuffer('PushSeen'), true) ?: [];
+        return !empty($row['subscribed']);
+    }
+
+    private function applyPush(array $states): void
+    {
         $observed = json_decode($this->GetBuffer('PushTypes'), true) ?: [];
         $names = ['people'=>'Person','vehicle'=>'Fahrzeug','dog_cat'=>'Tier','motion'=>'Bewegung','visitor'=>'Klingeln'];
-        foreach ($row['state'] as $type => $state) {
-            $last = $row['positive'][$type] ?? 0;
-            $new = $last > ($previous[$type] ?? (float)$this->GetBuffer('PushStart'));
-            if ($new && isset($names[$type])) $observed[$type] = $names[$type];
+        $snapshots = 0;
+        foreach ($names as $type => $name) {
+            if (!isset($states[$type])) continue;
             if ($type === 'visitor') {
                 $switch = @$this->GetIDForIdent('Push_Besucher');
                 if (!$this->visitorEnabled() || ($switch && !GetValue($switch))) continue;
             }
-            // A short alarm may already have ended before the next timer tick.
-            $this->updateDetectionState($type, (int)($new || ($state && time() - $row['seen'] <= 10)), 'TCP');
+            $state = (int)(bool)$states[$type];
+            if ($state) $observed[$type] = $name;
+            $this->updateDetectionState($type, $state, 'TCP', $snapshots);
         }
+        if ($snapshots) $this->startPushSnapshot($snapshots);
         $this->SetBuffer('PushTypes', json_encode($observed));
-        $this->SetBuffer('PushSeen', json_encode($row['positive'] ?? []));
-        return true;
+        foreach (['people','vehicle','dog_cat'] as $type) {
+            if (!empty($states[$type])) $this->MotionLightingCameraDetection($names[$type]);
+        }
     }
 
     private function observedEvents(): string
@@ -391,6 +437,7 @@ trait ReolinkEvents
     private function receiveOrPoll(): void
     {
         if ($this->UsesTcpPush()) {
+            $this->ProcessPush();
             if ($this->consumePush()) {
                 if ($this->GetBuffer('PushFallback') === '1') {
                     $this->SetBuffer('PushFallback', '');

@@ -55,6 +55,10 @@ function curl_getinfo($ch, $option) {
     return $httpsStatus[$ch] ?? 200;
 }
 function curl_close($ch) {}
+function IPS_GetKernelDir() { return '/test/'; }
+function IPS_SetMediaFile($id,$file,$cached) {}
+function IPS_SetMediaContent($id,$data) { global $snapshotData; $snapshotData[$id] = base64_decode($data); }
+function IPS_SendMediaEvent($id) {}
 function IPS_MediaExists($id) { return $id === 45678; }
 function IPS_GetMedia($id) { assert($id === 45678); return ['MediaFile'=>'rtsp://user:private@camera.local:554/h264Preview_01_sub']; }
 function IPS_VariableProfileExists($name) { return true; }
@@ -70,6 +74,17 @@ function IPS_GetInstance($id) {
     return ['ModuleInfo'=>['ModuleID'=>$id===99902?'{3CFF0FD9-E306-41DB-9B5A-9D06D38576C3}':($id===99901 && !empty($foreignIO)?'other':$module['id'])],
         'InstanceStatus'=>$connected?102:104, 'ConnectionID'=>$socketID ?? 0];
 }
+function REOCAM_QueuePush($id,$owner,$channel,$payload) {
+    global $secondChannel;
+    assert($id === $secondChannel->InstanceID);
+    return $secondChannel->QueuePush($owner,$channel,$payload);
+}
+function REOCAM_ProcessPush($id) {
+    global $secondChannel;
+    assert($id === $secondChannel->InstanceID);
+    $secondChannel->ProcessPush();
+}
+function IPS_RunScriptText($script) { global $snapshotJobs; $snapshotJobs[] = $script; return true; }
 function REOCAM_ChannelState($id,$channel) {
     global $receiver;
     assert($id === $receiver->InstanceID);
@@ -108,11 +123,14 @@ function IPS_GetProperty($id, $key) {
 function IPS_GetName($id) { global $socketName, $videoName; if ($id === 'LocalVideo') return $videoName ?? 'Video am Visu-PC'; return $id === 99902 ? ($socketName ?? '') : 'Bestehender Eingang'; }
 function IPS_SetName($id,$name) { global $socketName; assert($id === 99902, 'Only the test client socket may be renamed'); $socketName = $name; return true; }
 function IPS_GetKernelRunlevel() { return KR_READY; }
-function IPS_SemaphoreEnter($name, $timeout) { return true; }
+function IPS_SemaphoreEnter($name, $timeout) {
+    global $busyLocks;
+    return empty($busyLocks[$name]);
+}
 function IPS_SemaphoreLeave($name) { global $released; $released[] = $name; }
 function GetValue($id) { global $values; return $values[$id === 42 ? 'Person' : $id] ?? false; }
 function IPS_GetVariable($id) { global $actions; return ['VariableAction'=>$actions[$id] ?? 0]; }
-function IPS_GetObject($id) { global $hidden; return ['ObjectIsHidden'=>$hidden[$id] ?? false]; }
+function IPS_GetObject($id) { global $hidden; return ['ObjectPosition'=>20,'ObjectIsHidden'=>$hidden[$id] ?? false]; }
 function IPS_SetHidden($id, $state) { global $hidden; $hidden[$id] = $state; }
 class IPSModuleStrict
 {

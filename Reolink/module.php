@@ -1782,7 +1782,7 @@ class Reolink extends IPSModuleStrict
         }
     }
 
-    private function updateDetectionState(string $type, int $state, string $source): void
+    private function updateDetectionState(string $type, int $state, string $source, ?int &$snapshots = null): void
     {
         $mapping = [ "dog_cat" => "Tier", "people" => "Person", "vehicle" => "Fahrzeug", "motion" => "Bewegung", "visitor" => "Besucher" ];
         if (!isset($mapping[$type])) return;
@@ -1796,7 +1796,7 @@ class Reolink extends IPSModuleStrict
                 $this->dbg($source, $this->debugChannel() . ' – ' . $ident . ($state ? ' erkannt' : ' nicht mehr gemeldet'));
             }
         }
-        if ($state === 1 && in_array($type, ['dog_cat','people','vehicle'], true)) $this->MotionLightingCameraDetection($ident);
+        if ($snapshots === null && $state === 1 && in_array($type, ['dog_cat','people','vehicle'], true)) $this->MotionLightingCameraDetection($ident);
         $variableID = @$this->GetIDForIdent($ident);
         if (!$variableID) return;
 
@@ -1812,10 +1812,13 @@ class Reolink extends IPSModuleStrict
             // Der Reset-Timer hält das Ereignis auch nach einem negativen Poll sichtbar.
             return;
         }
-        if ($currentValue === $newValue) return;
-
-        $this->SetValue($ident, $newValue);
-        if ($newValue && $this->ReadPropertyBoolean("ShowSnapshots")) {
+        if ($currentValue !== $newValue) $this->SetValue($ident, $newValue);
+        if ($snapshots !== null) {
+            // A second rising edge can occur while the hold timer still keeps the variable true.
+            if ($newValue && (!$currentValue || $old !== '1') && $this->ReadPropertyBoolean('ShowSnapshots')) {
+                $snapshots |= self::PUSH_IMAGES[$ident];
+            }
+        } elseif ($newValue && !$currentValue && $this->ReadPropertyBoolean("ShowSnapshots")) {
             $this->CreateSnapshotAtPosition($ident, IPS_GetObject($variableID)['ObjectPosition'] + 1);
         }
     }

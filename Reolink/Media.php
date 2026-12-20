@@ -2,6 +2,53 @@
 
 trait ReolinkMedia
 {
+    private const PUSH_IMAGES = ['Person'=>1, 'Fahrzeug'=>2, 'Tier'=>4, 'Bewegung'=>8, 'Besucher'=>16];
+
+    private function startPushSnapshot(int $mask): void
+    {
+        $id = (int)$this->InstanceID;
+        $this->dbg('SNAPSHOT', 'TCP-Push – Bildabruf gestartet');
+        // Only numeric arguments. Do not block the socket or subsequent alarms on camera HTTP.
+        if (!IPS_RunScriptText("if (IPS_InstanceExists($id)) REOCAM_PushSnapshot($id, $mask);")) {
+            $this->PushSnapshot($mask);
+        }
+    }
+
+    public function PushSnapshot(int $mask): void
+    {
+        if (!$this->isActive() || !$this->UsesTcpPush() || $this->restartPending()
+            || !$this->ReadPropertyBoolean('ShowSnapshots')) return;
+        $start = microtime(true);
+        $image = null;
+        $saved = [];
+        foreach (self::PUSH_IMAGES as $ident => $bit) {
+            if (!($mask & $bit) || ($ident === 'Besucher' && !$this->visitorEnabled())) continue;
+            $id = @$this->GetIDForIdent($ident);
+            if (!$id) continue;
+            $attr = 'LastSnapshot' . $ident;
+            $cooldown = $this->ReadPropertyInteger('SnapshotCooldown');
+            if (time() - $this->ReadAttributeInteger($attr) < $cooldown) continue;
+            // One frame for all detections in the same alarm. Only serialize media writes.
+            $image ??= $this->fetchSnapshot();
+            if ($image === null) return;
+            $lock = 'REOCAM_' . $this->InstanceID . '_Snapshot_' . $ident;
+            if (!IPS_SemaphoreEnter($lock, 10000)) {
+                $this->dbg('SNAPSHOT', "$ident – Medienobjekt weiter belegt");
+                continue;
+            }
+            try {
+                if (time() - $this->ReadAttributeInteger($attr) < $cooldown) continue;
+                $this->storeSnapshot($ident, IPS_GetObject($id)['ObjectPosition'] + 1, $image);
+                $this->WriteAttributeInteger($attr, time());
+                $saved[] = $ident;
+            } finally {
+                IPS_SemaphoreLeave($lock);
+            }
+        }
+        if ($saved) $this->dbg('SNAPSHOT', sprintf('TCP-Push – %s gespeichert in %.0f ms',
+            implode(', ', $saved), (microtime(true) - $start) * 1000));
+    }
+
     private function CreateSnapshotAtPosition(string $booleanIdent, int $position): void
     {
         if (!$this->ReadPropertyBoolean('ShowSnapshots')) return;
