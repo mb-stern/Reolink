@@ -819,7 +819,7 @@ class Reolink extends IPSModuleStrict
                             $this->runtimeForm(),
                             ['type'=>'Label','caption'=>'Bestätigt bedeutet erfolgreich gelesen. Schreibrechte werden dabei nicht geprüft.']
                         ]],
-                        ['type'=>'CheckBox','name'=>'ApiDiagnostics','caption'=>'API-Diagnose']
+                        ['type'=>'CheckBox','name'=>'ApiDiagnostics','caption'=>'Variablen für API-Diagnose einblenden']
                     ]
                 ],
                 [
