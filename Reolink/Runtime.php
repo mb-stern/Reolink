@@ -17,7 +17,7 @@ trait ReolinkRuntime
         $this->RegisterPropertyString('WebhookSecret', '');
         $this->RegisterPropertyBoolean('LegacySnapshot', false);
         $this->RegisterPropertyInteger('ApiInterval', 5); // Retain the property from development builds.
-        $this->RegisterPropertyInteger('BatchSize', 3);
+        $this->RegisterPropertyInteger('BatchSize', 5);
         $this->RegisterPropertyInteger('MotionHold', 5);
         $this->RegisterPropertyInteger('SnapshotCooldown', 0);
         $this->RegisterAttributeString('PtzKey', '');

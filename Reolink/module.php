@@ -372,7 +372,12 @@ class Reolink extends IPSModuleStrict
         if (!is_object($data)) return '';
         if (($data->configuration ?? []) === []) $data->configuration = new stdClass();
         $config = $data->configuration;
-        if (!is_object($config) || property_exists($config, 'ApiDiagnostics')) return '';
+        if (!is_object($config)) return '';
+
+        // Only existing instances pass through Migrate. Preserve their former implicit limit.
+        $missingBatchSize = !property_exists($config, 'BatchSize');
+        if ($missingBatchSize) $config->BatchSize = 3;
+        if (property_exists($config, 'ApiDiagnostics')) return $missingBatchSize ? json_encode($data) : '';
 
         // Older releases used a table row, or always registered diagnostics.
         $stored = $data->attributes->ManagedOptions ?? '{}';

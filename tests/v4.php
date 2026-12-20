@@ -29,6 +29,15 @@ foreach (['manual', 'discovery', 'nvr'] as $origin) {
         $fresh->p['ExperimentalNvr'] = $origin === 'nvr';
     }
     $runFresh = static fn($method,...$args) => (new ReflectionMethod($fresh,$method))->invoke($fresh,...$args);
+    assert($fresh->p['BatchSize'] === 5);
+    assert($runFresh('apiGroups',['IR','WhiteLed','PowerLed','Volume','Wifi']) === [['IR','WhiteLed','PowerLed','Volume','Wifi']]);
+    foreach ([1,2,3,4,5] as $limit) {
+        $saved = json_encode(['configuration'=>['ApiDiagnostics'=>false,'BatchSize'=>$limit]]);
+        assert($fresh->Migrate($saved) === '');
+    }
+    $implicit = $fresh->Migrate('{"configuration":{"ApiDiagnostics":false},"attributes":{}}');
+    assert(json_decode($implicit,true)['configuration'] === ['ApiDiagnostics'=>false,'BatchSize'=>3]);
+    assert($fresh->Migrate($implicit) === '');
     assert(!$runFresh('usesLegacyApiDefaults'));
     assert(!array_filter(array_column($runFresh('selectionForm')['values'], 'active')));
     // A prior release already has a stream or saved options, even for Discovery cameras.
@@ -60,7 +69,8 @@ foreach (['manual', 'discovery', 'nvr'] as $origin) {
         assert($result['configuration']['BatchSize'] === 2 && $result['attributes'] === $legacy['attributes']);
         assert($fresh->Migrate($migrated) === '');
     }
-    assert(!json_decode($fresh->Migrate('{"configuration":{},"attributes":{}}'),true)['configuration']['ApiDiagnostics']);
+    $oldConfig = json_decode($fresh->Migrate('{"configuration":{},"attributes":{}}'),true)['configuration'];
+    assert(!$oldConfig['ApiDiagnostics'] && $oldConfig['BatchSize'] === 3);
     $fresh->p['ApiDiagnostics'] = true;
     $runFresh('configureRuntime');
     $positions = [];
@@ -137,7 +147,7 @@ for ($mask=0;$mask<2048;$mask++) {
     foreach ($flags as $key) assert($snapshot[$key] === $v4->p[$key]);
     assert(!$snapshot['LocalVideo'] && !$snapshot['ManualRec'] && !$snapshot['ExtendedEvents']);
 }
-$v4->p = array_replace($v4->p,$beta,['CameraIP'=>'camera.local','Username'=>'user','Password'=>'private']);
+$v4->p = array_replace($v4->p,$beta,['BatchSize'=>$oldConfig['BatchSize']],['CameraIP'=>'camera.local','Username'=>'user','Password'=>'private']);
 $v4->a['ApiToken']='test';
 $v4->a['ApiTokenExpiresAt']=time()+500;
 $v4->a['ManagedOptions']=json_encode($invoke4('managedOptions'));
