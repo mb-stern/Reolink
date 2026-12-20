@@ -340,6 +340,7 @@ class Reolink extends IPSModuleStrict
         $this->RegisterAttributeInteger('LastRebootAttempt', 0);
         $this->RegisterAttributeString('RestartMonitor', '');
         $this->RegisterTimer('RebootCheck', 0, 'REOCAM_CheckCameraRestart($_IPS["TARGET"]);');
+        $this->RegisterTimer('MotionSnapshot', 0, 'REOCAM_FlushMotionSnapshot($_IPS[\'TARGET\']);');
         $this->RegisterTimer('Maintain', 0, 'REOCAM_Maintain($_IPS[\'TARGET\']);');
         $this->RegisterTimer('FeatureCheck', 0, 'REOCAM_CheckNextFeature($_IPS[\'TARGET\']);');
         $this->RegisterAttributeString('DevInfoCache', '');
@@ -469,6 +470,7 @@ class Reolink extends IPSModuleStrict
         $this->WriteAttributeBoolean('TokenRefreshing', false);
         $this->SetTimerInterval('RebootCheck', 0);
         $this->SetTimerInterval('Maintain', 0);
+        $this->setMotionDeadlines([]);
         $this->resetSession();
         $this->stopFeatureCheck();
 

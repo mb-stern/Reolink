@@ -338,6 +338,7 @@ trait ReolinkExtras
                 'host'=>$host,'start'=>time(),'pending'=>true,'offline'=>false,'message'=>$message
             ]));
             $this->SetTimerInterval('TokenRenewalTimer', 0);
+            $this->setMotionDeadlines([]);
             $this->resetSession();
             foreach (['Receiver','SocketMiss','HandshakeTimeouts','PushFallback','NextPoll'] as $key) $this->SetBuffer($key, '');
             $this->LogMessage($manual ? 'Manueller Kamera-Neustart gestartet.' : 'Geplanter Kamera-Neustart gestartet.', KL_MESSAGE);

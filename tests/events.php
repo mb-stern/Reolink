@@ -302,6 +302,17 @@ $deliver($alarm(0,'none',null));
 assert(!GetValue(42));
 assert(!$snapshotJobs && $values['Bewegung']);
 $deliver($alarm(0,'none','none') . $alarm(0,'none'));
+assert($values['Bewegung'] && !$snapshotJobs && $receiver->t['MotionSnapshot'] > 0 && $receiver->t['MotionSnapshot'] <= 1000);
+$receiver->FlushMotionSnapshot();
+assert(!$snapshotJobs);
+$expireMotion = static function () use ($receiver) {
+    $pending = json_decode($receiver->GetBuffer('MotionDeadlines'),true);
+    assert(count($pending)===1);
+    $receiver->SetBuffer('MotionDeadlines',json_encode([microtime(true)-0.01]));
+    $receiver->FlushMotionSnapshot();
+    assert($receiver->t['MotionSnapshot']===0);
+};
+$expireMotion();
 assert(count($snapshotJobs) === 1 && str_contains($snapshotJobs[0],'REOCAM_PushSnapshot(12345, 8)'));
 $receiver->p['ShowSnapshots'] = false;
 // Verify only overdue TCP alarms. A positive result must not retrigger images.
@@ -354,7 +365,43 @@ assert(!$receiver->GetBuffer('HandshakeTimeouts') && !$receiver->GetBuffer('Push
 $receiver->p['ShowSnapshots'] = true;
 // A lost end report must not block the next session's first motion.
 $deliver($alarm(0,'none'));
+$expireMotion();
 assert(count($snapshotJobs) === 2);
+// A later person event consumes the pending motion. Even a stale timer cannot start a second fetch.
+$snapshotJobs = [];
+$deliver($alarm(0,'none','none') . $alarm(0,'none'));
+assert($values['Bewegung'] && !$snapshotJobs);
+$deliver($alarm(0,'people'));
+assert($values['Person'] && $receiver->t['MotionSnapshot']===0);
+$receiver->FlushMotionSnapshot();
+assert(count($snapshotJobs)===1 && str_contains($snapshotJobs[0],'REOCAM_PushSnapshot(12345, 9)'));
+$receiver->registered['Snapshot_Person']=$receiver->registered['Snapshot_Bewegung']=true;
+$receiver->p['ShowArchives']=false;
+$receiver->p['LegacySnapshot']=true;
+$queue=[$jpeg];
+$receiver->PushSnapshot(9);
+assert(!$queue && $snapshotData['Snapshot_Person']===$jpeg && $snapshotData['Snapshot_Bewegung']===$jpeg);
+unset($receiver->registered['Snapshot_Person'],$receiver->registered['Snapshot_Bewegung']);
+// A late AI report does not merge with expired motion even if the timer has not run yet.
+$snapshotJobs=[];
+$deliver($alarm(0,'none','none') . $alarm(0,'none'));
+$receiver->SetBuffer('MotionDeadlines',json_encode([microtime(true)-0.05]));
+$deliver($alarm(0,'people'));
+assert(count($snapshotJobs)===1 && str_contains($snapshotJobs[0],'12345, 1)'));
+$receiver->FlushMotionSnapshot();
+assert(count($snapshotJobs)===2 && str_contains($snapshotJobs[1],'12345, 8)'));
+// Two starts within one second: merge only the latest with the AI picture.
+$snapshotJobs=[];
+$deliver(str_repeat($alarm(0,'none','none') . $alarm(0,'none'),2));
+assert(!$snapshotJobs && count(json_decode($receiver->GetBuffer('MotionDeadlines'),true))===2);
+$deliver($alarm(0,'people'));
+assert(count($snapshotJobs)===1 && str_contains($snapshotJobs[0],'12345, 9)'));
+$busyLocks['REOCAM_PushApply_12345']=true;
+$receiver->FlushMotionSnapshot();
+assert($receiver->t['MotionSnapshot']===25);
+unset($busyLocks['REOCAM_PushApply_12345']);
+$expireMotion();
+assert(count($snapshotJobs)===2 && str_contains($snapshotJobs[1],'12345, 8)'));
 // Disabled sources still update state, but never start a JPEG request.
 $receiver->registered['Tier'] = $receiver->registered['Fahrzeug'] = true;
 $receiver->p['CaptureBewegung'] = false;
@@ -368,6 +415,7 @@ foreach (['Person','Tier','Fahrzeug'] as $type) $receiver->p['Capture'.$type] = 
 $receiver->p['CaptureBewegung'] = true;
 $deliver($alarm(0,'none','none') . $alarm(0,'people,dog_cat,vehicle'));
 assert(!$receiver->GetBuffer('PushQueue'));
+$expireMotion();
 assert(count($snapshotJobs)===2 && str_contains($snapshotJobs[1],'REOCAM_PushSnapshot(12345, 8)'));
 assert($values['Person'] && $values['Tier'] && $values['Fahrzeug']);
 unset($receiver->registered['Tier'],$receiver->registered['Fahrzeug']);

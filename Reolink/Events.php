@@ -367,6 +367,7 @@ trait ReolinkEvents
             || IPS_GetProperty($owner, 'Username') !== $this->ReadPropertyString('Username'))) return false;
         $row = json_decode($payload, true);
         if (!is_array($row['state'] ?? null)) return false;
+        $row['state']['_received'] = microtime(true);
         return (bool)$this->pushBufferLock(function () use ($row) {
             $this->SetBuffer('PushQueue', $this->GetBuffer('PushQueue') . json_encode($row['state']) . "\n");
             return true;
@@ -445,7 +446,7 @@ trait ReolinkEvents
             if ($state) $observed[$type] = $name;
             $this->updateDetectionState($type, $state, 'TCP', $snapshots);
         }
-        if ($snapshots) $this->startPushSnapshot($snapshots);
+        if ($snapshots) $this->schedulePushSnapshot($snapshots, $states['_received'] ?? microtime(true));
         $this->SetBuffer('PushTypes', json_encode($observed));
         foreach (['people','vehicle','dog_cat'] as $type) {
             if (!empty($states[$type])) $this->MotionLightingCameraDetection($names[$type]);
