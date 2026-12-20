@@ -141,9 +141,9 @@ $v4->p = array_replace($v4->p,$beta,['CameraIP'=>'camera.local','Username'=>'use
 $v4->a['ApiToken']='test';
 $v4->a['ApiTokenExpiresAt']=time()+500;
 $v4->a['ManagedOptions']=json_encode($invoke4('managedOptions'));
-assert(count($invoke4('apiGroups',$invoke4('buildApiPollingQueue'))) === 4);
+assert(count($invoke4('apiGroups',$invoke4('buildApiPollingQueue'))) === 7);
 $v4->p['EnableApiAutoTracking']=$v4->p['EnableApiPTZ']=true;
-assert(count($invoke4('apiGroups',$invoke4('buildApiPollingQueue'))) === 6);
+assert(count($invoke4('apiGroups',$invoke4('buildApiPollingQueue'))) === 8);
 $v4->p['EnableApiAutoTracking']=$v4->p['EnableApiPTZ']=false;
 $selection=$invoke4('selectionForm');
 assert(!$selection['loadValuesFromConfiguration'] && $selection['columns'][1]['edit']['type']==='CheckBox');
@@ -154,7 +154,7 @@ $stored=array_map(static fn($row)=>['option'=>$row['option'],'active'=>$row['act
 $v4->p['ApiSelection']=json_encode($stored);
 assert(!$invoke4('disabledOptions',$invoke4('managedOptions')));
 $invoke4('configureExtras',[]);
-$invoke4('refreshExtras');
+assert(!in_array('ManualRec', $invoke4('buildApiPollingQueue'), true));
 assert(!$queue);
 $v4->RequestAction('ApiHelp','ManualRec');
 assert(str_contains($v4->fields['ApiDetails']['caption'],'SetManualRec'));
@@ -190,6 +190,154 @@ $queue=[['code'=>1,'error'=>['rspCode'=>-4]],$jpg4];
 assert($invoke4('fetchSnapshot',true)===$jpg4 && !$queue);
 assert(!str_contains(end($urls),'width=') && str_contains(end($urls),'channel=2'));
 $node4 = static fn($name,$params)=>['code'=>0,'value'=>[$name=>['channel'=>2]+$params]];
+// Exercise the scheduler without waiting for wall-clock timers.
+$scheduled = clone $v4;
+$poll = static fn($method,...$args) => (new ReflectionMethod($scheduled,$method))->invoke($scheduled,...$args);
+$enable = static function(array $keys) use ($scheduled,$poll,$all) {
+    $scheduled->p['ApiSelection'] = json_encode(array_map(static fn($key)=>['option'=>$key,'active'=>in_array($key,$keys,true)],$all));
+    $poll('resetPollSchedule');
+};
+$scheduled->a['BatchRetry'] = 0;
+$scheduled->p['BatchSize'] = 3;
+// Ten minutes of fast answers, all camera options, no probes or retries.
+$enable($all);
+$tasks4=$poll('buildApiPollingQueue');
+$due4=array_fill_keys($tasks4,0);
+$freq4=array_fill_keys($tasks4,0);
+$groups4=0;
+for ($tick4=0;$tick4<600;$tick4+=5) {
+    $groupsAt4=$poll('scheduledGroups',$tasks4,$due4,$tick4,4);
+    $groups4+=count($groupsAt4);
+    foreach ($groupsAt4 as $batch4) {
+        assert(count($batch4)<=3);
+        foreach ($batch4 as $task4) {
+            $freq4[$task4]++;
+            $due4[$task4]=$tick4+$poll('pollInterval',$task4);
+        }
+    }
+}
+assert(min($freq4)>0 && !isset($freq4['LedProgram']));
+foreach (['IR','WhiteLed','PowerLed'] as $light4) assert($freq4[$light4]===120);
+echo "10 min simulated: $groups4 groups, ".array_sum($freq4)." tasks, ".count($tasks4)." distinct tasks.\n";
+// With the maximum configured batch size, respect the same LED deadlines.
+$scheduled->p['BatchSize']=5;
+$due4=array_fill_keys($tasks4,0);
+$groups5=0;
+for ($tick4=0;$tick4<600;$tick4+=5) {
+    $groupsAt4=$poll('scheduledGroups',$tasks4,$due4,$tick4,4);
+    $groups5+=count($groupsAt4);
+    assert(!array_diff(['IR','WhiteLed','PowerLed'],$groupsAt4[0]));
+    foreach ($groupsAt4 as $batch4) {
+        assert(count($batch4)<=5);
+        foreach ($batch4 as $task4) $due4[$task4]=$tick4+$poll('pollInterval',$task4);
+    }
+}
+assert($groups5<$groups4);
+echo "Batch size 5: $groups5 groups.\n";
+$scheduled->p['BatchSize']=3;
+$enable(['EnableApiIR','EnableApiWhiteLed','LedProgram','PowerLed','Volume']);
+$ledAnswers = [
+    $node4('PowerLed',['state'=>'KeepOn']) + ['cmd'=>'GetPowerLed'],
+    $node4('WhiteLed',['state'=>1,'mode'=>3]) + ['cmd'=>'GetWhiteLed','range'=>['WhiteLed'=>['mode'=>[0,1,3]]]],
+    $node4('IrLights',['state'=>'Auto']) + ['cmd'=>'GetIrLights']
+];
+$now4 = time();
+$before4 = count($calls);
+$queue = [$ledAnswers,$node4('AudioCfg',['volume'=>34])];
+$poll('pollScheduled',$now4);
+assert(!$queue && count($calls)===$before4+2 && $values['Volume']===34 && $values['LedProgram']===3);
+assert(array_column($calls[$before4],'cmd') === ['GetIrLights','GetWhiteLed','GetPowerLed']);
+assert($calls[$before4][1]['action']===1 && array_column(array_column($calls[$before4],'param'),'channel')===[2,2,2]);
+$poll('pollScheduled',$now4+4);
+$queue=[$ledAnswers];
+$poll('pollScheduled',$now4+5);
+assert(!$queue && count($calls)===$before4+3);
+$poll('markSnapshot','first',true);
+$poll('markSnapshot','second',true);
+$poll('markSnapshot','first',false);
+$poll('pollScheduled',$now4+10);
+assert(count($calls)===$before4+3);
+$poll('markSnapshot','second',false);
+$queue=[$ledAnswers];
+$poll('pollScheduled',$now4+10);
+assert(!$queue);
+// Three changes share one channel-scoped write and a single verification.
+$before4=count($calls);
+$queue=[$success,$node4('WhiteLed',['state'=>1,'mode'=>1,'bright'=>65])+['range'=>['WhiteLed'=>['mode'=>[0,1]]]]];
+assert($scheduled->SetCameraSettings('{"WhiteLed":true,"Mode":1,"Bright":65}'));
+assert(!$queue && $values['LedProgram']===1);
+$writes4=array_values(array_filter(array_slice($calls,$before4),static fn($c)=>str_starts_with($c[0]['cmd'],'Set')));
+assert(count($writes4)===1 && $writes4[0][0]['param']===['WhiteLed'=>['channel'=>2,'state'=>1,'mode'=>1,'bright'=>65]]);
+assert(end($calls)[0]['cmd']==='GetWhiteLed');
+assert(!$scheduled->SetCameraSettings('{"WhiteLed":true,"Bright":101}'));
+assert(!$scheduled->SetCameraSettings('{"WhiteLed":true,"AutoTracking":false}'));
+assert(!$scheduled->SetCameraSettings('{"EmailInterval":60,"EmailContent":2}'));
+$enable(['EnableApiAutoTracking']);
+$queue=[['code'=>0,'value'=>['channel'=>2,'bSmartTrack'=>0,'trackType'=>['people'=>1,'vehicle'=>0,'dog_cat'=>1]]],
+    $success,['code'=>0,'value'=>['channel'=>2,'bSmartTrack'=>1,'trackType'=>['people'=>0,'vehicle'=>1,'dog_cat'=>1]]]];
+assert($scheduled->SetCameraSettings('{"AutoTracking":true,"AutoTrackPerson":false,"AutoTrackVehicle":true}'));
+assert(!$queue && $calls[count($calls)-2][0]['param']===['channel'=>2,'bSmartTrack'=>1,'trackType'=>['people'=>0,'vehicle'=>1,'dog_cat'=>1]]);
+$enable(['EnableApiEmail']);
+assert(!$scheduled->SetCameraSettings('{"EmailInterval":60,"EmailContent":2}'));
+$direct4=clone $scheduled;
+$direct4->p['ExperimentalNvr']=false;
+$direct4->SetBuffer('DirectSession',(new ReflectionMethod($direct4,'cameraSession'))->invoke($direct4,$direct4->a['ApiToken']));
+(new ReflectionMethod($direct4,'apiVersionSet'))->invoke($direct4,'email','v20');
+$queue=[['code'=>0,'value'=>['Email'=>['intervalSec'=>30,'attachment'=>'no']]],$success,
+    ['code'=>0,'value'=>['Email'=>['intervalSec'=>60,'attachment'=>'picture']]]];
+assert($direct4->SetCameraSettings('{"EmailInterval":60,"EmailContent":2}'));
+assert(!$queue && $calls[count($calls)-2][0]['param']===['Email'=>['intervalSec'=>60,'attachment'=>'picture']]);
+$enable(['PowerLed','Battery']);
+$queue=[[$ledAnswers[0],['cmd'=>'GetBatteryInfo','code'=>1,'error'=>['rspCode'=>-9]]]];
+$poll('pollScheduled',$now4);
+$deadlines=json_decode($scheduled->GetBuffer('PollDue'),true);
+assert(!$queue && $deadlines['Battery']===$now4+300 && $deadlines['PowerLed']===$now4+5);
+assert($scheduled->a['BatchRetry']===0 && json_decode($scheduled->GetBuffer('PollLoad'),true)['level']===0);
+$enable(['EnableApiSensitivity']);
+$poll('apiVersionSet','sensitivityMd','v20');
+$before4=count($calls);
+$queue=[$node4('MdAlarm',['scope'=>['cols'=>2,'rows'=>1,'table'=>'01'],'newSens'=>['sensDef'=>20]]),
+    $node4('AiAlarm',['sensitivity'=>11]),$node4('AiAlarm',['sensitivity'=>12]),$node4('AiAlarm',['sensitivity'=>13])];
+$poll('pollScheduled',$now4);
+assert(!$queue && array_column(array_map(static fn($c)=>$c[0],array_slice($calls,$before4)),'cmd')
+    === ['GetMdAlarm','GetAiAlarm','GetAiAlarm','GetAiAlarm']);
+assert($poll('dueTasks',['Wifi','IR','Record','Email'],['Wifi'=>11,'IR'=>12,'Record'=>12,'Email'=>12],12)
+    === ['Wifi','IR','Record','Email']);
+foreach (['WhiteLed'=>5,'AutoTracking'=>10,'PTZ'=>15,'Volume'=>30,'Battery'=>120,'Storage'=>600] as $task=>$delay)
+    assert($poll('pollInterval',$task)===$delay);
+$load4=$poll('adjustPollLoad',[],800,false,100);
+assert($load4['next']===105);
+$load4=$poll('adjustPollLoad',$load4,850,false,105);
+assert($load4['next']===115);
+$load4=$poll('adjustPollLoad',$load4,0,true,115);
+assert($load4['next']===135);
+for ($i=1;$i<=8;$i++) {
+    $load4=$poll('adjustPollLoad',$load4,100,false,$load4['next']);
+    assert($load4['level']===2-intdiv($i,4));
+}
+$enable(['EnableApiIR','PowerLed','Volume','Wifi','Battery']);
+$scheduled->p['BatchSize']=5;
+assert(count($poll('apiGroups',$poll('buildApiPollingQueue'))[0])===5);
+$scheduled->p['BatchSize']=1;
+assert(count($poll('apiGroups',$poll('buildApiPollingQueue')))===5);
+$before4=count($calls);
+$queue=[$ledAnswers[2]];
+$duringRequest = static fn() => $scheduled->SetBuffer('PushQueue','busy');
+$poll('pollScheduled',$now4);
+assert(!$queue && count($calls)===$before4+1);
+$scheduled->SetBuffer('PushQueue','');
+// A transport outage stops the tick even if other tasks are ready.
+$poll('resetPollSchedule');
+$before4=count($calls);
+$queue=[false];
+$poll('pollScheduled',$now4);
+assert(!$queue && count($calls)===$before4+1);
+assert(json_decode($scheduled->GetBuffer('PollLoad'),true)['next']===$now4+10);
+$poll('pollScheduled',$now4+5);
+assert(count($calls)===$before4+1);
+$queue=[$ledAnswers[0],$node4('AudioCfg',['volume'=>32])];
+$poll('pollScheduled',$now4+10);
+assert(!$queue && count($calls)===$before4+3);
 foreach ([
     ['ManualRec','Rec','enable',0,1,true,'SetManualRec'],
     ['Volume','AudioCfg','volume',20,55,55,'SetAudioCfg'],

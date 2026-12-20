@@ -279,7 +279,13 @@ trait ReolinkRuntime
     private function recordApi(float $start, bool $success, bool $reachable, string $error = '', bool $rejected = false): void
     {
         if ($this->restartPending()) return;
-        $this->updateApiDiagnostics($success, $reachable, $error, $rejected, (int)round((microtime(true) - $start) * 1000));
+        $ms = (int)round((microtime(true) - $start) * 1000);
+        if ($this->pollSample !== null) {
+            $this->pollSample['requests']++;
+            $this->pollSample['peak'] = max($this->pollSample['peak'], $ms);
+            if (!$reachable) $this->pollSample['failed'] = true;
+        }
+        $this->updateApiDiagnostics($success, $reachable, $error, $rejected, $ms);
     }
 
     private function updateApiDiagnostics(?bool $success = null, bool $reachable = false, string $error = '', bool $rejected = false, int $ms = 0): void
@@ -346,38 +352,69 @@ trait ReolinkRuntime
         $this->SetValueIfChanged('KameraOnline', $recent || ($ip !== '' && function_exists('Sys_Ping') && @Sys_Ping($ip, 1000)));
     }
 
-    private function pollGroup(array $group): void
+    private function pollGroup(array $group): array
     {
-        if (count($group) === 1 || time() < $this->ReadAttributeInteger('BatchRetry')) {
-            foreach ($group as $task) $this->runApiPollingTask($task);
-            return;
+        $first = self::API_POLL_MAP[$group[0]] ?? [];
+        if (isset($first['method'])) {
+            $ok = $this->{$first['method']}(...($first['args'] ?? []));
+            return [$group[0] => $ok !== false];
         }
-        $requests = [];
+
+        $requests = $tasks = $result = [];
         foreach ($group as $task) {
-            $domain = self::API_POLL_MAP[$task]['domain'];
-            $cmd = $this->apiCmd($domain, 'get');
-            if (!$cmd) continue;
-            $def = self::API_DEFS[$domain];
-            $requests[$cmd] = ['cmd' => $cmd, 'action' => $def['actionGet'], 'param' => $def['paramGet']];
-        }
-        if (!$requests) return;
-        $answers = $this->apiCall(array_values($requests), 'BATCH', true);
-        $valid = [];
-        foreach ($answers ?? [] as $answer) {
-            $cmd = $answer['cmd'] ?? '';
-            if (is_string($cmd) && isset($requests[$cmd]) && ($answer['code'] ?? -1) === 0 && ($answer['value']['rspCode'] ?? 200) === 200) {
-                $valid[$cmd] = $answer;
+            if ($this->pauseBackgroundReads()) break;
+            if (isset(self::EXTRA[$task])) {
+                $request = $this->extraRequest($task);
+            } else {
+                $domain = self::API_POLL_MAP[$task]['domain'];
+                $cmd = $this->apiCmd($domain, 'get');
+                if (!$cmd) {
+                    if ($this->pauseBackgroundReads()) break;
+                    $result[$task] = false;
+                    continue;
+                }
+                // A successful version probe has already read the current value.
+                if (isset($this->pollSample['probed'][$domain])) {
+                    $result[$task] = $this->apiUpdateMappedFeature($domain, $task, $this->pollSample['probed'][$domain]);
+                    continue;
+                }
+                $def = self::API_DEFS[$domain];
+                $request = ['cmd'=>$cmd,'action'=>$def['actionGet'],'param'=>$def['paramGet']];
+                if ($task === 'WhiteLed' && $this->selected('LedProgram')) $request['action'] = 1;
             }
+            $requests[] = $request;
+            $tasks[$request['cmd']] = $task;
         }
-        if (count($valid) !== count($requests)) $this->WriteAttributeInteger('BatchRetry', time() + 600);
-        if (!$answers) return; // Bei Ausfall keine zusätzlichen Anfragen in diesem Zyklus.
-        foreach ($group as $task) {
+        if (!$requests || $this->pauseBackgroundReads()) return $result;
+        $answers = $this->apiCall($requests, 'BATCH', true);
+        $batch = count($requests) > 1;
+        $byCommand = $batch ? array_column($answers ?? [], null, 'cmd') : [];
+        if ($batch && array_diff_key($tasks, $byCommand)) {
+            $this->WriteAttributeInteger('BatchRetry', time() + 600);
+        }
+        $seen = json_decode($this->GetBuffer('ExtraSeen'),true) ?: [];
+        foreach ($tasks as $cmd => $task) {
+            $answer = $batch ? ($byCommand[$cmd] ?? null) : ($answers[0] ?? null);
+            if (!$answer && $batch) continue; // Missing replies stay due for a single read.
+            $valid = ($answer['code'] ?? -1) === 0 && ($answer['value']['rspCode'] ?? 200) === 200;
+            if (isset(self::EXTRA[$task])) {
+                $result[$task] = $seen[$task] = $valid && $this->readExtra($task, [$answer]) !== null;
+                continue;
+            }
             $domain = self::API_POLL_MAP[$task]['domain'];
-            $cmd = $this->apiCmd($domain, 'get');
-            if (!$cmd) continue;
-            $node = isset($valid[$cmd]) ? $this->apiExtractNode([$valid[$cmd]], $domain) : null;
-            if ($node === null) $this->runApiPollingTask($task);
-            else $this->apiUpdateMappedFeature($domain, $task, $node);
+            if ($task === 'WhiteLed' && $this->selected('LedProgram')) {
+                $seen['LedProgram'] = $valid && $this->readExtra('LedProgram', [$answer]) !== null;
+            }
+            $node = $valid ? $this->apiExtractNode([$answer], $domain) : null;
+            if (!$node && ($task === 'IR' || ($task === 'WhiteLed' && $this->selected('LedProgram')))) {
+                if ($this->pauseBackgroundReads()) continue;
+                $fallback = $this->apiCall([['cmd'=>$cmd,'action'=>$task === 'IR' ? 1 : 0,
+                    'param'=>['channel'=>$this->channel()]]], 'LED', true);
+                $node = $this->apiExtractNode($fallback ?? [], $domain);
+            }
+            $result[$task] = $node !== null && $this->apiUpdateMappedFeature($domain, $task, $node);
         }
+        $this->SetBuffer('ExtraSeen', json_encode($seen));
+        return $result;
     }
 }

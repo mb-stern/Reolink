@@ -250,10 +250,7 @@ class Reolink extends IPSModuleStrict
         'AutoTrackAnimal'  => ['domain' => 'aiCfg', 'type' => 'bool'],
     ];
 
-    /**
-     * Zentrale Polling-Definition: Property steuert, welche Statusfunktion
-     * im Sekunden-Round-Robin ausgeführt wird.
-     */
+    // Selected API settings and their readers. Intervals are defined in pollInterval().
     private const API_POLL_MAP = [
         'IR'           => ['property' => 'EnableApiIR',           'domain' => 'ir'],
         'WhiteLed'     => ['property' => 'EnableApiWhiteLed',     'domain' => 'whiteLed'],
@@ -263,7 +260,10 @@ class Reolink extends IPSModuleStrict
         'Sensitivity'  => ['property' => 'EnableApiSensitivity',  'method' => 'UpdateSensitivityStatus'],
         'Siren'        => ['property' => 'EnableApiSiren',        'domain' => 'alarm'],
         'Record'       => ['property' => 'EnableApiRecord',       'domain' => 'record'],
-        'AutoTracking' => ['property' => 'EnableApiAutoTracking', 'method' => 'UpdateAutoTrackingStatus'],
+        'AutoTracking' => ['property' => 'EnableApiAutoTracking', 'domain' => 'aiCfg'],
+        'AiSensitivityPerson' => ['property'=>'EnableApiSensitivity', 'method'=>'UpdateAiSensitivityStatus', 'args'=>['AiSensitivityPerson']],
+        'AiSensitivityVehicle'=> ['property'=>'EnableApiSensitivity', 'method'=>'UpdateAiSensitivityStatus', 'args'=>['AiSensitivityVehicle']],
+        'AiSensitivityAnimal' => ['property'=>'EnableApiSensitivity', 'method'=>'UpdateAiSensitivityStatus', 'args'=>['AiSensitivityAnimal']],
         'PTZ'          => ['property' => 'EnableApiPTZ',          'method' => 'CreateOrUpdatePTZHtml', 'args' => [false]],
     ];
 
@@ -2075,6 +2075,11 @@ class Reolink extends IPSModuleStrict
             ? ($root['initial'][$nodeName] ?? $root['value'][$nodeName] ?? null)
             : ($root['value'][$nodeName] ?? null);
 
+        return $this->validateMdScope($node, $topic);
+    }
+
+    private function validateMdScope(mixed $node, string $topic): ?array
+    {
         if (!is_array($node) || !isset($node['scope']) || !is_array($node['scope'])) {
             return null;
         }
@@ -2166,25 +2171,9 @@ class Reolink extends IPSModuleStrict
         return $ok;
     }
 
-    private function UpdateMdDetectionAreaStatus(): void
+    private function GetMdSensitivity(?array $node = null): ?array
     {
-        $id = @$this->GetIDForIdent('MdDetectionArea');
-        if ($id === false) {
-            return;
-        }
-
-        $node = $this->GetMdAlarmNodeForScope('MD-SCOPE-STATUS');
-        if (!is_array($node)) {
-            return;
-        }
-
-        $table = (string)($node['scope']['table'] ?? '');
-        $this->SetValueIfChanged('MdDetectionArea', strpos($table, '1') !== false);
-    }
-
-    private function GetMdSensitivity(): ?array
-    {
-        $node = $this->apiFeatureNodeGet('sensitivityMd', 'SENS');
+        $node ??= $this->apiFeatureNodeGet('sensitivityMd', 'SENS');
         if (!is_array($node)) {
             return null;
         }
@@ -2232,19 +2221,18 @@ class Reolink extends IPSModuleStrict
         return $actual === $levelCam;
     }
 
-    private function UpdateMdSensitivityStatus(): void
+    private function UpdateSensitivityStatus(): bool
     {
-        $st = $this->GetMdSensitivity();
+        $node = $this->apiFeatureNodeGet('sensitivityMd', 'SENS');
+        if ($node === null) return false;
+        if ($this->validateMdScope($node, 'MD-SCOPE-STATUS')) {
+            $this->SetValueIfChanged('MdDetectionArea', str_contains((string)$node['scope']['table'], '1'));
+        }
+        $st = $this->GetMdSensitivity($node);
         if ($st && $st['active'] !== null) {
             $this->SetValueIfChanged('MdSensitivity', 51 - max(1, min(50, (int)$st['active'])));
         }
-    }
-
-    private function UpdateSensitivityStatus(): void
-    {
-        $this->UpdateMdDetectionAreaStatus();
-        $this->UpdateMdSensitivityStatus();
-        $this->UpdateAiSensitivityStatus();
+        return true;
     }
 
     private function aiTypeByIdent(string $ident): ?string
@@ -2308,18 +2296,13 @@ class Reolink extends IPSModuleStrict
         return $actual === $level;
     }
 
-    private function UpdateAiSensitivityStatus(): void
+    private function UpdateAiSensitivityStatus(string $ident): bool
     {
-        foreach (['AiSensitivityPerson', 'AiSensitivityVehicle', 'AiSensitivityAnimal'] as $ident) {
-            $aiType = $this->aiTypeByIdent($ident);
-            if ($aiType === null) {
-                continue;
-            }
-            $node = $this->GetAiSensitivity($aiType);
-            if (is_array($node) && isset($node['sensitivity'])) {
-                $this->SetValueIfChanged($ident, max(0, min(100, (int)$node['sensitivity'])));
-            }
-        }
+        $type = $this->aiTypeByIdent($ident);
+        $node = $type === null ? null : $this->GetAiSensitivity($type);
+        if (!isset($node['sensitivity'])) return false;
+        $this->SetValueIfChanged($ident, max(0, min(100, (int)$node['sensitivity'])));
+        return true;
     }
 
     private function mdSegments(mixed $raw): array
@@ -2421,9 +2404,9 @@ class Reolink extends IPSModuleStrict
     // Auto-Tracking / AI-Konfiguration
     // ---------------------------
 
-    private function apiBuildAiCfgPayload(?bool $masterEnabled = null, ?string $trackKey = null, ?bool $trackValue = null): array
+    private function apiBuildAiCfgPayload(?bool $masterEnabled = null, ?string $trackKey = null, ?bool $trackValue = null, ?array $node = null): array
     {
-        $node = $this->apiFeatureNodeGet('aiCfg', 'AICFG');
+        $node ??= $this->apiFeatureNodeGet('aiCfg', 'AICFG');
         if (!$node) return [];
 
         $payload = ['channel' => $this->channel()];
@@ -2473,11 +2456,6 @@ class Reolink extends IPSModuleStrict
             'dog_cat' => $this->apiWriteMappedValue('aiCfg', 'AutoTrackAnimal', $enabled, 'AICFG-SET'),
             default   => false,
         };
-    }
-
-    private function UpdateAutoTrackingStatus(): void
-    {
-        $this->apiUpdateMappedFeature('aiCfg', 'AUTOTRACKING');
     }
 
     private function SetValueIfChanged(string $ident, mixed $value): void

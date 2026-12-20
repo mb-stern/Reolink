@@ -74,7 +74,7 @@ trait ReolinkApi
         $this->WriteAttributeString('ApiCache', '{}');
         $this->WriteAttributeString('AbilityCache', '');
         $this->SetBuffer('EventsRetry','0');
-        $this->SetBuffer('ExtraDue','{}');
+        $this->resetPollSchedule();
         $this->WriteAttributeInteger('BatchRetry', 0);
         $this->SendDebug('API', 'Cache manuell gelöscht', 0);
     }
@@ -119,7 +119,7 @@ trait ReolinkApi
 
     private function checkFeatureTick(): void
     {
-        if ($this->restartPending()) return;
+        if ($this->restartPending() || $this->pushHasPriority()) return;
         $lock = "REOCAM_{$this->InstanceID}_Exec";
         if (!IPS_SemaphoreEnter($lock, 0)) return;
         try {
@@ -297,45 +297,154 @@ trait ReolinkApi
                 $queue[] = $task;
             }
         }
+        foreach (self::EXTRA as $key => $_) {
+            if (!$this->selected($key)) continue;
+            if ($key === 'LedProgram' && in_array('WhiteLed', $queue, true)) continue;
+            $queue[] = $key;
+        }
         return $queue;
     }
 
-    private function runApiPollingTask(string $task): void
+    private function pollInterval(string $task): int
     {
-        $cfg = self::API_POLL_MAP[$task] ?? null;
-        if ($cfg === null) {
-            return;
-        }
+        return match ($task) {
+            'IR','WhiteLed','PowerLed','LedProgram' => 5,
+            'Siren','Record','AutoTracking','ManualRec' => 10,
+            'Push','PushConfig','FTP','Email','PTZ' => 15,
+            'Wifi','Battery' => 120,
+            'Storage','ChannelInfo' => 600,
+            default => 30
+        };
+    }
 
-        if (isset($cfg['domain'])) {
-            $this->apiUpdateMappedFeature($cfg['domain'], strtoupper((string)$task));
-            return;
-        }
+    private function resetPollSchedule(): void
+    {
+        $this->SetBuffer('PollDue', '{}');
+        $this->SetBuffer('PollLoad', '{}');
+    }
 
-        if (isset($cfg['method']) && method_exists($this, $cfg['method'])) {
-            $this->{$cfg['method']}(...($cfg['args'] ?? []));
+    private function pushHasPriority(): bool
+    {
+        $workers = json_decode($this->GetBuffer('SnapshotWorkers'), true) ?: [];
+        return ($workers && max($workers) > time()) || $this->GetBuffer('TcpInbox') !== '' || $this->GetBuffer('PushQueue') !== ''
+            || (float)$this->GetBuffer('PushPriorityUntil') > microtime(true);
+    }
+
+    private function dueTasks(array $tasks, array $due, int $now): array
+    {
+        $ready = [];
+        foreach ($tasks as $task) {
+            $deadline = $due[$task] ?? $now;
+            if ($deadline <= $now) $ready[$task] = [$deadline, $this->pollInterval($task)];
+        }
+        // Old deadlines move to the front even with single commands and a busy camera.
+        asort($ready);
+        return array_keys($ready);
+    }
+
+    private function apiGroups(array $queue): array
+    {
+        $groups = [];
+        $limit = time() < $this->ReadAttributeInteger('BatchRetry') ? 1
+            : max(1, min(5, $this->ReadPropertyInteger('BatchSize')));
+        $batch = null;
+        foreach ($queue as $task) {
+            // PTZ and sensitivity have their own request formats. AI commands share
+            // a command ID, so their answers must never be matched by command name.
+            if (isset(self::API_POLL_MAP[$task]['method'])) {
+                $groups[] = [$task];
+                continue;
+            }
+            if ($batch === null || count($groups[$batch]) >= $limit) {
+                $batch = count($groups);
+                $groups[] = [];
+            }
+            $groups[$batch][] = $task;
+        }
+        return $groups;
+    }
+
+    // Only routine reads contribute to this measurement. A rejected camera
+    // command on a responsive connection is not a transport failure.
+    private ?array $pollSample = null;
+
+    private function pauseBackgroundReads(): bool
+    {
+        return $this->pollSample !== null && ($this->pushHasPriority() || $this->pollSample['failed']
+            || $this->pollSample['peak'] >= 750 || $this->pollSample['requests'] >= $this->pollSample['budget']);
+    }
+
+    private function adjustPollLoad(array $load, int $peakMs, bool $failed, int $now): array
+    {
+        $level = $load['level'] ?? 0;
+        $slow = $peakMs >= 750 ? ($load['slow'] ?? 0) + 1 : 0;
+        $fast = !$failed && $peakMs < 500 ? ($load['fast'] ?? 0) + 1 : 0;
+        if ($failed || $peakMs >= 2000 || $slow >= 2) {
+            $level = min(2, $level + 1);
+            $slow = 0;
+        } elseif ($fast >= 4) {
+            $level = max(0, $level - 1);
+            $fast = 0;
+        }
+        $next = $now + 5 * (1 << $level);
+        return compact('level','slow','fast','next');
+    }
+
+    private function scheduledGroups(array $tasks, array $due, int $now, int $budget): array
+    {
+        $ready = $this->dueTasks($tasks, $due, $now);
+        // Reserve the first batch for the lights only when there is room for
+        // overdue work as well. With single reads keep strict deadline order.
+        if ($budget > 1 && $this->ReadPropertyInteger('BatchSize') >= 3
+            && time() >= $this->ReadAttributeInteger('BatchRetry')) {
+            $lights = array_filter($ready, fn($task) => $this->pollInterval($task) === 5);
+            $ready = array_merge($lights, array_diff($ready, $lights));
+        }
+        return array_slice($this->apiGroups($ready), 0, $budget);
+    }
+
+    private function pollScheduled(int $now): void
+    {
+        $load = json_decode($this->GetBuffer('PollLoad'), true) ?: [];
+        if (($load['next'] ?? 0) > $now || $this->pushHasPriority()) return;
+        $tasks = $this->buildApiPollingQueue();
+        $due = json_decode($this->GetBuffer('PollDue'), true) ?: [];
+        $due = array_intersect_key($due, array_flip($tasks)) + array_fill_keys($tasks, $now);
+        $budget = [4,2,1][$load['level'] ?? 0];
+        $groups = $this->scheduledGroups($tasks, $due, $now, $budget);
+        if (!$groups) return;
+        $started = microtime(true);
+        $this->pollSample = ['requests'=>0, 'peak'=>0, 'failed'=>false, 'budget'=>$budget];
+        try {
+            foreach ($groups as $group) {
+                $this->checkTimerGeneration();
+                if ($this->pushHasPriority() || $this->restartPending()) break;
+                if (count($group) > 1 && time() < $this->ReadAttributeInteger('BatchRetry')) break;
+                $result = $this->pollGroup($group);
+                $this->checkTimerGeneration();
+                foreach ($result as $task => $ok) {
+                    $delay = $this->pollInterval($task);
+                    if (!$ok && !$this->pollSample['failed']) $delay = max(300, $delay);
+                    $due[$task] = $now + $delay;
+                }
+                if ($this->pauseBackgroundReads() || microtime(true) - $started >= 1.5) break;
+            }
+            $this->SetBuffer('PollDue', json_encode($due));
+            if (!$this->pollSample['requests']) return;
+            $next = $this->adjustPollLoad($load, $this->pollSample['peak'], $this->pollSample['failed'], $now);
+            $this->SetBuffer('PollLoad', json_encode($next));
+            if (($load['level'] ?? 0) !== $next['level']) {
+                $this->dbg('API', sprintf('Abfragetakt %d s · längste Antwort %d ms%s',
+                    $next['next'] - $now, $this->pollSample['peak'], $this->pollSample['failed'] ? ' · Verbindungsfehler' : ''));
+            }
+        } finally {
+            $this->pollSample = null;
         }
     }
 
     public function ExecuteApiRequests(bool $force = false)
     {
         $this->runApiTimer(fn() => $this->executeApiTick($force));
-    }
-
-    private function apiGroups(array $queue): array
-    {
-        $groups = [];
-        $limit = max(1, min(5, $this->ReadPropertyInteger('BatchSize')));
-        foreach ($queue as $task) {
-            $last = count($groups) - 1;
-            if ($last >= 0 && count($groups[$last]) < $limit && isset(self::API_POLL_MAP[$task]['domain'])
-                && isset(self::API_POLL_MAP[$groups[$last][0]]['domain'])) {
-                $groups[$last][] = $task;
-            } else {
-                $groups[] = [$task];
-            }
-        }
-        return $groups;
     }
 
     private function executeApiTick(bool $force): void
@@ -366,9 +475,15 @@ trait ReolinkApi
                 $this->monitorRestart($now);
                 return;
             }
+            if ($this->pushHasPriority()) return;
+            $load = json_decode($this->GetBuffer('PollLoad'), true) ?: [];
+            if (!$force && ($load['next'] ?? 0) > $now) return;
             $wasOffline = $this->ReadAttributeInteger('ApiConnectionFailures') >= 3;
             $this->UpdateOnlineStatus();
-            if (!$this->apiEnsureToken()) return;
+            if (!$this->apiEnsureToken()) {
+                $this->SetBuffer('PollLoad', json_encode($this->adjustPollLoad($load, 0, true, $now)));
+                return;
+            }
             if ($this->ReadAttributeInteger('ApiConnectionFailures') >= 3) return;
 
             if ($force || $wasOffline || !$this->ReadAttributeInteger('LastFeatureCheck')) {
@@ -381,25 +496,7 @@ trait ReolinkApi
                 $this->WriteAttributeInteger('DevInfoLastRefresh', $now);
             }
 
-            $started = microtime(true);
-            $this->refreshExtras();
-            $queue = $this->buildApiPollingQueue();
-            if (empty($queue)) {
-                return;
-            }
-
-            $groups = $this->apiGroups($queue);
-            $index = $this->ReadAttributeInteger('ApiQueueIndex') % count($groups);
-            $this->WriteAttributeInteger('ApiQueueIndex', ($index + 1) % count($groups));
-            if ($index === 0) {
-                $previous = (float)$this->GetBuffer('ApiRoundStart');
-                $this->SetBuffer('ApiRoundStart',(string)$started);
-                if ($previous && !$force) {
-                    $this->dbg('API',sprintf('Letzte Runde %.1f s · %d Gruppen · Takt 5 s',$started-$previous,count($groups)));
-                }
-            }
-            $this->pollGroup($groups[$index]);
-            if (microtime(true)-$started >= 5) $this->debugState('API','slow-group','Abfragegruppe dauert mindestens 5 Sekunden');
+            $this->pollScheduled(time());
 
         } finally {
             if (function_exists('IPS_SemaphoreLeave')) {
@@ -697,6 +794,7 @@ trait ReolinkApi
             $http = 0;
             $problem = '';
             $response = $this->apiHttpPostJson($url, $cmdPayload, $topic, $suppressError, $http, $problem);
+            if ($this->pollSample !== null && ($http >= 500 || $http === 429)) $this->pollSample['failed'] = true;
             $rejected = in_array($http, [401, 403], true);
             $failure = '';
             $batch = count($cmdPayload) > 1;
@@ -870,6 +968,7 @@ trait ReolinkApi
 
         $versions = ['v20' => $cmdV20, 'legacy' => $cmdLegacy];
         foreach ($versions as $version => $command) {
+            if ($this->pollSample !== null && ($this->pushHasPriority() || $this->pollSample['failed'])) return 'unsupported';
             $param = ['channel' => $this->channel()];
             $result = $this->apiCall([['cmd' => $command, 'action' => $action, 'param' => $param]], 'PROBE', true);
             $def = self::API_DEFS[$domain];
@@ -878,6 +977,7 @@ trait ReolinkApi
                 $variant = $version === 'v20' ? 'V20' : 'Legacy';
                 $this->dbg('API', $def['label'] . " – $variant bestätigt ($command)");
                 $this->apiVersionSet($domain, $version);
+                if ($this->pollSample !== null) $this->pollSample['probed'][$domain] = $result[0]['value'][$key];
                 return $version;
             }
         }
@@ -948,6 +1048,9 @@ trait ReolinkApi
             return null;
         }
 
+        if (isset($this->pollSample['probed'][$domain])) {
+            return [['cmd'=>$cmd, 'code'=>0, 'value'=>[$this->apiNodeName($domain)=>$this->pollSample['probed'][$domain]]]];
+        }
         $payload = [[
             'cmd'    => $cmd,
             'action' => (int)$d['actionGet'],
@@ -962,7 +1065,7 @@ trait ReolinkApi
         }
 
         // Manche Firmware nimmt GetIrLights nur mit action=1 an.
-        if (isset($d['actionGetFallback'])) {
+        if (isset($d['actionGetFallback']) && !$this->pauseBackgroundReads()) {
             $payload[0]['action'] = (int)$d['actionGetFallback'];
             $res = $this->apiCall($payload, $topic ?: strtoupper($domain), false);
             if (is_array($res) && (($res[0]['code'] ?? -1) === 0)) {
@@ -1115,7 +1218,7 @@ trait ReolinkApi
             return false;
         }
 
-        $node ??= $this->apiFeatureNodeGet($domain, $topic ?: strtoupper($domain));
+        $node ??= $this->readMappedSettings($domain, $topic ?: strtoupper($domain));
         if (!is_array($node)) {
             return false;
         }
@@ -1139,6 +1242,75 @@ trait ReolinkApi
         }
 
         return true;
+    }
+
+    // One explicit script call, one command family. Independent RequestAction
+    // calls stay synchronous and are never delayed or merged across users.
+    public function SetCameraSettings(string $settings): bool
+    {
+        $changes = json_decode($settings, true);
+        if (!$this->isActive() || $this->restartPending() || !is_array($changes) || !$changes) return false;
+        $domain = self::API_ACTION_MAP[array_key_first($changes)]['domain'] ?? '';
+        if (!in_array($domain, ['whiteLed','aiCfg','email'], true)
+            || !$this->selected(self::API_DEFS[$domain]['prop'])
+            || ($domain === 'email' && $this->ReadPropertyBoolean('ExperimentalNvr'))) return false;
+        foreach ($changes as $ident => $value) {
+            $cfg = self::API_ACTION_MAP[$ident] ?? null;
+            if (!$cfg || $cfg['domain'] !== $domain || ($cfg['type'] === 'bool' ? !is_bool($value) : !is_int($value))) return false;
+            if (($ident === 'Mode' && !in_array($value, [0,1,2], true))
+                || ($ident === 'Bright' && ($value < 0 || $value > 100))
+                || ($ident === 'EmailContent' && ($value < 0 || $value > 3))
+                || ($ident === 'EmailInterval' && !$this->IntervalSecondsToString($value))) return false;
+        }
+        $lock = 'REOCAM_' . $this->InstanceID . '_Exec';
+        if (!IPS_SemaphoreEnter($lock, 2000)) return false;
+        try {
+            $node = $domain === 'whiteLed' ? [] : $this->apiFeatureNodeGet($domain, 'SET-CHECK');
+            if ($node === null) return false;
+            $payload = ['channel'=>$this->channel()];
+            foreach ($changes as $ident => $value) {
+                if ($domain === 'whiteLed') {
+                    $field = self::API_WRITE_MAP[$domain][$ident]['payloads'][0][0][0];
+                    $payload[$field] = (int)$value;
+                } elseif ($domain === 'aiCfg') {
+                    $key = ['AutoTrackPerson'=>'people','AutoTrackVehicle'=>'vehicle','AutoTrackAnimal'=>'dog_cat'][$ident] ?? null;
+                    $part = $this->apiBuildAiCfgPayload($key === null ? $value : null, $key, $value, $node);
+                    if (!$part) return false;
+                    $payload = array_replace($payload, $part);
+                    if (isset($part['trackType'])) $node['trackType'] = $part['trackType'];
+                } elseif ($ident === 'EmailNotify') {
+                    if ($this->apiVersionGet('email') === 'legacy' && count($changes) > 1) return false;
+                    $payload['enable'] = (int)$value;
+                } else {
+                    $part = $this->emailSetting($node, $ident, $value);
+                    if (!$part) return false;
+                    $payload += $part;
+                }
+            }
+            if (!$this->apiFeatureSet($domain, $payload, 'SET')) return false;
+            $after = $this->readMappedSettings($domain, 'SET-VERIFY');
+            if (!$after || !$this->apiUpdateMappedFeature($domain, 'SET-VERIFY', $after)) return false;
+            foreach ($changes as $ident => $value) {
+                $map = self::API_READ_MAP[$domain][$ident];
+                $raw = $this->apiFirstMappedValue($after, $map);
+                if ($raw === null || $this->apiConvertReadValue($raw, $map['type']) !== $value) return false;
+            }
+            return true;
+        } finally {
+            IPS_SemaphoreLeave($lock);
+        }
+    }
+
+    private function readMappedSettings(string $domain, string $topic): ?array
+    {
+        if ($domain === 'whiteLed' && $this->selected('LedProgram')) {
+            $answer = $this->apiCall([$this->extraRequest('LedProgram')], $topic, true);
+            if (isset($answer[0]['value']['WhiteLed'])) {
+                $this->readExtra('LedProgram', $answer);
+                return $this->apiExtractNode($answer, $domain);
+            }
+        }
+        return $this->apiFeatureNodeGet($domain, $topic);
     }
 
     private function apiWriteMappedValue(string $domain, string $ident, mixed $value, string $topic = ''): bool

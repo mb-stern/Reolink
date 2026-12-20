@@ -7,6 +7,7 @@ trait ReolinkMedia
     private function startPushSnapshot(int $mask): void
     {
         $id = (int)$this->InstanceID;
+        $this->SetBuffer('PushPriorityUntil', (string)(microtime(true) + 2));
         $this->dbg('SNAPSHOT', 'TCP-Push – Bildabruf gestartet');
         // Only numeric arguments. Do not block the socket or subsequent alarms on camera HTTP.
         if (!IPS_RunScriptText("if (IPS_InstanceExists($id)) REOCAM_PushSnapshot($id, $mask);")) {
@@ -236,6 +237,30 @@ trait ReolinkMedia
     }
 
     private function fetchSnapshot(bool $video = false): ?string
+    {
+        if ($video) return $this->requestSnapshot(true);
+        // Several alarms may fetch images concurrently. Expire abandoned markers.
+        $key = bin2hex(random_bytes(8));
+        $this->markSnapshot($key, true);
+        try {
+            return $this->requestSnapshot(false);
+        } finally {
+            $this->markSnapshot($key, false);
+        }
+    }
+
+    private function markSnapshot(string $key, bool $active): void
+    {
+        $this->pushBufferLock(function () use ($key, $active) {
+            $workers = json_decode($this->GetBuffer('SnapshotWorkers'), true) ?: [];
+            $workers = array_filter($workers, static fn($until) => $until > time());
+            if ($active) $workers[$key] = time() + 30;
+            else unset($workers[$key]);
+            $this->SetBuffer('SnapshotWorkers', json_encode($workers));
+        });
+    }
+
+    private function requestSnapshot(bool $video): ?string
     {
         $legacy = $this->ReadPropertyBoolean('LegacySnapshot');
         $compact = $video && $this->GetBuffer('VideoNativeSize') === '1';

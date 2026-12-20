@@ -42,6 +42,7 @@ function curl_exec($ch) {
     }
     if (!$queue) throw new RuntimeException('Unexpected request');
     $item = array_shift($queue);
+    if ($item === false) return false;
     return is_string($item) ? $item : json_encode(array_is_list($item) ? $item : [$item]);
 }
 function curl_multi_init() { return true; }
@@ -872,7 +873,8 @@ $config = $upgrade->p;
 $start = count($calls);
 $dev = ['cmd'=>'GetDevInfo','code'=>0,'value'=>['DevInfo'=>['model'=>'RLC']]];
 $read = ['cmd'=>'GetPushV20','code'=>0,'value'=>['Push'=>['enable'=>1]]];
-$queue = [$login, $dev, $read, $read, $read];
+// Each apply needs one read. The first successful V20 probe supplies the value.
+$queue = [$login, $dev, $read, $read];
 $upgrade->ApplyChanges();
 $upgrade->ApplyChanges();
 assert(!$queue && $config === $upgrade->p && $upgrade->GetIDForIdent('StreamURL') === 45678);

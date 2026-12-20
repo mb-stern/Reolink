@@ -247,7 +247,9 @@ Für den normalen Betrieb reichen die Standardwerte. Unter **API-Funktionen → 
 - **HTTPS** am Gerät einschalten und die Zertifikatsprüfung aktivieren, sobald der Kameraname und die Zertifikatskette zum Vertrauensspeicher des Symcon-Servers passen. Die Prüfung ist wegen bestehender selbstsignierter Zertifikate standardmässig aus. RTSP enthält weiterhin Zugangsdaten.
 - **Snapshots** verwenden standardmässig den Sitzungstoken. Die Option für ältere Firmware überträgt Benutzer und Passwort in der Adresse. Nur bei Bedarf aktivieren. Das Archiv übernimmt dasselbe JPEG. Die Bildsperre gilt je Ereignistyp und ist ab Werk ausgeschaltet.
 - **Nachlaufzeit** für Erkennungen ab Werk 5 Sekunden. Beim Polling gilt mindestens das Doppelte des Polling-Intervalls plus eine Sekunde, damit ein einzelner ausgefallener Abruf die Anzeige nicht unterbricht. Die Lichtsteuerung hat eine eigene Nachlaufzeit.
-- **API-Intervall** fest auf fünf Sekunden eingestellt. Pro Durchlauf wird eine Gruppe mit standardmässig bis zu drei einfachen Lesebefehlen und höchstens eine fällige Zusatzfunktion abgefragt. Vier Gruppen brauchen regulär 20 Sekunden, sechs Gruppen 30 Sekunden. Bei laufender API-Abfrage wird der nächste reguläre Timeraufruf übersprungen. Im Debug meldet das Modul die tatsächliche Dauer jeder abgeschlossenen Abfragerunde beim Start der nächsten Runde. Die Variable „API-Antwortzeit (ms)“ misst eine einzelne Anfrage. Bei unvollständigen Antworten fällt das Modul für zehn Minuten auf Einzelabrufe zurück. KI-Polling und komplexe Funktionen wie Sensitivität sind separat.
+- **API-Abfragen** laufen automatisch nach Priorität. Zielwerte sind 5 Sekunden für IR, Spotlight und Status-LED, 10 Sekunden für Sirene, Aufnahme und Auto-Tracking, 15 Sekunden für Push-Benachrichtigungen, E-Mail, FTP und PTZ sowie 30 Sekunden für Sensitivität, Bild und Ton. WLAN und Akku werden alle 2 Minuten geprüft, Speicher und Kanalinformationen alle 10 Minuten.
+- **Kameralast** schätzt das Modul anhand von Antwortzeiten und Verbindungsfehlern. Es bündelt bis zu fünf kompatible Lesebefehle pro Anfrage (standardmässig drei). Bei langsamen Antworten oder Verbindungsproblemen verlängert es den Takt von 5 auf 10 oder 20 Sekunden und reduziert die Anzahl der Abfragegruppen. Nach jeweils vier schnellen Durchläufen erhöht es das Tempo schrittweise. Änderungen des Takts erscheinen im Debug. Bei unvollständigen Sammelantworten verwendet das Modul zehn Minuten lang Einzelabrufe.
+- **TCP-Push und Ereignisbilder** haben Vorrang. Während der Verarbeitung können fällige Abfragen länger warten. Bereits laufende Anfragen werden abgeschlossen. Kurze Zustandswechsel zwischen zwei Abfragen können unbemerkt bleiben.
 - **API-Funktionen** enthält die Tabelle „Erkannte API-Funktionen“. **Bestätigt** bedeutet, dass eine Leseabfrage erfolgreich war. **Gemeldet** beruht auf der Geräteauskunft (`GetAbility`). **Unbekannt** bedeutet, dass ein Nachweis fehlt. Die Verfügbarkeit einzelner Schreibbefehle kann davon abweichen.
 - **Variante** zeigt die pro Funktion gewählte Befehlsfamilie. Das Modul prüft zuerst **V20**, auch bei `scheduleVersion = 0`. Scheitert der Leseversuch, folgt **Legacy**. Erst ein erfolgreicher Leseversuch legt die Variante fest. **Standard** steht für einen festen Befehl. Bei **Offen** bleiben beide Befehle ungeklärt.
 - **Lesen** und **Schreiben** zeigen die zugehörigen API-Befehle. Bei der MD-Sensitivität heissen sie beispielsweise `GetMdAlarm` und `SetMdAlarm` oder bei Legacy `GetAlarm` und `SetAlarm`. Die Prüfung führt keine Schreibbefehle aus und bestätigt keine Schreibrechte. Für PTZ zeigt die Tabelle die Preset-Befehle. Bewegungen verwenden `PtzCtrl`.
@@ -316,6 +318,28 @@ Symcon registriert den lokalen Empfangspfad beim Erstellen der Instanz. Die Kame
 ---
 
 ## 8. Erweiterte Instanzfunktionen
+
+### Einstellungen gemeinsam senden
+
+Mit `REOCAM_SetCameraSettings` übergibt ein Skript mehrere Werte einer aktivierten Funktion in einem Aufruf. Das Modul sendet einen gemeinsamen Schreibbefehl und prüft die Werte durch Rücklesen. Ist die Bestätigung unvollständig oder weicht ein Wert ab, liefert die Funktion `false`. Die Kamera kann dann schon einzelne Änderungen übernommen haben.
+
+```php
+$ok = REOCAM_SetCameraSettings($instanzID, json_encode([
+    'WhiteLed' => true,
+    'Mode' => 1,
+    'Bright' => 65
+]));
+```
+
+Je Aufruf ist eine der folgenden Gruppen möglich.
+
+- Spotlight mit `WhiteLed` (Boolean), `Mode` (0–2) und `Bright` (0–100).
+- Auto-Tracking mit `AutoTracking`, `AutoTrackPerson`, `AutoTrackVehicle` und `AutoTrackAnimal` (jeweils Boolean). Unveränderte Erkennungsarten bleiben erhalten.
+- E-Mail bei Direktkameras mit `EmailInterval` (30, 60, 300, 600 oder 1800 Sekunden) und `EmailContent` (0–3). `EmailNotify` (Boolean) lässt sich bei V20 mit den beiden Werten kombinieren. Bei Legacy muss es einzeln gesetzt werden.
+
+Einzelne Schaltaktionen in der Visualisierung werden weiterhin sofort ausgeführt. Rekorderweite Einstellungen bleiben separat.
+
+### Weitere Funktionen
 
 - REOCAM_SetInstanceStatus (Beispiel: 'REOCAM_SetInstanceStatus (INSTANZ-ID, false);' deaktiviert die Instanz)
 - REOCAM_PTZ_GotoPreset (Beispiel: 'REOCAM_PTZ_GotoPreset (INSTANZ-ID, 0);' fährt auf Preset mit ID 0, in der Regel der erste Preset)

@@ -225,7 +225,7 @@ trait ReolinkExtras
                 $this->LogMessage($state['message'], $timeout ? KL_WARNING : KL_MESSAGE);
                 $this->dbg('REBOOT',$state['message']);
                 if (!$timeout) $this->SetValueIfChanged('KameraOnline', true);
-                $this->SetBuffer('ApiRoundStart', '');
+                $this->resetPollSchedule();
                 $this->SetBuffer('PushStart', (string)microtime(true));
             }
         }
@@ -304,9 +304,7 @@ trait ReolinkExtras
 
     private function configureExtras(array $disabled): void
     {
-        $this->SetBuffer('ApiRoundStart','');
-        $this->SetBuffer('NextRoundReport','');
-        $this->SetBuffer('ExtraDue','{}');
+        $this->resetPollSchedule();
         $this->SetBuffer('ExtraSeen','{}');
         $this->SetBuffer('EventsRetry','0');
         $this->SetBuffer('ChannelDetails','');
@@ -382,27 +380,6 @@ trait ReolinkExtras
     }
 
     // Share the five-second API timer and its lock. At most one optional read per tick.
-    private function refreshExtras(): void
-    {
-        $due = json_decode($this->GetBuffer('ExtraDue'),true) ?: [];
-        $next = [];
-        foreach (self::EXTRA as $key=>$def) {
-            if ($this->selected($key) && ($due[$key] ?? 0) <= time()) $next[$key] = $due[$key] ?? 0;
-        }
-        if (!$next) return;
-        asort($next);
-        $key = array_key_first($next);
-        $ok = $this->readExtra($key) !== null;
-        $interval = match ($key) {
-            'Storage','ChannelInfo'=>600, 'Wifi','Battery'=>120, 'ManualRec'=>10, default=>30
-        };
-        $due[$key] = time() + ($ok ? $interval : 300);
-        $this->SetBuffer('ExtraDue', json_encode($due));
-        $seen = json_decode($this->GetBuffer('ExtraSeen'),true) ?: [];
-        $seen[$key] = $ok;
-        $this->SetBuffer('ExtraSeen',json_encode($seen));
-    }
-
     private function storageSummary(array $drives): ?string
     {
         if (isset($drives['capacity'])) $drives = [$drives];
@@ -450,12 +427,20 @@ trait ReolinkExtras
         };
     }
 
-    private function readExtra(string $key): ?array
+    private function extraRequest(string $key): array
     {
-        [$cmd,$nodeName,,$write,$type] = self::EXTRA[$key];
+        $cmd = self::EXTRA[$key][0];
         $host = in_array($key,['Storage','Wifi','PushConfig'],true);
         $param = $host ? (object)[] : ['channel'=>$this->channel()];
-        $result = $this->apiCall([['cmd'=>$cmd,'action'=>in_array($key,['PowerLed','LedProgram'],true) ? 1 : 0,'param'=>$param]],'EXTRA',true);
+        return ['cmd'=>$cmd,'action'=>in_array($key,['PowerLed','LedProgram'],true) ? 1 : 0,'param'=>$param];
+    }
+
+    private function readExtra(string $key, ?array $result = null): ?array
+    {
+        [, $nodeName, , $write] = self::EXTRA[$key];
+        $host = in_array($key,['Storage','Wifi','PushConfig'],true);
+        $ownRead = $result === null;
+        $result ??= $this->apiCall([$this->extraRequest($key)],'EXTRA',true);
         $data = $result[0]['value'] ?? null;
         $node = $nodeName === '' ? $data : ($data[$nodeName] ?? null);
         if (!is_array($node)) return null;
@@ -463,6 +448,7 @@ trait ReolinkExtras
         if (!$host && isset($node['channel']) && !in_array($node['channel'],[$this->channel(),(string)$this->channel()],true)) return null;
         $modes = [];
         if ($key === 'LedProgram') {
+            if ($ownRead && $this->selected('EnableApiWhiteLed')) $this->apiUpdateMappedFeature('whiteLed', 'LED', $node);
             $modes = $result[0]['range']['WhiteLed']['mode'] ?? [];
             if (!is_array($modes) || !array_is_list($modes)) return null;
             $modes = array_values(array_intersect(array_keys(self::ENUMS['program']),array_filter($modes,'is_int')));
