@@ -417,6 +417,9 @@ trait ReolinkEvents
     {
         $observed = json_decode($this->GetBuffer('PushTypes'), true) ?: [];
         $names = ['people'=>'Person','vehicle'=>'Fahrzeug','dog_cat'=>'Tier','motion'=>'Bewegung','visitor'=>'Klingeln'];
+        if (!empty($states['_firstReport'])) {
+            foreach (self::PUSH_IMAGES as $ident => $_) $this->SetBuffer('Detection_TCP_' . $ident, '');
+        }
         $snapshots = 0;
         foreach ($names as $type => $name) {
             if (!isset($states[$type])) continue;

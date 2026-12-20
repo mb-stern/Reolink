@@ -57,20 +57,21 @@ trait ReolinkTcp
     }
 
     // Only the owner may reinitialize a dedicated Client Socket. Never apply pending user edits.
-    private function refreshPushSocket(int $socket): void
+    private function refreshPushSocket(int $socket): bool
     {
-        if (IPS_HasChanges($socket) || !$this->validSocket() || $this->socketOwner() !== $this->InstanceID) return;
+        if (IPS_HasChanges($socket) || !$this->validSocket() || $this->socketOwner() !== $this->InstanceID) return false;
         foreach (IPS_GetInstanceList() as $id) {
             if ($id === $socket || !IPS_InstanceExists($id)) continue;
             $info = IPS_GetInstance($id);
             if ($info['ConnectionID'] === $socket && $info['ModuleInfo']['ModuleID'] !== self::CAMERA) {
                 $this->dbg('TCP', "Client Socket #$socket wird von einem anderen Modul verwendet. Kein Neustart.");
-                return;
+                return false;
             }
         }
-        if (IPS_HasChanges($socket) || IPS_GetInstance($this->InstanceID)['ConnectionID'] !== $socket) return;
+        if (IPS_HasChanges($socket) || IPS_GetInstance($this->InstanceID)['ConnectionID'] !== $socket) return false;
         $ok = IPS_ApplyChanges($socket);
         $this->dbg('TCP', "Client Socket #$socket" . ($ok ? ' neu initialisiert' : ' konnte nicht neu initialisiert werden'));
+        return (bool)$ok;
     }
 
     private function displayRetry(bool $retry): void
@@ -80,6 +81,13 @@ trait ReolinkTcp
         $this->SetBuffer('PortRetryVisible', $flag);
         $this->UpdateFormField('RetryPort', 'visible', $retry);
         $this->UpdateFormField('EventStatus', 'visible', !$retry);
+    }
+
+    private function startChallenge(): void
+    {
+        $this->dbg('TCP', 'Anmeldung gestartet');
+        $this->SetBuffer('Phase', 'challenge');
+        $this->sendFrame(1, '', true);
     }
 
     public function Maintain(): void
@@ -125,11 +133,11 @@ trait ReolinkTcp
             $age = $now - (int)$this->GetBuffer('Sent');
             if ($phase === '') {
                 if ($now < (int)$this->GetBuffer('Retry')) return;
-                $this->dbg('TCP', 'Anmeldung gestartet');
-                $this->SetBuffer('Phase', 'challenge');
-                $this->sendFrame(1, '', true);
+                $this->startChallenge();
             } elseif ($phase !== 'listen') {
-                if ($age > 12) {
+                // A stale socket after a reload can swallow the initial challenge.
+                $firstChallenge = $phase === 'challenge' && !$this->GetBuffer('HandshakeTimeouts');
+                if ($age > 12 || ($firstChallenge && $age >= 5)) {
                     $step = ['challenge'=>'Anmeldeanfrage','login'=>'Anmeldung','subscribe'=>'Ereignisabonnement'][$phase] ?? 'Verbindung';
                     $this->dbg('TCP', "Zeitüberschreitung – $step nach $age Sekunden");
                     $attempt = (int)$this->GetBuffer('HandshakeTimeouts') + 1;
@@ -138,7 +146,11 @@ trait ReolinkTcp
                         $this->resetSession();
                         $this->showEventStatus('TCP-Push wird neu verbunden.');
                         try {
-                            $this->refreshPushSocket($socket);
+                            if ($this->refreshPushSocket($socket) && $this->validSocket()
+                                && IPS_GetInstance($this->InstanceID)['ConnectionID'] === $socket
+                                && $this->socketOwner() === $this->InstanceID) {
+                                $this->startChallenge();
+                            }
                         } catch (Throwable $e) {
                             $this->dbg('TCP', "Client Socket #$socket konnte nicht neu initialisiert werden – " . get_class($e));
                         }
@@ -416,7 +428,10 @@ trait ReolinkTcp
                 if ($active) $row['positive'][$type] = microtime(true);
                 $row['state'][$type] = (int)$active;
             }
+            $firstReport = !isset($channels[$id]);
             $channels[$id] = $row;
+            // Keep the session boundary ordered with queued events, also for shared NVR channels.
+            if ($firstReport) $row['state']['_firstReport'] = true;
             $socket = IPS_GetInstance($this->InstanceID)['ConnectionID'];
             foreach (IPS_GetInstanceListByModuleID(self::CAMERA) as $target) {
                 try {

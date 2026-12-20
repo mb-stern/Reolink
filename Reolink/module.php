@@ -1786,8 +1786,8 @@ class Reolink extends IPSModuleStrict
         }
         if ($currentValue !== $newValue) $this->SetValue($ident, $newValue);
         if ($snapshots !== null) {
-            // A second rising edge can occur while the hold timer still keeps the variable true.
-            if ($newValue && (!$currentValue || $old !== '1') && $this->ReadPropertyBoolean('ShowSnapshots')) {
+            // Only the camera reports the end of an alarm. The hold timer controls the display.
+            if ($newValue && $old !== '1' && $this->ReadPropertyBoolean('ShowSnapshots')) {
                 $snapshots |= self::PUSH_IMAGES[$ident];
             }
         } elseif ($newValue && !$currentValue && $this->ReadPropertyBoolean("ShowSnapshots")) {
