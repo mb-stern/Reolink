@@ -546,9 +546,15 @@ class Reolink extends IPSModuleStrict
             $this->UpdateFormField('RebootResult', 'caption', $result);
             return;
         }
+        if ($Ident === 'ApiTechnical') {
+            // Changing columns must never replace the editable rows or reload the form.
+            $this->UpdateFormField('ApiSelection', 'columns', json_encode($this->selectionColumns((bool)$Value)));
+            return;
+        }
         if ($Ident === 'ApiHelp') {
             if (is_string($Value) && isset(self::OPTIONS[$Value])) {
-                $this->UpdateFormField('ApiDetails','caption',trim(self::OPTIONS[$Value][2] . ' ' . $this->extraCommands($Value)));
+                $row = $this->selectionRows()[$Value] ?? null;
+                if ($row) $this->UpdateFormField('ApiDetails','caption',self::OPTIONS[$Value][2] . ' ' . $row['details']);
             }
             return;
         }
@@ -797,15 +803,16 @@ class Reolink extends IPSModuleStrict
                     'type'    => 'ExpansionPanel',
                     'caption' => 'API-Funktionen',
                     'items'   => [
+                        ['type'=>'CheckBox','name'=>'ApiTechnical','caption'=>'Technische Details anzeigen','value'=>false,
+                            'onChange'=>'IPS_RequestAction($id, "ApiTechnical", $ApiTechnical);'],
                         $this->selectionForm(),
-                        ['type'=>'Label','name'=>'ApiDetails','caption'=>'Zeile auswählen für weitere Informationen.'],
-                        ['type'=>'ExpansionPanel','caption'=>'Technische Details','items'=>[
+                        ['type'=>'Label','name'=>'ApiDetails','caption'=>'Für den aktuellen Prüfstatus auf den Funktionsnamen klicken.'],
+                        ['type'=>'ExpansionPanel','caption'=>'API-Prüfung und Einstellungen','items'=>[
                             ['type'=>'Button','caption'=>'API-Cache zurücksetzen und neu prüfen',
                                 'onClick'=>'IPS_RequestAction($id, "ResetApiCache", true);'],
                             ['type'=>'Label','name'=>'FeatureProgress','caption'=>$this->featureProgress()],
-                            $this->apiFeatureList(),
                             $this->runtimeForm(),
-                            ['type'=>'Label','caption'=>'Bestätigt = erfolgreich gelesen. Gemeldet = Geräteangabe. Offen = noch ungeklärt.']
+                            ['type'=>'Label','caption'=>'Bestätigt bedeutet erfolgreich gelesen. Schreibrechte werden dabei nicht geprüft.']
                         ]],
                         ['type'=>'CheckBox','name'=>'ApiDiagnostics','caption'=>'API-Diagnose']
                     ]
@@ -1343,47 +1350,6 @@ class Reolink extends IPSModuleStrict
         $features['presets'] = ['label' => 'PTZ / Presets', 'get' => 'GetPtzPreset', 'set' => 'SetPtzPreset'];
         $features['zoom'] = ['label' => 'Zoom / Fokus', 'get' => 'GetZoomFocus', 'set' => 'StartZoomFocus'];
         return $features;
-    }
-
-    private function apiFeatureList(): array
-    {
-        $ability = $this->apiGetAbilityCached(true);
-        $seen = json_decode($this->ReadAttributeString('ApiCache'), true) ?: [];
-        $features = $this->featureDefinitions();
-        $rows = [];
-        foreach ($features as $domain => $def) {
-            $version = null;
-            $variant = 'Standard';
-            if (!empty($def['versioned'])) {
-                $version = $this->apiVersionGet($domain);
-                $variant = match ($version) {
-                    'v20' => 'V20', 'legacy' => 'Legacy', default => 'Offen'
-                };
-                $confirmed = $variant !== 'Offen';
-            } else {
-                $confirmed = ($seen[$def['get']] ?? 0) > time() - 86400;
-            }
-            $reported = $this->apiAbilitySupportsDomain($domain === 'presets' ? 'ptz' : $domain, $ability);
-            $rows[] = [
-                'label' => $def['label'],
-                'supported' => $confirmed ? 'Bestätigt' : ($reported ? 'Gemeldet' : 'Unbekannt'),
-                'version' => $variant,
-                'readCmd' => $this->resolveApiCommand($def, 'get', $version) ?? '–',
-                'writeCmd' => $this->resolveApiCommand($def, 'set', $version) ?? '–'
-            ];
-        }
-        return [
-            'type' => 'List', 'name' => 'ApiFeatureMatrix', 'caption' => 'Erkannte API-Funktionen',
-            'rowCount' => count($rows),
-            'columns' => [
-                ['caption' => 'Funktion', 'name' => 'label', 'width' => '165px'],
-                ['caption' => 'Erkennung', 'name' => 'supported', 'width' => '100px'],
-                ['caption' => 'Variante', 'name' => 'version', 'width' => '85px'],
-                ['caption' => 'Lesen', 'name' => 'readCmd', 'width' => '155px'],
-                ['caption' => 'Schreiben', 'name' => 'writeCmd', 'width' => '155px']
-            ],
-            'values' => $rows
-        ];
     }
 
     private function getLocalIPv4(string $probe='8.8.8.8:53'): string {

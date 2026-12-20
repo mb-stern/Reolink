@@ -72,6 +72,8 @@ trait ReolinkApi
         $this->WriteAttributeInteger('LastFeatureCheck', 0);
         $this->WriteAttributeString('ApiVersionCache', '{}');
         $this->WriteAttributeString('ApiCache', '{}');
+        $this->SetBuffer('FeatureErrors','{}');
+        $this->SetBuffer('ExtraSeen','{}');
         $this->WriteAttributeString('AbilityCache', '');
         $this->SetBuffer('EventsRetry','0');
         $this->resetPollSchedule();
@@ -107,8 +109,9 @@ trait ReolinkApi
 
     private function refreshFeatureTable(): void
     {
-        $this->UpdateFormField('ApiFeatureMatrix', 'values', json_encode($this->apiFeatureList()['values'], JSON_INVALID_UTF8_SUBSTITUTE));
-        $this->UpdateFormField('FeatureProgress', 'caption', $this->featureProgress());
+        // Replacing values here would discard pending checkbox edits in every open form.
+        $hint = $this->ReadAttributeInteger('FeatureCursor') ? '' : ' Aktuelle Ergebnisse per Zeilenklick oder beim erneuten Öffnen.';
+        $this->UpdateFormField('FeatureProgress', 'caption', $this->featureProgress() . $hint);
     }
 
     // One missing feature per tick. Share the regular API lock, but never wait for it.
@@ -852,6 +855,7 @@ trait ReolinkApi
             if ($problem !== '') $failure = "$commands – $problem";
             $this->recordApi($start, $ok, $http > 0, $failure ?: "$commands – unvollständige Antwort", $rejected);
             if (!$auth) {
+                $this->rememberReadErrors($cmdPayload, $response ?? [], $batch, $ok);
                 if ($response && ($ok || $batch)) $this->rememberFeatureReads($cmdPayload, $response);
                 return ($ok || $batch) ? $response : null;
             }
@@ -861,11 +865,33 @@ trait ReolinkApi
         return null;
     }
 
+    private function rememberReadErrors(array $requests, array $answers, bool $batch, bool $ok): void
+    {
+        $errors = json_decode($this->GetBuffer('FeatureErrors'),true) ?: [];
+        $before = $errors;
+        $byCommand = $batch ? array_column($answers,null,'cmd') : [];
+        foreach ($requests as $index=>$request) {
+            $cmd = $request['cmd'] ?? '';
+            if (!str_starts_with($cmd,'Get')) continue;
+            $answer = $batch ? ($byCommand[$cmd] ?? []) : ($answers[$index] ?? []);
+            if (($batch || $ok) && ($answer['code'] ?? -1) === 0 && ($answer['value']['rspCode'] ?? 200) === 200
+                && is_array($answer['value'] ?? $answer['initial'] ?? null)) {
+                unset($errors[$cmd]);
+                continue;
+            }
+            // An ambiguous numeric rejection or a timeout does not prove lack of support.
+            $detail = $answer['error']['detail'] ?? '';
+            $errors[$cmd] = is_string($detail) && preg_match('/^(?:(?:cmd|command|function|feature) )?(?:not support(?:ed)?|unsupported)[.!]?$/i',trim($detail))
+                ? 'Nicht unterstützt' : 'Abfrage fehlgeschlagen';
+        }
+        if ($before !== $errors) $this->SetBuffer('FeatureErrors',json_encode($errors));
+    }
+
     // Nur erfolgreiche Leseantworten speichern. Keine zusätzlichen Kameraabrufe beim Öffnen des Formulars.
     private function rememberFeatureReads(array $requests, array $answers): void
     {
         $commands = array_column($requests, 'cmd');
-        $known = array_merge(array_column(self::API_DEFS, 'get'), ['GetPtzPreset', 'GetZoomFocus']);
+        $known = array_merge(array_column(self::API_DEFS, 'get'), ['GetPtzPreset', 'GetZoomFocus', 'GetDevInfo']);
         if (!array_intersect($commands, $known)) return;
 
         $seen = json_decode($this->ReadAttributeString('ApiCache'), true);

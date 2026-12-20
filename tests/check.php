@@ -291,23 +291,34 @@ assert(str_contains($form, 'Garten') && !$queue);
 $elements = json_decode($form, true, 512, JSON_THROW_ON_ERROR)['elements'];
 assert(!in_array('ApiFeatureMatrix', array_column($elements, 'name'), true));
 $panel = array_column($elements, null, 'caption')['API-Funktionen'];
-$details = array_column($panel['items'],null,'caption')['Technische Details'];
-$afterDetails = $panel['items'][array_search($details,$panel['items'],true) + 1];
-assert($afterDetails['type'] === 'CheckBox' && $afterDetails['name'] === 'ApiDiagnostics');
-assert(!in_array('ApiDiagnostics', array_column($panel['items'][0]['values'],'option'), true));
-$list = array_column($details['items'],null,'name')['ApiFeatureMatrix'];
-$rows = array_column($list['values'], null, 'label');
-assert($rows['IR-Beleuchtung']['supported'] === 'Bestätigt' && $rows['IR-Beleuchtung']['version'] === 'Standard');
-assert($rows['Spotlight / Weißlicht']['supported'] === 'Bestätigt');
-assert($rows['PTZ / Presets']['supported'] === 'Gemeldet');
-assert($rows['Zoom / Fokus']['supported'] === 'Unbekannt');
-assert($rows['FTP Upload']['version'] === 'Legacy' && $rows['E-Mail Alarm']['version'] === 'V20');
-assert($rows['Aufnahme / Record']['version'] === 'Offen');
-assert($rows['E-Mail Alarm']['readCmd'] === 'GetEmailV20' && $rows['E-Mail Alarm']['writeCmd'] === 'SetEmailV20');
-assert($rows['FTP Upload']['readCmd'] === 'GetFtp' && $rows['FTP Upload']['writeCmd'] === 'SetFtp');
-assert($rows['IR-Beleuchtung']['readCmd'] === 'GetIrLights' && $rows['IR-Beleuchtung']['writeCmd'] === 'SetIrLights');
-assert($rows['Aufnahme / Record']['readCmd'] === '–' && $rows['Aufnahme / Record']['writeCmd'] === '–');
-assert($list['rowCount'] === count($rows) && !str_contains($form, 'nicht gemeldet'));
+$items = array_column($panel['items'],null,'name');
+assert(!str_contains($form, 'ApiFeatureMatrix') && !$items['ApiTechnical']['value']);
+assert(end($panel['items'])['name']==='ApiDiagnostics');
+$list=$items['ApiSelection'];
+assert(count(array_filter($panel['items'],fn($item)=>$item['type']==='List'))===1);
+$rows = array_column($list['values'],null,'option');
+assert(!isset($rows['ApiDiagnostics']) && isset($rows['ChannelInfo']) && !isset($rows['ExtendedEvents']));
+assert($rows['EnableApiIR']['status']==='Bestätigt' && $rows['EnableApiIR']['version']==='Standard');
+assert($rows['EnableApiWhiteLed']['status']==='Bestätigt');
+assert($rows['EnableApiPTZ']['status']==='Gemeldet');
+assert($rows['EnableApiFTP']['version']==='Legacy' && $rows['EnableApiEmail']['version']==='V20');
+assert($rows['EnableApiRecord']['version']==='Unbestimmt');
+assert($rows['EnableApiEmail']['readCmd']==='GetEmailV20' && $rows['EnableApiEmail']['writeCmd']==='SetEmailV20');
+assert($rows['EnableApiFTP']['readCmd']==='GetFtp' && $rows['EnableApiFTP']['writeCmd']==='SetFtp');
+assert($rows['EnableApiIR']['readCmd']==='GetIrLights' && $rows['EnableApiIR']['writeCmd']==='SetIrLights');
+assert($rows['EnableApiRecord']['readCmd']==='–' && $rows['EnableApiRecord']['writeCmd']==='–');
+assert($rows['PowerLed']['readCmd']==='GetPowerLed' && $rows['PowerLed']['writeCmd']==='SetPowerLed');
+assert($rows['Battery']['writeCmd']==='–' && $rows['ChannelInfo']['readCmd']==='GetChnTypeInfo');
+assert(!str_contains($form, 'nicht gemeldet'));
+$selectionBefore = $r->p['ApiSelection'];
+foreach ([true,false] as $technical) {
+    $r->RequestAction('ApiTechnical',$technical);
+    $cols=json_decode($r->fields['ApiSelection']['columns'],true);
+    assert(array_column(array_filter($cols,fn($col)=>$col['save']),'name')===['option','active']);
+    assert(count(array_filter($cols,fn($col)=>$col['visible']??true))===($technical?8:4));
+    assert(!isset($r->fields['ApiSelection']['values']) && $selectionBefore===$r->p['ApiSelection']);
+    if (!$technical) assert($cols===$list['columns']);
+}
 foreach (['ExperimentalNvr','FindLan','FindDevices','DiscoveredDevice','ShowNvr','ONVIF'] as $removed) assert(!str_contains($form, $removed));
 $r->p['ExperimentalNvr'] = false;
 $adviceCamera = clone $r;
@@ -341,10 +352,10 @@ assert(str_contains($directForm, 'Kamera-IP') && !str_contains($directForm, 'Sca
 $r->p['ExperimentalNvr'] = true;
 $r->ResetApiCache();
 $r->a['AbilityCache'] = json_encode(['ts'=>time(), 'ability'=>[]]);
-$cleared = array_column($call('apiFeatureList')['values'], null, 'label');
-assert($cleared['IR-Beleuchtung']['supported'] === 'Unbekannt' && $cleared['E-Mail Alarm']['version'] === 'Offen');
+$cleared = $call('selectionRows');
+assert($cleared['EnableApiIR']['status'] === 'Noch nicht geprüft' && $cleared['EnableApiEmail']['version'] === 'Unbestimmt');
 assert(isset(json_decode($form, true, 512, JSON_THROW_ON_ERROR)['elements']));
-foreach (['ScanNvr','RLN8-410','ApiFeatureMatrix','EventMode','VerifyTLS'] as $key) assert(str_contains($form, $key));
+foreach (['ScanNvr','RLN8-410','ApiSelection','EventMode','VerifyTLS'] as $key) assert(str_contains($form, $key));
 assert(!str_contains($form, $r->a['PtzKey']) && !str_contains(implode($r->debug), 'SECRET'));
 // An upgrade has no previous snapshot and must not clean up existing objects.
 $options = $call('managedOptions');
@@ -600,16 +611,21 @@ $call('scheduleFeatureCheck');
 assert($r->a['FeatureCursor'] === 3);
 for ($i=0; $i<15 && $r->t['FeatureCheck']; ++$i) $r->CheckNextFeature();
 assert(!$queue && $r->t['FeatureCheck'] === 0 && $r->a['LastFeatureCheck'] > 0);
-$updated = json_decode($r->fields['ApiFeatureMatrix']['values'], true);
-assert(count($updated) === 12 && array_unique(array_column($updated, 'supported')) === ['Bestätigt']);
+$updated = $call('selectionRows');
+assert(!isset($r->fields['ApiSelection']['values']));
+foreach ($updated as $key=>$row) {
+    if (str_starts_with($key,'EnableApi')) assert($row['status']==='Bestätigt', $key);
+}
 assert(end($calls)[0] === ['cmd'=>'GetZoomFocus','action'=>0,'param'=>['channel'=>0]]);
-assert($updated[1]['version'] === 'Legacy');
+assert($updated['EnableApiFTP']['version'] === 'Legacy');
 assert(str_contains(implode("\n",$r->debug), 'Legacy bestätigt (GetFtp)'));
 assert(str_contains(implode("\n",$r->debug), 'rspCode=-3'));
 assert(array_map(fn($batch) => $batch[0]['cmd'], array_slice($calls, $start, 4)) ===
     ['GetAbility', 'GetFtpV20', 'GetFtp', 'GetRecV20']);
-assert($updated[2]['version'] === 'V20' && $updated[2]['readCmd'] === 'GetRecV20');
-assert($updated[6]['readCmd'] === 'GetMdAlarm' && $updated[6]['writeCmd'] === 'SetMdAlarm');
+assert($updated['EnableApiRecord']['version'] === 'V20' && $updated['EnableApiRecord']['readCmd'] === 'GetRecV20');
+assert($updated['EnableApiSensitivity']['readCmd'] === 'GetMdAlarm / GetAiAlarm');
+assert($updated['EnableApiSensitivity']['writeCmd'] === 'SetMdAlarm / SetAiAlarm');
+assert(str_contains($updated['EnableApiPTZ']['writeCmd'],'PtzCtrl'));
 $countBefore = count($calls);
 assert($call('apiCmd', 'ftp', 'set') === 'SetFtp' && $call('apiCmd', 'record', 'set') === 'SetRecV20');
 assert(count($calls) === $countBefore);
@@ -629,10 +645,23 @@ $call('scheduleFeatureCheck');
 $r->CheckNextFeature();
 $r->CheckNextFeature();
 assert(!$queue && !$r->t['FeatureCheck']);
-$inconclusive = json_decode($r->fields['ApiFeatureMatrix']['values'], true);
-assert($inconclusive[1]['version'] === 'Offen' && $inconclusive[1]['supported'] === 'Gemeldet');
+$inconclusive = $call('selectionRows')['EnableApiFTP'];
+assert($inconclusive['version'] === 'Unbestimmt' && $inconclusive['status'] === 'Abfrage fehlgeschlagen');
+// Device rejections must not be inferred from a numeric error alone.
+foreach ([['not supported','Nicht unterstützt'],['login failed','Abfrage fehlgeschlagen'],['','Abfrage fehlgeschlagen']] as [$detail,$expected]) {
+    $queue=[['cmd'=>'GetBatteryInfo','code'=>1,'error'=>['rspCode'=>-9,'detail'=>$detail]]];
+    $call('pollGroup',['Battery']);
+    assert($call('selectionRows')['Battery']['status']===$expected);
+    $r->RequestAction('ApiHelp','Battery');
+    assert(str_contains($r->fields['ApiDetails']['caption'],$expected));
+    assert(!str_contains($r->GetBuffer('FeatureErrors'),'login failed'));
+}
+$r->SetBuffer('ExtraSeen',json_encode(['Battery'=>true]));
+$call('rememberReadErrors',[['cmd'=>'GetBatteryInfo']],[['code'=>0,'value'=>['Battery'=>['batteryPercent'=>90]]]],false,true);
+assert($call('selectionRows')['Battery']['status']==='Bestätigt');
 $r->p['InstanceStatus'] = false;
 $r->RequestAction('ResetApiCache', true);
+assert($call('selectionRows')['Battery']['status']==='Noch nicht geprüft');
 assert(!$r->t['FeatureCheck'] && !$queue);
 
 require "$root/ReolinkDiscovery/module.php";

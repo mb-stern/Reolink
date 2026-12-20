@@ -236,6 +236,16 @@ assert($groups5<$groups4);
 echo "Batch size 5: $groups5 groups.\n";
 $scheduled->p['BatchSize']=3;
 $enable(['EnableApiIR','EnableApiWhiteLed','LedProgram','PowerLed','Volume']);
+$scheduledRows=$poll('selectionRows');
+assert($scheduledRows['EnableApiIR']['interval']==='5 s' && $scheduledRows['Volume']['interval']==='30 s');
+assert($scheduledRows['LedProgram']['interval']==='5 s' && $scheduledRows['Battery']['interval']==='–');
+assert($scheduledRows['LocalVideo']['status']==='Lokale Funktion');
+$withoutZoom=clone $scheduled;
+$withoutZoom->a['ApiCache']=json_encode(['GetPtzPreset'=>time()]);
+$withoutZoom->a['AbilityCache']=json_encode(['ts'=>time(),'ability'=>['abilityChn'=>[2=>['ptzCtrl'=>['ver'=>0]]]]]);
+$withoutZoom->RequestAction('ApiHelp','EnableApiPTZ');
+assert(str_contains($withoutZoom->fields['ApiDetails']['caption'],'Nicht unterstützt'));
+assert((new ReflectionMethod($withoutZoom,'selectionRows'))->invoke($withoutZoom)['EnableApiPTZ']['status']==='Teilweise bestätigt');
 $ledAnswers = [
     $node4('PowerLed',['state'=>'KeepOn']) + ['cmd'=>'GetPowerLed'],
     $node4('WhiteLed',['state'=>1,'mode'=>3]) + ['cmd'=>'GetWhiteLed','range'=>['WhiteLed'=>['mode'=>[0,1,3]]]],
