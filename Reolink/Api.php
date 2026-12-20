@@ -73,6 +73,7 @@ trait ReolinkApi
         $this->WriteAttributeString('ApiVersionCache', '{}');
         $this->WriteAttributeString('ApiCache', '{}');
         $this->SetBuffer('FeatureErrors','{}');
+        foreach (['PushCfgRetry','PushCfgSource','LedReadOnly'] as $buffer) $this->SetBuffer($buffer,'');
         $this->SetBuffer('ExtraSeen','{}');
         $this->WriteAttributeString('AbilityCache', '');
         $this->SetBuffer('EventsRetry','0');
@@ -303,6 +304,7 @@ trait ReolinkApi
         foreach (self::EXTRA as $key => $_) {
             if (!$this->selected($key)) continue;
             if ($key === 'LedProgram' && in_array('WhiteLed', $queue, true)) continue;
+            if ($key === 'PushConfig' && $this->usePushFallback() && in_array('Push',$queue,true)) continue;
             $queue[] = $key;
         }
         return $queue;
@@ -427,7 +429,9 @@ trait ReolinkApi
                 $this->checkTimerGeneration();
                 foreach ($result as $task => $ok) {
                     $delay = $this->pollInterval($task);
-                    if (!$ok && !$this->pollSample['failed']) $delay = max(300, $delay);
+                    if (!$ok && !$this->pollSample['failed'] && !($task === 'PushConfig' && $this->usePushFallback())) {
+                        $delay = max(300, $delay);
+                    }
                     $due[$task] = $now + $delay;
                 }
                 if ($this->pauseBackgroundReads() || microtime(true) - $started >= 1.5) break;
@@ -874,15 +878,19 @@ trait ReolinkApi
             $cmd = $request['cmd'] ?? '';
             if (!str_starts_with($cmd,'Get')) continue;
             $answer = $batch ? ($byCommand[$cmd] ?? []) : ($answers[$index] ?? []);
-            if (($batch || $ok) && ($answer['code'] ?? -1) === 0 && ($answer['value']['rspCode'] ?? 200) === 200
-                && is_array($answer['value'] ?? $answer['initial'] ?? null)) {
-                unset($errors[$cmd]);
+            if (($batch || $ok) && ($answer['code'] ?? -1) === 0 && ($answer['value']['rspCode'] ?? 200) === 200) {
+                if (is_array($answer['value'] ?? null) && $answer['value'] !== []) unset($errors[$cmd]);
+                else $errors[$cmd] = 'Daten fehlen';
                 continue;
             }
             // An ambiguous numeric rejection or a timeout does not prove lack of support.
             $detail = $answer['error']['detail'] ?? '';
             $errors[$cmd] = is_string($detail) && preg_match('/^(?:(?:cmd|command|function|feature) )?(?:not support(?:ed)?|unsupported)[.!]?$/i',trim($detail))
                 ? 'Nicht unterstützt' : 'Abfrage fehlgeschlagen';
+            if ($cmd === 'GetPushCfg' && !$this->ReadPropertyBoolean('ExperimentalNvr')
+                && ($errors[$cmd] === 'Nicht unterstützt' || ($answer['error']['rspCode'] ?? null) === -9)) {
+                $this->SetBuffer('PushCfgRetry',(string)(time()+300));
+            }
         }
         if ($before !== $errors) $this->SetBuffer('FeatureErrors',json_encode($errors));
     }
@@ -1249,6 +1257,10 @@ trait ReolinkApi
             return false;
         }
 
+        if ($domain === 'push' && $this->selected('PushConfig') && $this->usePushFallback()
+            && $this->apiVersionGet('push') === 'v20') {
+            $this->readExtra('PushConfig', [['cmd'=>'GetPushV20','value'=>['Push'=>$node]]]);
+        }
         if ($this->ReadPropertyBoolean('ExperimentalNvr') && (isset(self::NVR_SWITCHES[$domain]) || $domain === 'alarm')) {
             $this->updateNvrSchedule($domain, $node);
             return true;

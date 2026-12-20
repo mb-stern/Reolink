@@ -411,6 +411,9 @@ trait ReolinkRuntime
                 $fallback = $this->apiCall([['cmd'=>$cmd,'action'=>$task === 'IR' ? 1 : 0,
                     'param'=>['channel'=>$this->channel()]]], 'LED', true);
                 $node = $this->apiExtractNode($fallback ?? [], $domain);
+                if ($node && $task === 'WhiteLed' && $this->selected('LedProgram')) {
+                    $seen['LedProgram'] = $this->readExtra('LedProgram', $fallback) !== null;
+                }
             }
             $result[$task] = $node !== null && $this->apiUpdateMappedFeature($domain, $task, $node);
         }

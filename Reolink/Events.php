@@ -178,6 +178,13 @@ trait ReolinkEvents
         return (bool)$cached['open'];
     }
 
+    private function tcpSubscriptionActive(): bool
+    {
+        return $this->isActive() && $this->UsesTcpPush() && !$this->restartPending()
+            && $this->GetBuffer('PushFallback') !== '1'
+            && str_starts_with($this->GetBuffer('PushStatus'), 'TCP-Push bestätigt.');
+    }
+
     private function eventStatus(): string
     {
         if (!$this->isActive()) return 'Ereignisempfang pausiert.';
@@ -189,7 +196,7 @@ trait ReolinkEvents
             };
         }
         $status = $this->GetBuffer('PushStatus');
-        return str_starts_with($status, 'TCP-Push bestätigt.') ? 'TCP-Push verbunden' : ($status ?: 'TCP-Push wird verbunden.');
+        return $this->tcpSubscriptionActive() ? 'TCP-Push verbunden' : ($status ?: 'TCP-Push wird verbunden.');
     }
 
     private function confirmReceipt(string $message): void

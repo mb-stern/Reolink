@@ -15,7 +15,7 @@ trait ReolinkExtras
         'EnableApiAutoTracking'=>['Auto-Tracking','Objekten automatisch folgen','Verfolgung und verfügbare Objektarten bei kompatiblen Kameras.'],
         'EnableApiPTZ'=>['PTZ und Zoom','Kamera bewegen und ausrichten','Schwenken, Neigen, Zoom und gespeicherte Positionen der Kamera.'],
         'EnableFirmwareVariables'=>['Firmware','Versionsinformationen anzeigen','Bei einem NVR beziehen sich diese Angaben auf den Rekorder.'],
-        'LedProgram'=>['Lichtprogramme','Weitere Scheinwerfermodi','Zeigt nur ausdrücklich gemeldete Betriebsarten. Der bisherige LED-Schalter bleibt erhalten.'],
+        'LedProgram'=>['Lichtprogramme','Weitere Scheinwerfermodi','Ohne Modusliste ist das aktuelle Lichtprogramm nur lesbar. Der bisherige LED-Schalter bleibt erhalten.'],
         'PushConfig'=>['Push-Status','App-Push am Gerät prüfen','Liest den geräteweiten Push-Status. Ändert weder Benachrichtigungen noch den Ereignisempfang.'],
         'ExtendedEvents'=>['Ereignisse','Bewegung, KI und Klingel abfragen','Verwendet GetEvents im Polling und als TCP-Rückfall. Bei fehlender Unterstützung bleibt GetAiState verfügbar.'],
         'ManualRec'=>['Manuelle Aufnahme','Auf Kamera oder NVR aufnehmen','Startet eine Aufnahme für bis zu zehn Minuten. Benötigt Gerätespeicher. Kein Video wird auf Symcon gespeichert.'],
@@ -138,14 +138,27 @@ trait ReolinkExtras
             $parts[$key][] = [$variant,$read,$write,$status,$def['label']];
         }
         foreach (self::EXTRA as $key=>[$cmd,,,$write]) {
+            $variant = 'Standard';
+            if ($key === 'PushConfig' && $this->usePushFallback() && $this->GetBuffer('PushCfgSource') !== '') {
+                $cmd = 'GetPushV20';
+                $variant = 'V20 (Ersatz)';
+                $extra[$key] = $this->GetBuffer('PushCfgSource') === 'GetPushV20';
+            }
             $status = $errors[$cmd] ?? (isset($extra[$key])
-                ? ($extra[$key] ? 'Bestätigt' : 'Abfrage fehlgeschlagen') : 'Noch nicht geprüft');
-            $parts[$key][] = ['Standard',$cmd,$write,$status,self::OPTIONS[$key][0]];
+                ? ($extra[$key] ? 'Bestätigt' : 'Daten fehlen') : 'Noch nicht geprüft');
+            if ($key === 'LedProgram' && $status === 'Bestätigt' && $this->GetBuffer('LedReadOnly') === '1') {
+                $status = 'Nur lesbar';
+                $write = null;
+            }
+            $parts[$key][] = [$variant,$cmd,$write,$status,self::OPTIONS[$key][0]];
         }
         $parts['EnableFirmwareVariables'][] = ['Standard','GetDevInfo',null,
             $errors['GetDevInfo'] ?? (($seen['GetDevInfo'] ?? 0) > time()-86400 ? 'Bestätigt' : 'Noch nicht geprüft'),'Geräteinfo'];
+        $tcpActive = $this->tcpSubscriptionActive();
+        $eventStatus = $errors['GetEvents'] ?? (isset($extra['ExtendedEvents'])
+            ? ($extra['ExtendedEvents'] ? 'Bestätigt' : 'Daten fehlen') : 'Noch nicht geprüft');
         $parts['ExtendedEvents'][] = ['Standard','GetEvents / GetAiState',null,
-            $errors['GetEvents'] ?? (isset($extra['ExtendedEvents']) ? ($extra['ExtendedEvents'] ? 'Bestätigt' : 'Abfrage fehlgeschlagen') : 'Noch nicht geprüft'),'Ereignisse'];
+            $tcpActive ? 'TCP-Push aktiv' : $eventStatus,'Ereignisse'];
         $parts['LocalVideo'][] = ['Lokal','Stream / Snap',null,'Lokale Funktion','Video'];
         $intervals = [];
         foreach (self::API_POLL_MAP as $task=>$cfg) $intervals[$cfg['property']] = $this->pollInterval($task).' s';
@@ -167,7 +180,7 @@ trait ReolinkExtras
             if ($key === 'EnableApiSiren') $write = ($write === '–' ? '' : $write.' / ') . 'AudioAlarmPlay';
             $interval = match ($key) {
                 'EnableFirmwareVariables'=>'10 min / 24 h',
-                'ExtendedEvents'=>'Bei Polling',
+                'ExtendedEvents'=>$tcpActive ? 'Bei TCP-Ausfall' : 'Bei Polling',
                 'LocalVideo'=>'Bei Bedarf',
                 default=>$intervals[$key] ?? $this->pollInterval($key).' s'
             };
@@ -474,7 +487,7 @@ trait ReolinkExtras
             return $parts ? implode(' · ',$parts) : null;
         }
         $raw = $node[$field] ?? null;
-        if ($type === 'program') return is_numeric($raw) && isset(self::ENUMS['program'][(int)$raw]) ? (int)$raw : null;
+        if ($type === 'program') return $this->ledMode($raw);
         if (isset(self::ENUMS[$type])) {
             $index = array_search($raw, array_keys(self::ENUMS[$type]), true);
             return $index === false ? null : $index;
@@ -490,8 +503,40 @@ trait ReolinkExtras
         };
     }
 
+    private function ledMode(mixed $value): ?int
+    {
+        if (!is_int($value) && !(is_string($value) && preg_match('/^[0-9]$/D', $value))) return null;
+        return isset(self::ENUMS['program'][(int)$value]) ? (int)$value : null;
+    }
+
+    private function ledModes(mixed $range): array
+    {
+        if (!is_array($range)) return [];
+        if (isset($range['min'], $range['max']) && is_int($range['min']) && is_int($range['max'])
+            && $range['min'] >= 0 && $range['max'] <= 5 && $range['max'] >= $range['min']
+            && ($range['step'] ?? 1) === 1) {
+            $range = range($range['min'], $range['max']);
+        }
+        if (!array_is_list($range)) return [];
+        $modes = [];
+        foreach ($range as $raw) {
+            $mode = $this->ledMode($raw);
+            if ($mode !== null) $modes[$mode] = true;
+        }
+        return array_keys(array_intersect_key(self::ENUMS['program'], $modes));
+    }
+
+    private function usePushFallback(): bool
+    {
+        return !$this->ReadPropertyBoolean('ExperimentalNvr') && (int)$this->GetBuffer('PushCfgRetry') > time()
+            && (!$this->selected('EnableApiPush') || $this->apiVersionGet('push') === 'v20');
+    }
+
     private function extraRequest(string $key): array
     {
+        if ($key === 'PushConfig' && $this->usePushFallback()) {
+            return ['cmd'=>'GetPushV20','action'=>0,'param'=>['channel'=>$this->channel()]];
+        }
         $cmd = self::EXTRA[$key][0];
         $host = in_array($key,['Storage','Wifi','PushConfig'],true);
         $param = $host ? (object)[] : ['channel'=>$this->channel()];
@@ -506,17 +551,50 @@ trait ReolinkExtras
         $result ??= $this->apiCall([$this->extraRequest($key)],'EXTRA',true);
         $data = $result[0]['value'] ?? null;
         $node = $nodeName === '' ? $data : ($data[$nodeName] ?? null);
+        if ($key === 'PushConfig') {
+            $cmd = $result[0]['cmd'] ?? ($this->usePushFallback() ? 'GetPushV20' : 'GetPushCfg');
+            if ($cmd === 'GetPushV20' && $this->usePushFallback()) {
+                // Never use scheduleEnable or a channel schedule as the device switch.
+                $node = $data['Push'] ?? null;
+            } elseif ($cmd !== 'GetPushCfg') {
+                return null;
+            } elseif (is_array($data) && !array_key_exists('PushCfg',$data)) {
+                $node = $data['pushCfg'] ?? null;
+                if ($node === null && !array_key_exists('channel',$data) && array_key_exists('enable',$data)) {
+                    $node = ['enable'=>$data['enable']];
+                }
+            }
+            $this->SetBuffer('PushCfgSource', $cmd === 'GetPushV20' ? 'missing' : '');
+            if (!is_array($node) || !in_array($node['enable'] ?? null,[0,1,'0','1',false,true],true)) {
+                if ($cmd === 'GetPushCfg' && !$this->ReadPropertyBoolean('ExperimentalNvr') && isset($result[0])) {
+                    $this->SetBuffer('PushCfgRetry', (string)(time()+300));
+                }
+                $this->debugState('API','push-field',"$cmd – geräteweiter Push-Schalter fehlt");
+                return null;
+            }
+            if ($cmd === 'GetPushV20') $this->SetBuffer('PushCfgSource', $cmd);
+            else $this->SetBuffer('PushCfgRetry','');
+            $node = ['enable'=>$node['enable']];
+        }
         if (!is_array($node)) return null;
         if ($write && $this->ReadPropertyBoolean('ExperimentalNvr') && !isset($node['channel']) && !isset($data['channel'])) return null;
         if (!$host && isset($node['channel']) && !in_array($node['channel'],[$this->channel(),(string)$this->channel()],true)) return null;
         $modes = [];
         if ($key === 'LedProgram') {
             if ($ownRead && $this->selected('EnableApiWhiteLed')) $this->apiUpdateMappedFeature('whiteLed', 'LED', $node);
-            $modes = $result[0]['range']['WhiteLed']['mode'] ?? [];
-            if (!is_array($modes) || !array_is_list($modes)) return null;
-            $modes = array_values(array_intersect(array_keys(self::ENUMS['program']),array_filter($modes,'is_int')));
-            if (!in_array($node['mode'] ?? null,$modes,true)) return null;
+            $mode = $this->ledMode($node['mode'] ?? null);
+            $range = $result[0]['range'] ?? [];
+            $modes = $this->ledModes($range['WhiteLed']['mode'] ?? $range['mode'] ?? null);
+            if (count($modes) < 2 || !in_array($mode,$modes,true)) $modes = [];
             $node['_supported'] = $modes;
+            $this->SetBuffer('LedReadOnly', $modes ? '' : '1');
+            if (!$modes) {
+                if ($mode === null && ($id = @$this->GetIDForIdent($key)) && IPS_GetVariable($id)['VariableAction'] === $this->InstanceID) {
+                    $this->DisableAction($key);
+                }
+                $this->debugState('API','led-modes',$mode === null ? 'GetWhiteLed – gültiger Modus fehlt'
+                    : 'GetWhiteLed – Modus lesbar, keine passende Modusliste');
+            }
         }
         $value = $this->extraValue($key,$node);
         if ($value === null) return null;
@@ -527,9 +605,10 @@ trait ReolinkExtras
         }
         // A response from an earlier selection must never recreate a removed variable.
         if (!$this->selected($key) || !@$this->GetIDForIdent($key)) return null;
-        if ($key === 'LedProgram') $this->registerExtraVariable($key, $modes);
+        if ($key === 'LedProgram') $this->registerExtraVariable($key, $modes ?: [$value]);
         if ($write !== null) {
-            $canWrite = $key !== 'Guard' || ($node['bexistPos'] ?? 0) == 1;
+            $canWrite = ($key !== 'Guard' || ($node['bexistPos'] ?? 0) == 1)
+                && ($key !== 'LedProgram' || count($modes) > 1);
             $enabled = IPS_GetVariable($this->GetIDForIdent($key))['VariableAction'] === $this->InstanceID;
             if ($canWrite && !$enabled) $this->EnableAction($key);
             if (!$canWrite && $enabled) $this->DisableAction($key);
