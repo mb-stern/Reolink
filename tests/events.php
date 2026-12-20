@@ -194,6 +194,14 @@ $prior = count($calls);
 $receiver->SetBuffer('NextPoll','0');
 $receiver->Polling();
 assert(count($calls) === $prior && !$receiver->GetBuffer('PushFallback'));
+// A direct camera receives channel 0 on its own Client Socket after resubscription.
+$directAlarm = $alarm(0,'people');
+$deliver(substr($directAlarm,0,13));
+$deliver(substr($directAlarm,13));
+$receiver->Polling();
+assert($receiver->GetBuffer('Detection_TCP_Person') === '1');
+assert($receiver->GetBuffer('Detection_TCP_Bewegung') === '1');
+assert(count($calls) === $prior && !$receiver->GetBuffer('PushFallback'));
 // First unanswered challenge: reset the dedicated socket and retry without polling.
 $receiver->SetBuffer('Received', (string)(time()-26));
 $receiver->Maintain();

@@ -158,7 +158,7 @@ trait ReolinkTcp
 
     private function locked(callable $action): void
     {
-        $lock = 'REOPUSH_' . $this->InstanceID;
+        $lock = 'REOCAM_TCP_' . $this->InstanceID;
         if (!IPS_SemaphoreEnter($lock, 2000)) return;
         try {
             $action();
