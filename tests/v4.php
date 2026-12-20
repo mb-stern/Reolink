@@ -350,6 +350,10 @@ $queue=[['cmd'=>'GetPushV20','code'=>0,'value'=>['Push'=>['enable'=>1,'scheduleE
 $poll('pollGroup',['Push']);
 assert($values['PushConfig']===true && $poll('selectionRows')['PushConfig']['readCmd']==='GetPushV20');
 assert($poll('selectionRows')['PushConfig']['status']==='Bestätigt');
+assert(substr_count(implode("\n",$scheduled->debug),'V20-Rückfall erfolgreich')===1);
+$queue=[['cmd'=>'GetPushV20','code'=>0,'value'=>['Push'=>['enable'=>0]]]];
+$poll('pollGroup',['Push']);
+assert(substr_count(implode("\n",$scheduled->debug),'V20-Rückfall erfolgreich')===1);
 $scheduled->SetBuffer('PushCfgRetry','');
 $queue=[['code'=>0,'value'=>['PushCfg'=>['enable'=>false]]]];
 $poll('pollGroup',['PushConfig']);

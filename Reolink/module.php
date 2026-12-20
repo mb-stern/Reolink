@@ -326,6 +326,7 @@ class Reolink extends IPSModuleStrict
         $this->RegisterAttributeInteger("ExecLastTs", 0);
         $this->RegisterAttributeString('ApiVersionCache', '{}');
         $this->RegisterAttributeString('ApiCache', '{}');
+        $this->RegisterAttributeString('ReadSupport', '{}');
         $this->RegisterAttributeInteger('FeatureCursor', 0);
         $this->RegisterAttributeInteger('LastFeatureCheck', 0);
         $this->RegisterPropertyString('RebootSchedule', 'off');

@@ -135,6 +135,7 @@ trait ReolinkExtras
                 $cap = $domain === 'zoom' ? 'ptzCtrl' : 'ptzPreset';
                 if (in_array($ability['abilityChn'][$this->channel()][$cap]['ver'] ?? null,[0,'0'],true)) $status = 'Nicht unterstützt';
             }
+            if ($this->definitionBlocked($def)) $status = 'Nicht unterstützt';
             $parts[$key][] = [$variant,$read,$write,$status,$def['label']];
         }
         foreach (self::EXTRA as $key=>[$cmd,,,$write]) {
@@ -150,6 +151,7 @@ trait ReolinkExtras
                 $status = 'Nur lesbar';
                 $write = null;
             }
+            if ($this->readBlocked($this->extraRequest($key))) $status = 'Nicht unterstützt';
             $parts[$key][] = [$variant,$cmd,$write,$status,self::OPTIONS[$key][0]];
         }
         $parts['EnableFirmwareVariables'][] = ['Standard','GetDevInfo',null,
@@ -157,6 +159,7 @@ trait ReolinkExtras
         $tcpActive = $this->tcpSubscriptionActive();
         $eventStatus = $errors['GetEvents'] ?? (isset($extra['ExtendedEvents'])
             ? ($extra['ExtendedEvents'] ? 'Bestätigt' : 'Daten fehlen') : 'Noch nicht geprüft');
+        if ($this->commandBlocked('GetEvents')) $eventStatus = 'Nicht unterstützt';
         $parts['ExtendedEvents'][] = ['Standard','GetEvents / GetAiState',null,
             $tcpActive ? 'TCP-Push aktiv' : $eventStatus,'Ereignisse'];
         $parts['LocalVideo'][] = ['Lokal','Stream / Snap',null,'Lokale Funktion','Video'];
@@ -186,7 +189,7 @@ trait ReolinkExtras
             };
             $active = $this->selected($key);
             $rows[$key] = ['option'=>$key,'active'=>$active,'feature'=>$name,'summary'=>$summary,'status'=>$status,
-                'version'=>$join(0),'readCmd'=>$join(1),'writeCmd'=>$write,'interval'=>$active ? $interval : '–',
+                'version'=>$join(0),'readCmd'=>$join(1),'writeCmd'=>$write,'interval'=>$active && $status !== 'Nicht unterstützt' ? $interval : '–',
                 'details'=>implode(' | ',$details)];
         }
         return $rows;
@@ -528,7 +531,9 @@ trait ReolinkExtras
 
     private function usePushFallback(): bool
     {
-        return !$this->ReadPropertyBoolean('ExperimentalNvr') && (int)$this->GetBuffer('PushCfgRetry') > time()
+        return !$this->ReadPropertyBoolean('ExperimentalNvr')
+            && ($this->commandBlocked('GetPushCfg') || (int)$this->GetBuffer('PushCfgRetry') > time())
+            && !$this->commandBlocked('GetPushV20')
             && (!$this->selected('EnableApiPush') || $this->apiVersionGet('push') === 'v20');
     }
 
@@ -564,16 +569,22 @@ trait ReolinkExtras
                     $node = ['enable'=>$data['enable']];
                 }
             }
-            $this->SetBuffer('PushCfgSource', $cmd === 'GetPushV20' ? 'missing' : '');
+            $lastSource = $this->GetBuffer('PushCfgSource');
             if (!is_array($node) || !in_array($node['enable'] ?? null,[0,1,'0','1',false,true],true)) {
+                $this->SetBuffer('PushCfgSource', $cmd === 'GetPushV20' ? 'missing' : '');
                 if ($cmd === 'GetPushCfg' && !$this->ReadPropertyBoolean('ExperimentalNvr') && isset($result[0])) {
                     $this->SetBuffer('PushCfgRetry', (string)(time()+300));
                 }
                 $this->debugState('API','push-field',"$cmd – geräteweiter Push-Schalter fehlt");
                 return null;
             }
-            if ($cmd === 'GetPushV20') $this->SetBuffer('PushCfgSource', $cmd);
-            else $this->SetBuffer('PushCfgRetry','');
+            if ($cmd === 'GetPushV20') {
+                if ($lastSource !== $cmd) $this->dbg('API','Push-Status – V20-Rückfall erfolgreich · GetPushV20 liefert den Hauptschalter');
+                $this->SetBuffer('PushCfgSource', $cmd);
+            } else {
+                $this->SetBuffer('PushCfgSource','');
+                $this->SetBuffer('PushCfgRetry','');
+            }
             $node = ['enable'=>$node['enable']];
         }
         if (!is_array($node)) return null;

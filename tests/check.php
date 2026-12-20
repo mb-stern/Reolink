@@ -649,6 +649,7 @@ $inconclusive = $call('selectionRows')['EnableApiFTP'];
 assert($inconclusive['version'] === 'Unbestimmt' && $inconclusive['status'] === 'Abfrage fehlgeschlagen');
 // Device rejections must not be inferred from a numeric error alone.
 foreach ([['not supported','Nicht unterstützt'],['login failed','Abfrage fehlgeschlagen'],['','Abfrage fehlgeschlagen']] as [$detail,$expected]) {
+    $r->ResetApiCache(); // Simulate independent devices, not another request after a definitive rejection.
     $queue=[['cmd'=>'GetBatteryInfo','code'=>1,'error'=>['rspCode'=>-9,'detail'=>$detail]]];
     $call('pollGroup',['Battery']);
     assert($call('selectionRows')['Battery']['status']===$expected);
@@ -1079,6 +1080,60 @@ $diag->a['ApiCache'] = '{}';
 $beforeProbe = count($calls);
 $diag->CheckNextFeature();
 assert(count($calls) === $beforeProbe && !$diag->a['FeatureCursor']);
+// Unsupported reads are neutral for diagnostics; other errors in the same packet still count.
+$diag->ResetApiCache();
+$diag->p['ApiSelection']='[{"option":"Battery","active":true},{"option":"ManualRec","active":true}]';
+$unchanged=$diag->p;
+$fw=static fn($version)=>['cmd'=>'GetDevInfo','code'=>0,'value'=>['DevInfo'=>['firmVer'=>$version]]];
+$unsupported=static fn($cmd)=>['cmd'=>$cmd,'code'=>1,'error'=>['rspCode'=>-9,'detail'=>'not support']];
+$queue=[$fw('v1')];
+$inspect('apiCall',[['cmd'=>'GetDevInfo']]);
+$failConnection();
+$failConnection();
+$failConnection();
+$counts=$diag->a['ApiMinuteCounts'];
+$priorError=GetValue('ApiLastError');
+$priorTotal=GetValue('ApiErrors');
+$queue=[$unsupported('GetBatteryInfo')];
+assert($inspect('apiCall',[['cmd'=>'GetBatteryInfo']])===null && !$queue);
+assert(GetValue('ApiOnline') && $diag->a['ApiConnectionFailures']===0);
+assert($diag->a['ApiMinuteCounts']===$counts && GetValue('ApiErrors')===$priorTotal && GetValue('ApiLastError')===$priorError);
+assert(!in_array('Battery',$inspect('buildApiPollingQueue'),true));
+$beforeProbe=count($calls);
+$inspect('pollGroup',['Battery']);
+assert(count($calls)===$beforeProbe);
+$priorOk=GetValue('ApiSuccess60m');
+$queue=[[$unsupported('Unknown'), ['cmd'=>'GetWifiSignal','code'=>0,'value'=>['wifiSignal'=>3]]]];
+$inspect('apiCall',[['cmd'=>'GetWifiSignal'],['cmd'=>'GetManualRec']]);
+assert(GetValue('ApiSuccess60m')===$priorOk+1 && GetValue('ApiErrors')===$priorTotal && GetValue('ApiLastError')===$priorError);
+$queue=[[$unsupported('GetAudioCfg'),['cmd'=>'GetIsp','code'=>1,'error'=>['rspCode'=>-17]]]];
+$inspect('apiCall',[['cmd'=>'GetAudioCfg'],['cmd'=>'GetIsp']]);
+assert(GetValue('ApiErrors')===$priorTotal+1 && str_contains(GetValue('ApiLastError'),'GetIsp') && GetValue('ApiRejected60m')===1);
+assert(!$inspect('commandBlocked','GetIsp'));
+$queue=[$unsupported('GetAiAlarm')];
+$inspect('apiCall',[['cmd'=>'GetAiAlarm','param'=>['ai_type'=>'people']]]);
+assert($inspect('readBlocked',['cmd'=>'GetAiAlarm','param'=>['ai_type'=>'people']]));
+assert(!$inspect('readBlocked',['cmd'=>'GetAiAlarm','param'=>['ai_type'=>'vehicle']]));
+$restart=clone $diag;
+$restart->buffers=[];
+$restored=static fn($method,...$args)=>(new ReflectionMethod($restart,$method))->invoke($restart,...$args);
+assert($restored('selectionRows')['ManualRec']['status']==='Nicht unterstützt');
+assert(!in_array('Battery',$restored('buildApiPollingQueue'),true));
+$restart->p['CameraIP']='different.local';
+assert(in_array('Battery',$restored('buildApiPollingQueue'),true));
+$queue=[$fw(''),$fw('v1'),$fw('v2')];
+foreach ([true,true,false] as $blocked) {
+    $inspect('apiCall',[['cmd'=>'GetDevInfo']]);
+    assert($inspect('commandBlocked','GetBatteryInfo')===$blocked);
+}
+assert(!$queue && in_array('ManualRec',$inspect('buildApiPollingQueue'),true) && $diag->p===$unchanged);
+$queue=[$unsupported('GetFtpV20'),['cmd'=>'GetFtp','code'=>0,'value'=>['Ftp'=>['enable'=>1]]]];
+assert($inspect('apiCmd','ftp','get')==='GetFtp' && !$queue);
+$diag->a['ApiVersionCache']='{}';
+$queue=[['cmd'=>'GetFtp','code'=>0,'value'=>['Ftp'=>['enable'=>1]]]];
+assert($inspect('apiCmd','ftp','get')==='GetFtp' && !$queue);
+$diag->ResetApiCache();
+assert(!$inspect('commandBlocked','GetFtpV20') && $diag->p===$unchanged);
 $values = $savedValues;
 // Module replacement during an in-flight timer must not process the old response.
 $stale = clone $upgrade;

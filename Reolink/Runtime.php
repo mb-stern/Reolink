@@ -239,7 +239,9 @@ trait ReolinkRuntime
             $this->WriteAttributeInteger('ApiConnectionFailures', 0);
             $this->SetBuffer('LastApiSuccess', '');
             if ($diagnostics) $this->SetValue('ApiLastError', '');
-            $this->ResetApiCache();
+            // A changed password or transport does not change the device's capabilities.
+            $this->WriteAttributeString('ReadSupport',json_encode($this->readSupport()));
+            $this->clearApiChecks();
             $this->WriteAttributeString('DiscoveryChannelCache', '{}');
             foreach (['EventsRetry','DirectSession','DirectWarning'] as $key) $this->SetBuffer($key, '');
             foreach (['Person','Tier','Fahrzeug','Bewegung','Besucher','Test'] as $type) {
@@ -276,7 +278,7 @@ trait ReolinkRuntime
     }
 
     // Count each HTTP request once, including batches and individual retries.
-    private function recordApi(float $start, bool $success, bool $reachable, string $error = '', bool $rejected = false): void
+    private function recordApi(float $start, ?bool $success, bool $reachable, string $error = '', bool $rejected = false): void
     {
         if ($this->restartPending()) return;
         $ms = (int)round((microtime(true) - $start) * 1000);
@@ -285,6 +287,7 @@ trait ReolinkRuntime
             $this->pollSample['peak'] = max($this->pollSample['peak'], $ms);
             if (!$reachable) $this->pollSample['failed'] = true;
         }
+        // A purely unsupported group proves reachability but contributes no statistical sample.
         $this->updateApiDiagnostics($success, $reachable, $error, $rejected, $ms);
     }
 
@@ -295,12 +298,13 @@ trait ReolinkRuntime
         try {
             $now = time();
             // Operational health must never depend on optional Symcon variables.
-            if ($success !== null) {
+            if ($success !== null || $reachable) {
                 $previous = $this->ReadAttributeInteger('ApiConnectionFailures');
                 $failures = $reachable ? 0 : min(3, $previous + 1);
                 if ($previous !== $failures) $this->WriteAttributeInteger('ApiConnectionFailures', $failures);
                 if ($success) $this->SetBuffer('LastApiSuccess', (string)$now);
                 if ($reachable) $this->SetValueIfChanged('KameraOnline', true);
+                if ($success === null && $reachable) $this->SetValueIfChanged('ApiOnline', true);
             }
             if (!@$this->GetIDForIdent('ApiOnline')) return;
             $minute = intdiv($now, 60);
@@ -381,6 +385,11 @@ trait ReolinkRuntime
                 $def = self::API_DEFS[$domain];
                 $request = ['cmd'=>$cmd,'action'=>$def['actionGet'],'param'=>$def['paramGet']];
                 if ($task === 'WhiteLed' && $this->selected('LedProgram')) $request['action'] = 1;
+            }
+            if ($this->readBlocked($request)) {
+                if (!in_array($task,['IR','WhiteLed'],true)) continue;
+                $request['action'] = 1 - $request['action'];
+                if ($this->readBlocked($request)) continue;
             }
             $requests[] = $request;
             $tasks[$request['cmd']] = $task;

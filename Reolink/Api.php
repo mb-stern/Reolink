@@ -68,6 +68,15 @@ trait ReolinkApi
 
     public function ResetApiCache(): void
     {
+        $cache = $this->readSupport();
+        unset($cache['blocked']);
+        $this->WriteAttributeString('ReadSupport',json_encode($cache));
+        $this->clearApiChecks();
+        $this->dbg('API','Cache manuell gelöscht');
+    }
+
+    private function clearApiChecks(): void
+    {
         $this->stopFeatureCheck();
         $this->WriteAttributeInteger('LastFeatureCheck', 0);
         $this->WriteAttributeString('ApiVersionCache', '{}');
@@ -79,7 +88,79 @@ trait ReolinkApi
         $this->SetBuffer('EventsRetry','0');
         $this->resetPollSchedule();
         $this->WriteAttributeInteger('BatchRetry', 0);
-        $this->SendDebug('API', 'Cache manuell gelöscht', 0);
+    }
+
+    // Persist only the target, firmware versions and explicitly rejected read variants.
+    private function readSupport(): array
+    {
+        $target = [trim($this->ReadPropertyString('CameraIP')), $this->ReadPropertyBoolean('ExperimentalNvr'), $this->channel()];
+        $cache = json_decode($this->ReadAttributeString('ReadSupport'), true);
+        return ($cache['target'] ?? null) === $target ? $cache : ['target'=>$target];
+    }
+
+    private function readKey(array $request): string
+    {
+        $cmd = $request['cmd'];
+        return match ($cmd) {
+            'GetAiAlarm' => $cmd . ':' . ($request['param']['ai_type'] ?? ''),
+            'GetWhiteLed','GetIrLights','GetMdAlarm','GetAlarm' => $cmd . ':' . ($request['action'] ?? 0),
+            default => $cmd
+        };
+    }
+
+    private function readBlocked(array $request): bool
+    {
+        return isset($this->readSupport()['blocked'][$this->readKey($request)]);
+    }
+
+    private function commandBlocked(string $cmd): bool
+    {
+        $blocked = $this->readSupport()['blocked'] ?? [];
+        if ($cmd === 'GetAiAlarm') return isset($blocked['GetAiAlarm:people'], $blocked['GetAiAlarm:vehicle'], $blocked['GetAiAlarm:dog_cat']);
+        if (in_array($cmd,['GetWhiteLed','GetIrLights','GetMdAlarm','GetAlarm'],true)) {
+            return isset($blocked[$cmd.':0'], $blocked[$cmd.':1']);
+        }
+        return isset($blocked[$cmd]);
+    }
+
+    private function definitionBlocked(array $def): bool
+    {
+        return !empty($def['versioned'])
+            ? $this->commandBlocked($def['getV20']) && $this->commandBlocked($def['getLegacy'])
+            : $this->commandBlocked($def['get']);
+    }
+
+    private function explicitUnsupported(array $item): bool
+    {
+        $detail = $item['error']['detail'] ?? '';
+        return ($item['code'] ?? null) === 1 && is_string($detail)
+            && preg_match('/^(?:(?:cmd|command|function|feature) )?(?:not support(?:ed)?|unsupported)[.!]?$/i', trim($detail)) === 1;
+    }
+
+    private function rememberUnsupported(array $request): void
+    {
+        $cache = $this->readSupport();
+        $key = $this->readKey($request);
+        if (isset($cache['blocked'][$key])) return;
+        $cache['blocked'][$key] = true;
+        $this->WriteAttributeString('ReadSupport',json_encode($cache));
+    }
+
+    private function observeFirmware(string $cmd, array $value): void
+    {
+        $version = $cmd === 'GetDevInfo' ? ($value['DevInfo']['firmVer'] ?? '') : ($value['firmVer'] ?? '');
+        if (!is_string($version) || trim($version) === '') return;
+        $cache = $this->readSupport();
+        $previous = $cache['firmware'][$cmd] ?? null;
+        $version = trim($version);
+        if ($version === $previous) return;
+        $cache['firmware'][$cmd] = $version;
+        if ($previous !== null) {
+            unset($cache['blocked']);
+            $this->clearApiChecks();
+            $this->dbg('API','Firmwarewechsel erkannt – API-Funktionen werden erneut geprüft');
+        }
+        $this->WriteAttributeString('ReadSupport',json_encode($cache));
     }
 
     private function stopFeatureCheck(): void
@@ -143,7 +224,7 @@ trait ReolinkApi
             $seen = json_decode($this->ReadAttributeString('ApiCache'), true) ?: [];
             $index = 0;
             foreach ($features as $domain => $def) {
-                if (++$index < $cursor) continue;
+                if (++$index < $cursor || $this->definitionBlocked($def)) continue;
                 if (!empty($def['versioned'])) {
                     if (in_array($this->apiVersionGet($domain), ['v20', 'legacy'], true)) continue;
                     $this->apiProbe($domain, $def['getV20'], $def['getLegacy'], $def['actionGet']);
@@ -297,14 +378,23 @@ trait ReolinkApi
     {
         $queue = [];
         foreach (self::API_POLL_MAP as $task => $cfg) {
-            if ($this->selected($cfg['property'])) {
-                $queue[] = $task;
+            if (!$this->selected($cfg['property'])) continue;
+            if (isset($cfg['domain']) || $task === 'Sensitivity') {
+                $def = self::API_DEFS[$cfg['domain'] ?? 'sensitivityMd'];
+                if ($this->definitionBlocked($def)) continue;
+            } elseif ($task === 'PTZ') {
+                if ($this->commandBlocked('GetZoomFocus') && $this->commandBlocked('GetPtzPreset')) continue;
+            } elseif ($cfg['method'] === 'UpdateAiSensitivityStatus') {
+                $type = $this->aiTypeByIdent($task);
+                if ($this->readBlocked(['cmd'=>'GetAiAlarm','param'=>['ai_type'=>$type]])) continue;
             }
+            $queue[] = $task;
         }
         foreach (self::EXTRA as $key => $_) {
             if (!$this->selected($key)) continue;
             if ($key === 'LedProgram' && in_array('WhiteLed', $queue, true)) continue;
             if ($key === 'PushConfig' && $this->usePushFallback() && in_array('Push',$queue,true)) continue;
+            if ($this->readBlocked($this->extraRequest($key))) continue;
             $queue[] = $key;
         }
         return $queue;
@@ -771,6 +861,8 @@ trait ReolinkApi
         if (!$this->isActive()) {
             return null;
         }
+        if (count($cmdPayload) === 1 && str_starts_with($cmdPayload[0]['cmd'] ?? '', 'Get')
+            && $this->readBlocked($cmdPayload[0])) return null;
         $nvr = $this->ReadPropertyBoolean('ExperimentalNvr');
         if ($recorderWide && (!$nvr || count($cmdPayload) !== 1)) return null;
         $write = false;
@@ -804,6 +896,7 @@ trait ReolinkApi
             if ($this->pollSample !== null && ($http >= 500 || $http === 429)) $this->pollSample['failed'] = true;
             $rejected = in_array($http, [401, 403], true);
             $failure = '';
+            $ignored = 0;
             $batch = count($cmdPayload) > 1;
             $ok = count($response ?? []) === count($cmdPayload);
             $auth = false;
@@ -829,6 +922,16 @@ trait ReolinkApi
             }
             if (!$batch && isset($response[0]['cmd']) && (!is_string($response[0]['cmd']) || strcasecmp($response[0]['cmd'], $cmdPayload[0]['cmd']) !== 0)) $ok = false;
             if ($response) {
+                // Some firmware returns "Unknown" instead of the requested name.
+                // Resolve it only if every unmatched reply is an explicit rejection.
+                if ($batch && count($response) === count($cmdPayload)) {
+                    $missing = array_diff(array_column($cmdPayload,'cmd'), array_column($response,'cmd'));
+                    $unknown = array_filter($response, fn($row) => is_array($row)
+                        && ($row['cmd'] ?? '') === 'Unknown' && $this->explicitUnsupported($row));
+                    if ($missing && count($missing) === count($unknown)) {
+                        foreach (array_keys($unknown) as $index) $response[$index]['cmd'] = array_shift($missing);
+                    }
+                }
                 $byCommand = $batch ? array_column($response, null, 'cmd') : [];
                 foreach ($cmdPayload as $index => $request) {
                     $name = $request['cmd'];
@@ -836,6 +939,18 @@ trait ReolinkApi
                     $code = (int)($item['code'] ?? -1);
                     $rsp = (int)($item['error']['rspCode'] ?? $item['value']['rspCode'] ?? ($code === 0 ? 200 : 0));
                     $success = $code === 0 && $rsp === 200 && ($batch || $ok);
+                    if ($success && in_array($name, ['GetDevInfo','GetChnTypeInfo'],true) && is_array($item['value'] ?? null)) {
+                        $this->observeFirmware($name,$item['value']);
+                    }
+                    if (!$auth && $http === 200 && $this->explicitUnsupported($item)
+                        && in_array($item['cmd'] ?? $name, [$name,'Unknown'],true)) {
+                        // Keep writes and the device identity check available. A rejected
+                        // write must still return failure to its caller.
+                        if (!$write && $name !== 'GetDevInfo') $this->rememberUnsupported($request);
+                        ++$ignored;
+                        $this->dbg('API', "$name – nicht unterstützt (rspCode=$rsp)");
+                        continue;
+                    }
                     if ($success && $name === 'GetDevInfo' && !$nvr) {
                         $info = $item['value']['DevInfo'] ?? [];
                         $this->rememberCameraType($token, is_array($info) ? $info : []);
@@ -857,7 +972,11 @@ trait ReolinkApi
                 }
             }
             if ($problem !== '') $failure = "$commands – $problem";
-            $this->recordApi($start, $ok, $http > 0, $failure ?: "$commands – unvollständige Antwort", $rejected);
+            $statResult = $ok;
+            if ($ignored && $failure === '' && count($response ?? []) === count($cmdPayload)) {
+                $statResult = $ignored === count($cmdPayload) ? null : true;
+            }
+            $this->recordApi($start, $statResult, $http > 0, $failure ?: "$commands – unvollständige Antwort", $rejected);
             if (!$auth) {
                 $this->rememberReadErrors($cmdPayload, $response ?? [], $batch, $ok);
                 if ($response && ($ok || $batch)) $this->rememberFeatureReads($cmdPayload, $response);
@@ -884,9 +1003,7 @@ trait ReolinkApi
                 continue;
             }
             // An ambiguous numeric rejection or a timeout does not prove lack of support.
-            $detail = $answer['error']['detail'] ?? '';
-            $errors[$cmd] = is_string($detail) && preg_match('/^(?:(?:cmd|command|function|feature) )?(?:not support(?:ed)?|unsupported)[.!]?$/i',trim($detail))
-                ? 'Nicht unterstützt' : 'Abfrage fehlgeschlagen';
+            $errors[$cmd] = $this->explicitUnsupported($answer) ? 'Nicht unterstützt' : 'Abfrage fehlgeschlagen';
             if ($cmd === 'GetPushCfg' && !$this->ReadPropertyBoolean('ExperimentalNvr')
                 && ($errors[$cmd] === 'Nicht unterstützt' || ($answer['error']['rspCode'] ?? null) === -9)) {
                 $this->SetBuffer('PushCfgRetry',(string)(time()+300));
@@ -974,7 +1091,9 @@ trait ReolinkApi
         $ver = $map[$domain]['ver'] ?? null;
         // Older builds sometimes selected Legacy without trying V20 first.
         if ($ver === 'legacy' && empty($map[$domain]['v20First'])) return null;
-        return in_array($ver, ['v20', 'legacy'], true) ? $ver : null;
+        if (!in_array($ver,['v20','legacy'],true)) return null;
+        $cmd = self::API_DEFS[$domain][$ver === 'v20' ? 'getV20' : 'getLegacy'] ?? '';
+        return $this->commandBlocked($cmd) ? null : $ver;
     }
 
     private function apiVersionSet(string $domain, string $ver): void
@@ -1003,9 +1122,11 @@ trait ReolinkApi
         $versions = ['v20' => $cmdV20, 'legacy' => $cmdLegacy];
         foreach ($versions as $version => $command) {
             if ($this->pollSample !== null && ($this->pushHasPriority() || $this->pollSample['failed'])) return 'unsupported';
-            $param = ['channel' => $this->channel()];
-            $result = $this->apiCall([['cmd' => $command, 'action' => $action, 'param' => $param]], 'PROBE', true);
             $def = self::API_DEFS[$domain];
+            $probe = ['cmd'=>$command, 'action'=>$action, 'param'=>['channel'=>$this->channel()]];
+            if ($this->readBlocked($probe) && isset($def['actionGetFallback'])) $probe['action'] = $def['actionGetFallback'];
+            if ($this->readBlocked($probe)) continue;
+            $result = $this->apiCall([$probe], 'PROBE', true);
             $key = $def['node'] ?? $def[$version === 'v20' ? 'nodeV20' : 'nodeLegacy'];
             if (is_array($result[0]['value'][$key] ?? null) && $result[0]['value'][$key] !== []) {
                 $variant = $version === 'v20' ? 'V20' : 'Legacy';
