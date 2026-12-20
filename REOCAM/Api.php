@@ -147,8 +147,12 @@ trait ReolinkApi
                 } elseif ($domain === 'sensitivityAi') {
                     $this->GetAiSensitivity('people');
                 } elseif ($domain === 'presets' || $domain === 'zoom') {
-                    $this->postCmdDual($def['get'], ['channel' => $this->channel()],
-                        $domain === 'zoom' ? 'ZoomFocus' : 'GetPtzPreset', true);
+                    $capability = $domain === 'zoom' ? 'ptzCtrl' : 'ptzPreset';
+                    $channel = $this->channel();
+                    $version = $this->apiGetAbilityCached(true)['abilityChn'][$channel][$capability]['ver'] ?? null;
+                    if (in_array($version, [0, '0'], true)) continue;
+                    // Probe only the documented read, without moving the camera or trying write-style parameters.
+                    $this->apiCall([['cmd'=>$def['get'], 'action'=>0, 'param'=>['channel'=>$channel]]], 'PROBE', true);
                 } else {
                     $this->apiFeatureGet($domain, 'PROBE');
                 }
@@ -233,24 +237,25 @@ trait ReolinkApi
             ] + ($httpsHost !== null ? [CURLOPT_PROXY => ''] : []));
             $response = curl_exec($ch);
             $this->checkTimerGeneration();
-            if (!$response) {
-                $this->recordApi($start, false, false);
+            $http = curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+            if ($response === false || $http === 0) {
                 $err = curl_errno($ch);
                 curl_close($ch);
+                $this->recordApi($start, false, false, "Login – cURL-Fehler $err");
                 $this->dbg('TOKEN', 'cURL-Fehler', $err);
                 $this->LogMessage("Reolink/TOKEN: cURL-Fehler beim Login: $err", KL_ERROR);
                 if ($httpsHost === null) $this->WriteAttributeInteger('LastTokenErrorTs', time());
                 return;
             }
 
-            $http = curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
             curl_close($ch);
 
             $responseData = json_decode($response, true);
             $token = $responseData[0]['value']['Token']['name'] ?? null;
             if ($http !== 200 || ($responseData[0]['code'] ?? null) !== 0 || !is_string($token) || $token === "") {
-                $this->recordApi($start, false, false);
                 $code = (int)($responseData[0]['error']['rspCode'] ?? 0);
+                $denied = in_array($http, [401, 403], true) || ($responseData[0]['code'] ?? 0) !== 0;
+                $this->recordApi($start, false, true, "Login – HTTP $http, rspCode=$code", $denied);
                 $this->dbg('TOKEN', "Anmeldung fehlgeschlagen (HTTP $http, rspCode=$code)");
                 $this->LogMessage("Reolink/TOKEN: Ungültige Login-Antwort (rspCode=$code)", KL_ERROR);
                 if ($httpsHost === null) $this->WriteAttributeInteger('LastTokenErrorTs', time());
@@ -352,6 +357,7 @@ trait ReolinkApi
                 return;
             }
             $this->WriteAttributeInteger('ExecLastTs', $now);
+            if ($this->GetBuffer('ApiStatsMinute') !== (string)intdiv($now, 60)) $this->updateApiDiagnostics();
             if ($this->monitorRestart($now)) return;
             $online = @$this->GetIDForIdent('ApiOnline');
             $wasOffline = $online && !GetValue($online);
@@ -501,7 +507,7 @@ trait ReolinkApi
         return sprintf('%s://%s', $scheme, $ip);
     }
 
-    private function apiHttpPostJson(string $url, array $payload, string $topic = 'API', bool $suppressError = false): ?array
+    private function apiHttpPostJson(string $url, array $payload, string $topic, bool $suppressError, int &$http, string &$problem): ?array
     {
         $commands = implode(', ', array_column($payload, 'cmd'));
 
@@ -524,8 +530,11 @@ trait ReolinkApi
 
         $raw = curl_exec($ch);
         $this->checkTimerGeneration();
-        if (!$raw) {
+        $http = curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+        if ($raw === false || $http === 0) {
+            $http = 0;
             $errno = curl_errno($ch);
+            $problem = "cURL-Fehler $errno";
             $this->debugState('API', $commands, "$commands – cURL-Fehler $errno");
             curl_close($ch);
 
@@ -534,20 +543,29 @@ trait ReolinkApi
             }
             return null;
         }
-        $http = curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
         curl_close($ch);
+        if ($http !== 200) $problem = "HTTP $http";
         if ($http !== 200) $this->debugState('API', $commands, "$commands – HTTP $http");
         if ($http === 401) return [['code' => 1, 'error' => ['rspCode' => -6]]];
         if ($http !== 200) return null;
 
         $data = json_decode($raw, true);
         if (!is_array($data) || !array_is_list($data) || !isset($data[0]['code'])) {
-            $this->debugState('API', $commands, "$commands – ungültige JSON-Antwort");
+            // Never log the response body. FTP and mail settings can contain credentials.
+            $detail = match (json_last_error()) {
+                JSON_ERROR_NONE => 'unerwartete Struktur',
+                JSON_ERROR_UTF8 => 'ungültiges UTF-8',
+                JSON_ERROR_CTRL_CHAR => 'Steuerzeichen',
+                default => trim($raw) === '' ? 'leer' : 'Syntaxfehler'
+            };
+            $problem = 'Ungültige JSON-Antwort (' . $detail . ', ' . strlen($raw) . ' Bytes)';
+            $this->debugState('API', $commands, "$commands – $problem");
             return null;
         }
         foreach ($data as $entry) {
             if (!is_array($entry) || (isset($entry['cmd']) && !is_string($entry['cmd']))) {
-                $this->debugState('API', $commands, "$commands – ungültiges Antwortformat");
+                $problem = 'Ungültiges Antwortformat';
+                $this->debugState('API', $commands, "$commands – $problem");
                 return null;
             }
         }
@@ -590,6 +608,9 @@ trait ReolinkApi
         $nvr = $this->ReadPropertyBoolean('ExperimentalNvr');
         if ($recorderWide && (!$nvr || count($cmdPayload) !== 1)) return null;
         foreach ($cmdPayload as &$request) {
+            if (($request['cmd'] ?? '') === 'GetAlarm') {
+                $request['param'] = ['Alarm'=>['channel'=>$this->channel(), 'type'=>'md']];
+            }
             if (is_array($request['param'] ?? null)) $this->applyChannel($request['param']);
             if ($nvr && !$this->nvrCommandAllowed($request, $recorderWide)) {
                 $this->dbg('NVR', 'Befehl ohne eindeutigen Geltungsbereich gesperrt', $request['cmd'] ?? '');
@@ -603,7 +624,11 @@ trait ReolinkApi
             $token = $this->ReadAttributeString('ApiToken');
             $url = $this->apiBase() . '/api.cgi?token=' . rawurlencode($token);
             $start = microtime(true);
-            $response = $this->apiHttpPostJson($url, $cmdPayload, $topic, $suppressError);
+            $http = 0;
+            $problem = '';
+            $response = $this->apiHttpPostJson($url, $cmdPayload, $topic, $suppressError, $http, $problem);
+            $rejected = in_array($http, [401, 403], true);
+            $failure = '';
             $batch = count($cmdPayload) > 1;
             $ok = count($response ?? []) === count($cmdPayload);
             $auth = false;
@@ -622,7 +647,7 @@ trait ReolinkApi
                     foreach ($channels as $returned) {
                         if ($returned === null || in_array($returned, [$this->channel(), (string)$this->channel()], true)) continue;
                         $this->debugState('NVR', $commands, $this->debugChannel() . " – $commands verworfen, Antwort für anderen Kanal");
-                        $this->recordApi($start, false, true);
+                        $this->recordApi($start, false, true, "$commands – falscher NVR-Kanal");
                         return null;
                     }
                 }
@@ -643,11 +668,17 @@ trait ReolinkApi
                         default => "fehlgeschlagen (code=$code, rspCode=$rsp)"
                     };
                     $line = "$name – $result";
+                    if (!$success) {
+                        $ok = false;
+                        if ($failure === '') $failure = $line;
+                        if (isset($item['code']) && ($code !== 0 || $rsp !== 200)) $rejected = true;
+                    }
                     if (str_starts_with($name, 'Get')) $this->debugState('API', $name, $line);
                     else $this->dbg('API', $line);
                 }
             }
-            $this->recordApi($start, $ok, isset($response[0]['code']) && !$auth);
+            if ($problem !== '') $failure = "$commands – $problem";
+            $this->recordApi($start, $ok, $http > 0, $failure ?: "$commands – unvollständige Antwort", $rejected);
             if (!$auth) {
                 if ($response && ($ok || $batch)) $this->rememberFeatureReads($cmdPayload, $response);
                 return ($ok || $batch) ? $response : null;
@@ -766,7 +797,6 @@ trait ReolinkApi
         $versions = ['v20' => $cmdV20, 'legacy' => $cmdLegacy];
         foreach ($versions as $version => $command) {
             $param = ['channel' => $this->channel()];
-            if ($command === 'GetAlarm') $param['type'] = 'md';
             $result = $this->apiCall([['cmd' => $command, 'action' => $action, 'param' => $param]], 'PROBE', true);
             $def = self::API_DEFS[$domain];
             $key = $def['node'] ?? $def[$version === 'v20' ? 'nodeV20' : 'nodeLegacy'];
@@ -850,7 +880,6 @@ trait ReolinkApi
         ]];
         if (array_key_exists('paramGet', $d) && is_array($d['paramGet']) && !empty($d['paramGet'])) {
             $payload[0]['param'] = $d['paramGet'];
-            if ($cmd === 'GetAlarm') $payload[0]['param']['type'] = 'md';
         }
 
         $res = $this->apiCall($payload, $topic ?: strtoupper($domain), true);

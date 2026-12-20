@@ -271,8 +271,17 @@ trait ReolinkPtz
         // Read style is not a reliable hint for a different write command.
         if (in_array($cmd, ['SetPtzPreset', 'StartZoomFocus'], true)) $order = ['nested', 'flat'];
         if ($cmd === 'PtzCtrl') $order = ['flat', 'nested'];
+        // For zoom, request the range first. Older models may only return current positions.
+        if ($cmd === 'GetZoomFocus') {
+            foreach ([1, 0] as $action) {
+                $resp = $this->apiCall([['cmd'=>$cmd, 'action'=>$action, 'param'=>$body]], 'PTZ', true);
+                if ($resp) return $resp;
+                if ($this->ReadAttributeInteger('ApiConnectionFailures') > 0) break;
+            }
+            return null;
+        }
         foreach ($order as $mode) {
-            $payload = [[ 'cmd' => $cmd, 'action' => $cmd === 'GetZoomFocus' ? 1 : 0, 'param' => ($mode === 'flat') ? $body : [$nestedKey => $body] ]];
+            $payload = [[ 'cmd' => $cmd, 'action' => 0, 'param' => ($mode === 'flat') ? $body : [$nestedKey => $body] ]];
             $resp = $this->apiCall($payload, 'PTZ', /*suppress*/ true);
             if (is_array($resp) && (($resp[0]['code'] ?? -1) === 0)) {
                 if ($known !== $mode) $this->setPtzStyle($mode);

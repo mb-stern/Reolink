@@ -176,8 +176,8 @@ trait ReolinkExtras
             $this->checkTimerGeneration();
             if (!$available) {
                 $state['offline'] = true;
+                // The restart probe checks the web server, not the authenticated API.
                 $this->SetValueIfChanged('KameraOnline',false);
-                $this->SetValueIfChanged('ApiOnline',false);
             } elseif ($state['offline'] || $elapsed >= 20) {
                 $answer = $this->apiCall([['cmd'=>'GetDevInfo']], 'REBOOT', true);
                 $dev = $answer[0]['value']['DevInfo'] ?? null;

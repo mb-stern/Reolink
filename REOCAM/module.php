@@ -337,6 +337,8 @@ class Reolink extends IPSModuleStrict
         $this->RegisterAttributeString('ModelImageCache', '{}');
         $this->RegisterAttributeInteger('DevInfoLastRefresh', 0);
         $this->RegisterAttributeInteger('FirmwareLastCheckTs', 0);
+        $this->RegisterAttributeInteger('ApiConnectionFailures', 0);
+        $this->RegisterAttributeString('ApiMinuteCounts', '{}');
         $this->RegisterAttributeInteger('LastTokenErrorTs', 0);
         $this->RegisterAttributeInteger('ApiQueueIndex', 0);
         $this->RegisterAttributeString('MdAlarmScopeBackup', '');
@@ -1280,7 +1282,8 @@ class Reolink extends IPSModuleStrict
             'record'      => (($chn['recCfg']['ver'] ?? 0) > 0),
 
 
-            'ptz'         => (($chn['ptz']['ver'] ?? 0) > 0),
+            'ptz'         => (($chn['ptzPreset']['ver'] ?? $chn['ptz']['ver'] ?? 0) > 0),
+            'zoom'        => (($chn['ptzCtrl']['ver'] ?? 0) > 0),
             default       => false,
         };
     }
@@ -2301,6 +2304,7 @@ class Reolink extends IPSModuleStrict
             "action" => 0,
             "param" => [
                 "alarm_mode" => "times",
+                "manual_switch" => 0,
                 "times"      => $times,
                 "channel"    => 0
             ]

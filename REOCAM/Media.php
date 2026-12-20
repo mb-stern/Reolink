@@ -212,21 +212,22 @@ trait ReolinkMedia
             ]);
             $raw = curl_exec($ch);
             $http = curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+            $errno = curl_errno($ch);
             curl_close($ch);
             $ok = $http === 200 && is_string($raw) && str_starts_with($raw, "\xFF\xD8\xFF") && str_ends_with($raw, "\xFF\xD9");
-            $this->recordApi($start, $ok, $ok);
+            $code = $ok ? null : (json_decode((string)$raw, true)[0]['error']['rspCode'] ?? null);
+            $problem = $errno ? "cURL-Fehler $errno" : (is_numeric($code) ? "rspCode=$code" : "HTTP $http, kein gültiges JPEG");
+            $this->recordApi($start, $ok, $http > 0 && !$errno, "Snap – $problem", is_numeric($code) || in_array($http, [401, 403], true));
             if ($ok) {
                 if ($video && $compact) $this->SetBuffer('VideoNativeSize', '1');
                 return $raw;
             }
-            $error = json_decode((string)$raw, true);
-            $code = $error[0]['error']['rspCode'] ?? null;
             if ($video && !$attempt && !$compact && ($http === 400 || ($http === 200 && $code === -4))) {
                 // Some cameras reject explicit JPEG dimensions.
                 $compact = true;
                 continue;
             }
-            if ($legacy || $attempt || ($http !== 401 && ($error[0]['error']['rspCode'] ?? null) !== -6)) break;
+            if ($legacy || $attempt || ($http !== 401 && $code !== -6)) break;
             $this->invalidateToken($params['token']);
         }
         $this->dbg('SNAPSHOT', 'Kein gültiges JPEG', ['http' => $http, 'rspCode' => is_numeric($code) ? (int)$code : null]);
