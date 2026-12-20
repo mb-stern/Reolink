@@ -1,19 +1,25 @@
 # Reolink für IP-Symcon
 
-Reolink-Kameras in IP-Symcon ab Version 8.2 einbinden, das Livebild anzeigen und bei Bewegung, Personen, Tieren, Fahrzeugen oder Klingeln Aktionen auslösen.
+Das Modul bindet Reolink-Kameras in IP-Symcon ab Version 8.2 ein. Für jede Kamera wird eine eigene Instanz angelegt. So lassen sich Livebilder anzeigen und Ereignisse jeder Kamera einzeln für Automationen nutzen.
 
-[Gerätesuche](ReolinkDiscovery/README.md) · [Kamera einrichten](REOCAM/README.md) · [Versionsverlauf](#versionsverlauf)
+**Für die Ersteinrichtung bitte zuerst eine Instanz „Reolink Discovery“ anlegen.** Sie findet Kameras und Netzwerk-Videorekorder (NVR) im lokalen Netz ohne ONVIF und zeigt bereits eingerichtete Geräte an. Direkt erreichbare Kameras lassen sich auch manuell einrichten.
 
-## Erste Einrichtung
+## Funktionen
 
-**Bitte zuerst eine Instanz „Reolink Discovery“ anlegen.** In der Gerätesuche die gewünschten Kameras auswählen und erstellen. Eine Discovery-Instanz genügt für mehrere Kameras und Rekorder.
+- **Intelligente Bewegungserkennung** – Das Modul stellt Bewegung sowie erkannte Personen, Tiere und Fahrzeuge als Symcon-Variablen bereit. Bei einer Reolink Doorbell wird auch das Klingeln als Besucherereignis erfasst.
+- **Ereignisempfang** – Empfohlen ist TCP-Push. Damit empfängt Symcon Ereignisse direkt von der Kamera oder dem Rekorder, ohne dass ein Webhook eingerichtet werden muss. Alternativ stehen Polling und bei Direktkameras auch Webhooks zur Verfügung.
+- **Livebild und Aufnahmen** – RTSP-Livebild als Haupt- oder Substream anzeigen, bei Ereignissen automatisch Schnappschüsse aufnehmen und die Anzahl der Archivbilder festlegen. Videoclips lassen sich lokal auf dem Visu-PC speichern.
+- **Erweiterte Kamera-API** – Funktionen wie Scheinwerfer, Infrarotbeleuchtung, Sirene, Lautstärke, Aufzeichnung, PTZ und Auto-Tracking lassen sich in der Konfiguration einzeln auswählen.
+- **Lichtsteuerung** – Bei Erkennung einer Person, eines Tiers oder eines Fahrzeugs ein Licht einschalten. Nachlaufzeit und optionaler Helligkeitsschwellwert sind einstellbar.
+- **NVR-Unterstützung (experimentell)** – Mit den Zugangsdaten des Rekorders kann die Discovery angeschlossene Kameras auflisten und je Kanal eine Instanz anlegen. Einstellungen für einzelne Kameras und den gesamten Rekorder sind getrennt.
 
-- **Direktkamera** – Alternativ eine Reolink-Instanz mit Kamera-IP und Zugangsdaten manuell einrichten.
-- **Kamera über NVR (experimentell)** – In der Discovery den Netzwerk-Videorekorder auswählen, mit dessen Zugangsdaten die Kameras abfragen und die gewünschten Kanäle anlegen.
+Der Funktionsumfang hängt von Modell, Firmware und Benutzerrechten ab. Für die bestmögliche Unterstützung empfiehlt sich eine aktuelle Gerätefirmware.
 
-Bestehende Instanzen behalten ihre Einstellungen und müssen nicht neu angelegt werden.
+Bestehende Instanzen behalten beim Update ihre Einstellungen. Der Wechsel auf TCP-Push ist optional.
 
 ## Dokumentation
+
+[Versionsverlauf](#versionsverlauf)
 
 - [Reolink Discovery](ReolinkDiscovery/README.md) – Geräte ohne ONVIF suchen und vorhandene Instanzen zuordnen.
 - [Kamerafunktionen](REOCAM/README.md#optionale-funktionen) – API-Funktionen und Variablen auswählen.
