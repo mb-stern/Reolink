@@ -922,6 +922,13 @@ foreach (['{"invalid":"bad'."\xff".'"}', '['.$ftpJson, str_replace('"enable":1',
     assert($probeUtf('recoverStatusUtf8',$invalid,[['cmd'=>'GetFtpV20']]) === null);
 }
 assert($probeUtf('recoverStatusUtf8','['.$ftpJson.']',[['cmd'=>'SetFtpV20']]) === null);
+// Opening Debug between two identical requests must still show the next outcome.
+$utf->debug = [];
+$reply = ['cmd'=>'GetFtpV20','code'=>0,'value'=>['Ftp'=>['enable'=>1]]];
+$queue = [$reply,$reply,'bad json','bad json'];
+for ($i=0; $i<4; $i++) $probeUtf('apiCall',[['cmd'=>'GetFtpV20']]);
+assert(count(array_keys($utf->debug,'API | GetFtpV20 – erfolgreich',true)) === 2);
+assert(substr_count(implode("\n",$utf->debug),'GetFtpV20 – Ungültige JSON-Antwort') === 2);
 $values = $savedValues;
 $historical = GetValue('ApiErrors');
 $inspect('recordApi',microtime(true),true,true);

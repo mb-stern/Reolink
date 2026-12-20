@@ -387,9 +387,8 @@ trait ReolinkApi
             if ($index === 0) {
                 $previous = (float)$this->GetBuffer('ApiRoundStart');
                 $this->SetBuffer('ApiRoundStart',(string)$started);
-                if ($previous && !$force && $now >= (int)$this->GetBuffer('NextRoundReport')) {
+                if ($previous && !$force) {
                     $this->dbg('API',sprintf('Letzte Runde %.1f s · %d Gruppen · Takt 5 s',$started-$previous,count($groups)));
-                    $this->SetBuffer('NextRoundReport',(string)($now+300));
                 }
             }
             $this->pollGroup($groups[$index]);
@@ -554,8 +553,7 @@ trait ReolinkApi
             if (!$this->locateEncodingErrors($entry, $ignored[$i], $cmd, $fields)) return null;
         }
         if (!$fields) return null;
-        $this->debugState('API', 'utf8-' . implode(',', $commands),
-            'Ungültiges UTF-8 ersetzt in ' . implode(', ', $fields));
+        $this->dbg('API', 'Ungültiges UTF-8 ersetzt in ' . implode(', ', $fields));
         return $data;
     }
 
@@ -587,7 +585,7 @@ trait ReolinkApi
             $http = 0;
             $errno = curl_errno($ch);
             $problem = "cURL-Fehler $errno";
-            $this->debugState('API', $commands, "$commands – cURL-Fehler $errno");
+            $this->dbg('API', "$commands – cURL-Fehler $errno");
             curl_close($ch);
 
             if (!$suppressError) {
@@ -597,7 +595,7 @@ trait ReolinkApi
         }
         curl_close($ch);
         if ($http !== 200) $problem = "HTTP $http";
-        if ($http !== 200) $this->debugState('API', $commands, "$commands – HTTP $http");
+        if ($http !== 200) $this->dbg('API', "$commands – HTTP $http");
         if ($http === 401) return [['code' => 1, 'error' => ['rspCode' => -6]]];
         if ($http !== 200) return null;
 
@@ -613,13 +611,13 @@ trait ReolinkApi
                 default => trim($raw) === '' ? 'leer' : 'Syntaxfehler'
             };
             $problem = 'Ungültige JSON-Antwort (' . $detail . ', ' . strlen($raw) . ' Bytes)';
-            $this->debugState('API', $commands, "$commands – $problem");
+            $this->dbg('API', "$commands – $problem");
             return null;
         }
         foreach ($data as $entry) {
             if (!is_array($entry) || (isset($entry['cmd']) && !is_string($entry['cmd']))) {
                 $problem = 'Ungültiges Antwortformat';
-                $this->debugState('API', $commands, "$commands – $problem");
+                $this->dbg('API', "$commands – $problem");
                 return null;
             }
         }
@@ -700,7 +698,7 @@ trait ReolinkApi
                     }
                     foreach ($channels as $returned) {
                         if ($returned === null || in_array($returned, [$this->channel(), (string)$this->channel()], true)) continue;
-                        $this->debugState('NVR', $commands, $this->debugChannel() . " – $commands verworfen, Antwort für anderen Kanal");
+                        $this->dbg('NVR', $this->debugChannel() . " – $commands verworfen, Antwort für anderen Kanal");
                         $this->recordApi($start, false, true, "$commands – falscher NVR-Kanal");
                         return null;
                     }
@@ -727,8 +725,8 @@ trait ReolinkApi
                         if ($failure === '') $failure = $line;
                         if (isset($item['code']) && ($code !== 0 || $rsp !== 200)) $rejected = true;
                     }
-                    if (str_starts_with($name, 'Get')) $this->debugState('API', $name, $line);
-                    else $this->dbg('API', $line);
+                    // Log each completed command even if its status has not changed.
+                    $this->dbg('API', $line);
                 }
             }
             if ($problem !== '') $failure = "$commands – $problem";
