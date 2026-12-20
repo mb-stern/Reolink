@@ -24,7 +24,7 @@ Bestehende Instanzen behalten ihre Einstellungen und müssen nicht neu angelegt 
 
 ## Versionsverlauf
 
-### Version 4.0 (Beta-Vorschau)
+### Version 4.0 (20.12.2026)
 
 - **Reolink Discovery** findet Kameras und Rekorder und erkennt vorhandene Instanzen.
 - **Erweiterte Kamera-API** mit einzeln wählbaren Funktionen für Licht, Bild, Ton, Aufnahme und Diagnose.
