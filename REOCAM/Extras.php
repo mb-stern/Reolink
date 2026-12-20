@@ -14,6 +14,7 @@ trait ReolinkExtras
         'EnableApiRecord'=>['Aufzeichnung','Aufnahme nach Zeitplan','Schaltet die in Reolink konfigurierte Aufzeichnung für Kamera oder Kanal.'],
         'EnableApiAutoTracking'=>['Auto-Tracking','Objekten automatisch folgen','Verfolgung und verfügbare Objektarten bei kompatiblen Kameras.'],
         'EnableApiPTZ'=>['PTZ und Zoom','Kamera bewegen und ausrichten','Schwenken, Neigen, Zoom und gespeicherte Positionen der Kamera.'],
+        'ApiDiagnostics'=>['API-Diagnose','Erreichbarkeit, Fehler und Erfolgsquote','Legt die Diagnosevariablen für die Kamera-API an. Die Statistik umfasst die letzten 60 Minuten. Die Verbindungsüberwachung läuft auch ohne diese Variablen.'],
         'EnableFirmwareVariables'=>['Firmware','Versionsinformationen anzeigen','Bei einem NVR beziehen sich diese Angaben auf den Rekorder.'],
         'LedProgram'=>['Lichtprogramme','Weitere Scheinwerfermodi','Zeigt nur ausdrücklich gemeldete Betriebsarten. Der bisherige LED-Schalter bleibt erhalten.'],
         'PushConfig'=>['Push-Status','App-Push am Gerät prüfen','Liest den geräteweiten Push-Status. Ändert weder Benachrichtigungen noch den Ereignisempfang.'],
@@ -29,6 +30,12 @@ trait ReolinkExtras
         'ChannelInfo'=>['NVR-Kamera','Modell, Hardware und Firmware','Fragt die Daten der angeschlossenen Kamera über den gewählten NVR-Kanal ab.'],
         'Guard'=>['PTZ-Rückkehr','Zur Ruheposition zurückkehren','Aktiviert die automatische Rückkehr zu einer in Reolink gespeicherten Position. Die Position wird nicht überschrieben.'],
         'LocalVideo'=>['Video aufzeichnen','Livebild ansehen und Clips lokal speichern','Livebild direkt über Symcon. Start und Stopp speichern einen WebM-Clip ohne Ton im gewählten Ordner oder als Browser-Download.']
+    ];
+
+    private const EXTRA_POSITIONS = [
+        'LedProgram'=>204, 'DayNight'=>205, 'PowerLed'=>206, 'PushConfig'=>215,
+        'Guard'=>235, 'Volume'=>242, 'ManualRec'=>251, 'RecordAudio'=>253,
+        'Storage'=>260, 'Wifi'=>261, 'Battery'=>262, 'ChannelInfo'=>263
     ];
 
     // Read command, result node, field, write command, variable type.
@@ -52,6 +59,18 @@ trait ReolinkExtras
         'led'=>['Off'=>'Auto','On'=>'Nachts an','KeepOff'=>'Aus','KeepOn'=>'An','Always'=>'Immer an'],
     ];
 
+    // Keep the 3.2 property defaults intact. Remember the origin before creating any children.
+    private function usesLegacyApiDefaults(): bool
+    {
+        $mode = $this->ReadAttributeString('ApiDefaults');
+        if ($mode !== '') return $mode === 'legacy';
+        if ($this->ReadAttributeString('ManagedOptions') !== '{}' || $this->ReadAttributeString('ConnectionHash') !== '') return true;
+        if (@$this->GetIDForIdent('StreamURL') || @$this->GetIDForIdent('ApiOnline')) return true;
+        // A disabled beta instance may have a saved address but no children yet.
+        return !$this->ReadPropertyBoolean('InstanceStatus') && trim($this->ReadPropertyString('CameraIP')) !== ''
+            && $this->ReadPropertyString('DiscoveryInfo') === '';
+    }
+
     private function selected(string $key): bool
     {
         if ($key === 'ChannelInfo' && !$this->ReadPropertyBoolean('ExperimentalNvr')) return false;
@@ -59,7 +78,8 @@ trait ReolinkExtras
         foreach (is_array($rows) ? $rows : [] as $row) {
             if (($row['option'] ?? null) === $key && is_bool($row['active'] ?? null)) return $row['active'];
         }
-        return str_starts_with($key, 'Enable') && $this->ReadPropertyBoolean($key);
+        if ($key === 'ApiDiagnostics') return (bool)@$this->GetIDForIdent('ApiOnline');
+        return str_starts_with($key, 'Enable') && $this->usesLegacyApiDefaults() && $this->ReadPropertyBoolean($key);
     }
 
     private function selectionForm(): array
@@ -251,7 +271,7 @@ trait ReolinkExtras
             if (isset($disabled[$key])) $this->UnregisterVariableIfExists($key);
         }
         if ($this->selected('LocalVideo')) {
-            $this->RegisterVariableString('LocalVideo','Video aufzeichnen','~HTMLBox',125);
+            $this->RegisterVariableString('LocalVideo','Video aufzeichnen','~HTMLBox',252);
             $key = $this->ReadAttributeString('VideoReadKey');
             if ($key === '') {
                 $key = bin2hex(random_bytes(32));
@@ -406,8 +426,8 @@ trait ReolinkExtras
         if ($key === 'Wifi') $name .= ' · Signalwert';
         if ($key === 'ChannelInfo') $name .= ' · Gerätedaten';
         if (!@$this->GetIDForIdent($key) || $key === 'LedProgram') {
-            if ($type === 'bool') $this->RegisterVariableBoolean($key,$name,'~Switch',110);
-            elseif ($type === 'text') $this->RegisterVariableString($key,$name,'',110);
+            if ($type === 'bool') $this->RegisterVariableBoolean($key,$name,'~Switch',self::EXTRA_POSITIONS[$key]);
+            elseif ($type === 'text') $this->RegisterVariableString($key,$name,'',self::EXTRA_POSITIONS[$key]);
             else {
                 $profile = $type === 'percent' ? '~Intensity.100' : '';
                 if (isset(self::ENUMS[$type])) {
@@ -421,7 +441,7 @@ trait ReolinkExtras
                         }
                     }
                 }
-                $this->RegisterVariableInteger($key,$name,$profile,110);
+                $this->RegisterVariableInteger($key,$name,$profile,self::EXTRA_POSITIONS[$key]);
             }
         }
         if ($write !== null) {

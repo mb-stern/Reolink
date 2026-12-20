@@ -357,13 +357,12 @@ trait ReolinkApi
                 return;
             }
             $this->WriteAttributeInteger('ExecLastTs', $now);
-            if ($this->GetBuffer('ApiStatsMinute') !== (string)intdiv($now, 60)) $this->updateApiDiagnostics();
+            if ($this->GetBuffer('ApiStatsMinute') !== (string)intdiv($now, 60) && @$this->GetIDForIdent('ApiOnline')) $this->updateApiDiagnostics();
             if ($this->monitorRestart($now)) return;
-            $online = @$this->GetIDForIdent('ApiOnline');
-            $wasOffline = $online && !GetValue($online);
+            $wasOffline = $this->ReadAttributeInteger('ApiConnectionFailures') >= 3;
             $this->UpdateOnlineStatus();
             if (!$this->apiEnsureToken()) return;
-            if ($online && !GetValue($online)) return;
+            if ($this->ReadAttributeInteger('ApiConnectionFailures') >= 3) return;
 
             if ($force || $wasOffline || !$this->ReadAttributeInteger('LastFeatureCheck')) {
                 $this->scheduleFeatureCheck();

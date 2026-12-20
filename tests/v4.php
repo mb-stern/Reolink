@@ -1,4 +1,73 @@
 <?php
+// Simulate an empty object tree rather than the existing installation in check.php.
+$savedValues4 = $values;
+foreach (['manual', 'discovery', 'nvr'] as $origin) {
+    $fresh = new class extends Reolink {
+        public function GetIDForIdent($ident) { return isset($this->registered[$ident]) ? $ident : false; }
+        public function UnregisterVariable($ident) { unset($this->registered[$ident]); }
+        public function SetValue($ident, $value) {
+            assert(isset($this->registered[$ident]), $ident);
+            parent::SetValue($ident, $value);
+        }
+    };
+    $fresh->Create();
+    if ($origin !== 'manual') {
+        $fresh->p['DiscoveryInfo'] = '{"ip":"camera.local"}';
+        $fresh->p['CameraIP'] = 'camera.local';
+        $fresh->p['ExperimentalNvr'] = $origin === 'nvr';
+    }
+    $runFresh = static fn($method,...$args) => (new ReflectionMethod($fresh,$method))->invoke($fresh,...$args);
+    assert(!$runFresh('usesLegacyApiDefaults'));
+    assert(!array_filter(array_column($runFresh('selectionForm')['values'], 'active')));
+    // A prior release already has a stream or saved options, even for Discovery cameras.
+    $fresh->registered['StreamURL'] = ['StreamURL'];
+    assert($runFresh('usesLegacyApiDefaults') && $runFresh('selected','EnableApiIR'));
+    assert(!$runFresh('selected','ApiDiagnostics'));
+    unset($fresh->registered['StreamURL']);
+    $fresh->a['ManagedOptions'] = '{"EnableApiIR":true}';
+    assert($runFresh('usesLegacyApiDefaults'));
+    $fresh->a['ManagedOptions'] = '{}';
+    $fresh->a['ApiDefaults'] = 'off';
+    $runFresh('configureRuntime');
+    $fresh->a['ManagedOptions'] = json_encode($runFresh('managedOptions'));
+    assert(!array_filter(array_column($runFresh('selectionForm')['values'], 'active')));
+    assert(!$runFresh('buildApiPollingQueue') && !isset($fresh->registered['ApiOnline']));
+    for ($i=0; $i<3; $i++) $runFresh('recordApi',microtime(true),false,false,'timeout');
+    assert($fresh->a['ApiConnectionFailures'] === 3 && $fresh->a['ApiMinuteCounts'] === '{}');
+    $runFresh('recordApi',microtime(true),true,true);
+    assert($fresh->a['ApiConnectionFailures'] === 0);
+    $fresh->p['ApiSelection'] = '[{"option":"ApiDiagnostics","active":true}]';
+    $runFresh('configureRuntime');
+    $positions = [];
+    foreach ($fresh->registered as $ident=>$args) {
+        if (str_starts_with($ident, 'Api')) $positions[] = $args[3];
+    }
+    sort($positions);
+    assert($positions === range(400,408) && !$runFresh('buildApiPollingQueue'));
+    // Existing 4.0 installations have diagnostic children but no row in their old selection.
+    $fresh->p['ApiSelection'] = '[{"option":"EnableApiFTP","active":true}]';
+    $runFresh('recordApi',microtime(true),false,true,'GetFtpV20 – Test');
+    $oldErrors = GetValue('ApiErrors');
+    $runFresh('configureRuntime');
+    assert($runFresh('selected','ApiDiagnostics') && GetValue('ApiErrors') === $oldErrors);
+    assert($runFresh('buildApiPollingQueue') === ['FTP']);
+    $fresh->p['ApiSelection'] = '[{"option":"ApiDiagnostics","active":false},{"option":"EnableApiFTP","active":true}]';
+    $runFresh('configureRuntime');
+    assert(!array_intersect_key($fresh->registered,array_flip(['ApiOnline','ApiLastError','ApiErrors60m'])));
+    assert($runFresh('buildApiPollingQueue') === ['FTP']);
+}
+$values = $savedValues4;
+// Verify static and dynamic positions, including the reserved snapshot/archive slots.
+$positions = [10,21,22,26,27,31,32,36,37,41,42,46,47];
+foreach (glob($root . '/REOCAM/*.php') as $file) {
+    preg_match_all('/RegisterVariable(?:Boolean|Integer|String|Float)\\([^\\n]+,\\s*(\\d+)\\);/', file_get_contents($file), $found);
+    foreach ($found[1] as $position) $positions[] = (int)$position;
+}
+$reflection = new ReflectionClass(Reolink::class);
+$extras = $reflection->getConstant('EXTRA_POSITIONS');
+assert(!array_diff_key($reflection->getConstant('EXTRA'),$extras));
+$positions = array_merge($positions, $extras, array_column($reflection->getConstant('NVR_SWITCHES'),3));
+assert(count($positions) === count(array_unique($positions)));
 // Baseline from beta 3.2, commit 16dc3594880fce0264dc192d4e9d8a797a57a1d7.
 $beta = json_decode('{"CameraIP":"","Username":"","Password":"","StreamType":"sub","InstanceStatus":true,"ShowMoveVariables":true,"ShowSnapshots":true,"ShowArchives":true,"ShowTestElements":false,"ShowVisitorElements":false,"EnablePolling":false,"PollingInterval":2,"EnableApiWhiteLed":true,"EnableApiEmail":true,"EnableApiPTZ":false,"EnableApiFTP":true,"EnableApiSensitivity":true,"EnableApiSiren":true,"EnableApiRecord":true,"EnableApiIR":true,"EnableApiPush":true,"EnableFirmwareVariables":true,"UseHttps":false,"EnableApiAutoTracking":false,"MaxArchiveImages":20,"MotionLightEnabled":false,"MotionLightThreshold":30,"MotionLightDelay":120,"MotionLightTarget":0,"MotionLightBrightness":0,"MotionLightUsePerson":false,"MotionLightUseAnimal":false,"MotionLightUseVehicle":false}',true,512,JSON_THROW_ON_ERROR);
 $beta['MotionLightThreshold'] = 30.0;
@@ -29,6 +98,7 @@ $v4->p['EnableApiAutoTracking']=$v4->p['EnableApiPTZ']=false;
 $selection=$invoke4('selectionForm');
 assert(!$selection['loadValuesFromConfiguration'] && $selection['columns'][1]['edit']['type']==='CheckBox');
 $rows=array_column($selection['values'],null,'option');
+assert($rows['ApiDiagnostics']['active']); // Previous development installations already have ApiOnline.
 assert(!isset($rows['ChannelInfo']) && $rows['EnableApiIR']['active'] && !$rows['ManualRec']['active']);
 $stored=array_map(static fn($row)=>['option'=>$row['option'],'active'=>$row['active']],array_reverse($selection['values']));
 $v4->p['ApiSelection']=json_encode($stored);

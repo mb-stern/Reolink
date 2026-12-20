@@ -180,19 +180,31 @@ trait ReolinkRuntime
             $this->ReadPropertyString('Password'), $this->ReadPropertyBoolean('ExperimentalNvr'), $this->channel(),
             $this->UsesHttps(), $this->ReadPropertyBoolean('VerifyTLS')
         ]), $this->ReadAttributeString('PtzKey'));
-        $this->RegisterVariableBoolean('ApiOnline', 'Kamera-API erreichbar', '~Alert.Reversed', 14);
-        $this->RegisterVariableInteger('ApiLastSuccess', 'Letzter API-Erfolg', '~UnixTimestamp', 15);
-        $this->RegisterVariableInteger('ApiLatency', 'API-Antwortzeit (ms)', '', 16);
-        $this->RegisterVariableInteger('ApiErrors', 'Fehlerhafte API-Anfragen', '', 17);
-        $this->RegisterVariableInteger('ApiSuccess60m', 'Erfolgreiche API-Anfragen (60 Min.)', '', 18);
-        $this->RegisterVariableInteger('ApiErrors60m', 'Fehlerhafte API-Anfragen (60 Min.)', '', 19);
-        $this->RegisterVariableInteger('ApiRejected60m', 'Davon abgelehnt (60 Min.)', '', 20);
-        $this->RegisterVariableFloat('ApiRate60m', 'API-Erfolgsquote (60 Min.) in %', '', 21);
-        $this->RegisterVariableString('ApiLastError', 'Letzter API-Fehler', '', 22);
+        $diagnostics = $this->selected('ApiDiagnostics');
+        if ($diagnostics) {
+            $this->RegisterVariableBoolean('ApiOnline', 'Kamera-API erreichbar', '~Alert.Reversed', 400);
+            $this->RegisterVariableInteger('ApiLastSuccess', 'Letzter API-Erfolg', '~UnixTimestamp', 401);
+            $this->RegisterVariableInteger('ApiLatency', 'API-Antwortzeit (ms)', '', 402);
+            $this->RegisterVariableInteger('ApiErrors', 'Fehlerhafte API-Anfragen', '', 408);
+            $this->RegisterVariableInteger('ApiSuccess60m', 'Erfolgreiche API-Anfragen (60 Min.)', '', 403);
+            $this->RegisterVariableInteger('ApiErrors60m', 'Fehlerhafte API-Anfragen (60 Min.)', '', 404);
+            $this->RegisterVariableInteger('ApiRejected60m', 'Davon abgelehnt (60 Min.)', '', 405);
+            $this->RegisterVariableFloat('ApiRate60m', 'API-Erfolgsquote (60 Min.) in %', '', 406);
+            $this->RegisterVariableString('ApiLastError', 'Letzter API-Fehler', '', 407);
+            $this->SetValueIfChanged('ApiOnline', $this->ReadAttributeInteger('ApiConnectionFailures') < 3);
+        } elseif (@$this->GetIDForIdent('ApiOnline')) {
+            // An existing set defaults to enabled until explicitly unchecked in the table.
+            foreach (['ApiOnline','ApiLastSuccess','ApiLatency','ApiErrors','ApiSuccess60m','ApiErrors60m',
+                      'ApiRejected60m','ApiRate60m','ApiLastError'] as $ident) {
+                $this->UnregisterVariableIfExists($ident);
+            }
+            $this->WriteAttributeString('ApiMinuteCounts', '{}');
+        }
         if ($this->ReadAttributeString('ConnectionHash') !== $hash) {
             $this->WriteAttributeString('ApiMinuteCounts', '{}');
             $this->WriteAttributeInteger('ApiConnectionFailures', 0);
-            $this->SetValue('ApiLastError', '');
+            $this->SetBuffer('LastApiSuccess', '');
+            if ($diagnostics) $this->SetValue('ApiLastError', '');
             $this->ResetApiCache();
             $this->WriteAttributeString('DiscoveryChannelCache', '{}');
             foreach (['Person','Tier','Fahrzeug','Bewegung','Besucher','Test'] as $type) {
@@ -205,12 +217,13 @@ trait ReolinkRuntime
                 $this->WriteAttributeInteger($name, 0);
             }
             $this->SetTimerInterval('TokenRenewalTimer', 0);
-            // Start a new connection without a pending alarm. ApiLastSuccess stays zero until a real success.
-            $this->SetValueIfChanged('ApiOnline', true);
-            foreach (['ApiLastSuccess','ApiErrors','ApiLatency'] as $name) $this->SetValue($name, 0);
+            if ($diagnostics) {
+                $this->SetValueIfChanged('ApiOnline', true);
+                foreach (['ApiLastSuccess','ApiErrors','ApiLatency'] as $name) $this->SetValue($name, 0);
+            }
             $this->WriteAttributeString('ConnectionHash', $hash);
         }
-        $this->updateApiDiagnostics();
+        if ($diagnostics) $this->updateApiDiagnostics();
     }
 
     private function authorizedHook(bool $ptz): bool
@@ -238,6 +251,15 @@ trait ReolinkRuntime
         if (!IPS_SemaphoreEnter($lock, 1000)) return;
         try {
             $now = time();
+            // Operational health must never depend on optional Symcon variables.
+            if ($success !== null) {
+                $previous = $this->ReadAttributeInteger('ApiConnectionFailures');
+                $failures = $reachable ? 0 : min(3, $previous + 1);
+                if ($previous !== $failures) $this->WriteAttributeInteger('ApiConnectionFailures', $failures);
+                if ($success) $this->SetBuffer('LastApiSuccess', (string)$now);
+                if ($reachable) $this->SetValueIfChanged('KameraOnline', true);
+            }
+            if (!@$this->GetIDForIdent('ApiOnline')) return;
             $minute = intdiv($now, 60);
             $stored = $this->ReadAttributeString('ApiMinuteCounts');
             $minutes = json_decode($stored, true) ?: [];
@@ -245,6 +267,7 @@ trait ReolinkRuntime
                 if ($key <= $minute - 60 || $key > $minute) unset($minutes[$key]);
             }
             if ($success !== null) {
+                $this->SetValueIfChanged('ApiOnline', $failures < 3);
                 $minutes[$minute] ??= [0, 0, 0];
                 $minutes[$minute][$success ? 0 : 1]++;
                 $this->SetValueIfChanged('ApiLatency', $ms);
@@ -255,15 +278,6 @@ trait ReolinkRuntime
                     $id = @$this->GetIDForIdent('ApiErrors');
                     if ($id) $this->SetValue('ApiErrors', (int)GetValue($id) + 1);
                     $this->SetValueIfChanged('ApiLastError', date('d.m.Y H:i:s', $now) . ' · ' . $error);
-                }
-                $previous = $this->ReadAttributeInteger('ApiConnectionFailures');
-                $failures = $reachable ? 0 : min(3, $previous + 1);
-                if ($previous !== $failures) $this->WriteAttributeInteger('ApiConnectionFailures', $failures);
-                if ($reachable) {
-                    $this->SetValueIfChanged('ApiOnline', true);
-                    $this->SetValueIfChanged('KameraOnline', true);
-                } elseif ($failures >= 3) {
-                    $this->SetValueIfChanged('ApiOnline', false);
                 }
             }
             $encoded = json_encode((object)$minutes);
@@ -286,9 +300,7 @@ trait ReolinkRuntime
         if ($now - $this->ReadAttributeInteger('LastProbe') < 30) return;
         $this->WriteAttributeInteger('LastProbe', $now);
         $ip = trim($this->ReadPropertyString('CameraIP'));
-        $last = @$this->GetIDForIdent('ApiLastSuccess');
-        $online = @$this->GetIDForIdent('ApiOnline');
-        $recent = $last && $online && GetValue($online) && ($now - (int)GetValue($last) < 30);
+        $recent = $this->ReadAttributeInteger('ApiConnectionFailures') < 3 && $now - (int)$this->GetBuffer('LastApiSuccess') < 30;
         if (!$recent && $ip !== '') {
             $recent = $this->apiGetDevInfoCached(true) !== [];
             if ($recent && !$this->ReadPropertyBoolean('ExperimentalNvr')) $this->WriteAttributeInteger('DevInfoLastRefresh', $now);

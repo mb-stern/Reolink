@@ -4,10 +4,10 @@ trait ReolinkNvr
 {
     // V20 uses separate master switches and per-channel scheduleEnable fields.
     private const NVR_SWITCHES = [
-        'email'  => ['EmailNotify', 'NvrEmail', 'E-Mail'],
-        'push'   => ['PushNotify', 'NvrPush', 'Push'],
-        'ftp'    => ['FTPEnabled', 'NvrFTP', 'FTP'],
-        'record' => ['RecEnabled', 'NvrRecord', 'Aufzeichnung']
+        'email'  => ['EmailNotify', 'NvrEmail', 'E-Mail', 300],
+        'push'   => ['PushNotify', 'NvrPush', 'Push', 301],
+        'ftp'    => ['FTPEnabled', 'NvrFTP', 'FTP', 302],
+        'record' => ['RecEnabled', 'NvrRecord', 'Aufzeichnung', 303]
     ];
 
     private function recorderForm(): array
@@ -26,14 +26,14 @@ trait ReolinkNvr
 
     private function registerRecorderSwitches(array $disabled = []): void
     {
-        foreach (self::NVR_SWITCHES as $domain => [$local, $global, $title]) {
+        foreach (self::NVR_SWITCHES as $domain => [$local, $global, $title, $position]) {
             if (!$this->ReadPropertyBoolean('ExperimentalNvr') || !$this->selected(self::API_DEFS[$domain]['prop'])) {
                 if (isset($disabled['ExperimentalNvr']) || isset($disabled[self::API_DEFS[$domain]['prop']])) {
                     $this->UnregisterVariableIfExists($global);
                 }
                 continue;
             }
-            $this->RegisterVariableBoolean($global, 'NVR · ' . $title . ' (alle Kanäle)', '~Switch', 100);
+            $this->RegisterVariableBoolean($global, 'NVR · ' . $title . ' (alle Kanäle)', '~Switch', $position);
             $this->DisableAction($global);
             IPS_SetHidden($this->GetIDForIdent($global), true);
         }

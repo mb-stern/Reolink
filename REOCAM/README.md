@@ -121,7 +121,11 @@ Das Modul kann direkt über den **IP-Symcon Module Store** installiert werden.
 
 ### Optionale Funktionen
 
-Unter **API-Funktionen** die gewünschten Einträge aktivieren und übernehmen. Das Modul legt die zusätzlichen Gerätevariablen nach einer verwertbaren Leseantwort an. Eine fehlende Antwort wird nach fünf Minuten erneut geprüft. Schreibbefehle werden zurückgelesen. Die Verfügbarkeit hängt von Gerät, Firmware und Benutzerrechten ab.
+Bei neuen Instanzen sind alle Einträge unter **API-Funktionen** ausgeschaltet. Das gilt auch für die Discovery und NVR-Kanäle. Die gewünschten Einträge aktivieren und übernehmen. Bestehende Instanzen behalten ihre Auswahl. Mit **API-Diagnose** lassen sich die neun Diagnosevariablen ein- und ausschalten. Beim Ausschalten werden diese Variablen entfernt. Die interne Verbindungsüberwachung bleibt aktiv.
+
+Neue Objekte erhalten feste Positionen. Gerätestatus und Stream stehen im Bereich 10–19, Bewegungserkennung und Bilder bei 20–49, Kamerafunktionen bei 200–299, NVR-Schalter bei 300–399 und die API-Diagnose bei 400–408. Vorhandene Positionen bleiben erhalten.
+
+Das Modul legt die zusätzlichen Gerätevariablen nach einer verwertbaren Leseantwort an. Eine fehlende Antwort wird nach fünf Minuten erneut geprüft. Schreibbefehle werden zurückgelesen. Die Verfügbarkeit hängt von Gerät, Firmware und Benutzerrechten ab.
 
 | Funktion | Bedeutung |
 |---|---|
