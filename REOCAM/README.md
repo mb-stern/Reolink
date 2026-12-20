@@ -88,8 +88,12 @@ Das Modul kann direkt über den **IP-Symcon Module Store** installiert werden.
 
 ## 4. Einrichtung der Instanzen in IP-Symcon
 
-### Instanz hinzufügen
-- Unter *Instanz hinzufügen* das Modul **Reolink** auswählen.
+### Instanzen anlegen
+
+**Bitte zuerst eine Instanz „Reolink Discovery“ anlegen.** Anschliessend die [Gerätesuche](#reolink-discovery) öffnen. Dort lassen sich eine oder mehrere Kameras auswählen und als eigene Instanzen erstellen. Bereits eingerichtete Kameras müssen nicht erneut angelegt werden.
+
+- **Direktkamera ohne Discovery** – Unter **Instanz hinzufügen** das Modul **Reolink** wählen, Kamera-IP, Benutzername und Passwort eintragen und die Änderungen übernehmen.
+- **Kamera über NVR (experimentell)** – In der Discovery den Rekorder auswählen und mit dessen Zugangsdaten die Kameras abfragen. Für jeden gewünschten Kanal eine Instanz erstellen. Die Discovery setzt den NVR-Modus und die Kanalnummer. Die Rekorder-IP allein aktiviert diesen Modus in einer manuell angelegten Direktkamera nicht. [Einrichtung am NVR](#nvr-und-kamerasuche-experimentell)
 
 ### Konfigurationsparameter
 
@@ -366,7 +370,10 @@ Die Boolean-Variable **Bewegungsmelder aktiv** ist nur eine Statusanzeige. Sie z
 
 ## 10. Versionen
 
-### Version 4.0 (development)
+### Version 4.0 (Beta-Vorschau)
+- Neue Reolink Discovery für Direktkameras und Netzwerk-Videorekorder. Bei der ersten Einrichtung empfiehlt sich die Discovery. Direktkameras bleiben manuell einrichtbar.
+- Experimentelle NVR-Unterstützung mit einer Instanz je Kamerakanal und getrennt freigebbaren Rekordereinstellungen.
+- Deutlich erweiterte Kamera-API mit einer Auswahltabelle. Beim Übernehmen erscheinen die gewählten Variablen sofort, auch wenn die Kamera offline ist.
 - Manuelle Aufnahme am Gerät, Tonaufnahme, Lautstärke, Status-LED, Lichtprogramme, Tag-/Nachtmodus und PTZ-Rückkehr ergänzt.
 - Speicher, WLAN, Akku und geräteweiten Push-Status anzeigen. Am NVR stehen Kameramodell, Hardware und Firmware pro Kanal zur Verfügung.
 - Erweiterte Ereignisabfrage für Bewegung, Personen, Tiere, Fahrzeuge und Besucher. Doorbell-Modelle aktivieren die Besuchervariable automatisch.
@@ -375,11 +382,10 @@ Die Boolean-Variable **Bewegungsmelder aktiv** ist nur eine Statusanzeige. Sie z
 - Experimenteller TCP-Ereignisempfang für Direktkameras und NVR-Kanäle mit Portprüfung und automatischem KI-Polling als Rückfall.
 
 - Bestehende Instanzen in Discovery erkennen, bisherige Direktstreams und Profile beim Update erhalten.
-- HTTPS bei der Neuanlage prüfen und Polling für neue NVR-Kanäle einschalten.
+- HTTPS und TCP-Push bei der Neuanlage bevorzugen. Bei fehlgeschlagener TCP-Verbindung kann Polling den Ereignisempfang übernehmen.
 - V20 pro Funktion prüfen, Schreibparameter für Kamera und Rekorder trennen und NVR-Schalter zurücklesen.
 - Fehlende Webhooks auf unterstützten Direktkameras nach Bestätigung eintragen.
 
-- Experimentelle NVR-Kanalsuche, kamerabezogene Steuerung und getrennt freigebbare Rekordereinstellungen
 - API-Diagnose, gebündelte Abfragen, Geräteerkennung und konfigurierbare Ereignistimer
 - Getrennte Webhook- und PTZ-Authentifizierung, optionale TLS-Prüfung und Token für Snapshots
 - PHP-Tests mit simulierten Antworten und aufgeteilte Moduldateien
