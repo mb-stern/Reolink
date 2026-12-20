@@ -24,9 +24,9 @@ trait ReolinkMotionLighting
     private function MotionLightingForm(): array
     {
         return [
-            'type' => 'ExpansionPanel', 'caption' => 'Bewegungsmelder / Lichtsteuerung',
+            'type' => 'ExpansionPanel', 'caption' => 'Lichtsteuerung',
             'items' => [
-                ['type' => 'CheckBox', 'name' => 'MotionLightEnabled', 'caption' => 'Zusätzlichen Bewegungsmelder aktivieren'],
+                ['type' => 'CheckBox', 'name' => 'MotionLightEnabled', 'caption' => 'Lichtsteuerung aktivieren'],
                 ['type' => 'CheckBox', 'name' => 'MotionLightUsePerson', 'caption' => 'Mensch als Auslöser verwenden'],
                 ['type' => 'CheckBox', 'name' => 'MotionLightUseAnimal', 'caption' => 'Tier als Auslöser verwenden'],
                 ['type' => 'CheckBox', 'name' => 'MotionLightUseVehicle', 'caption' => 'Fahrzeug als Auslöser verwenden'],
@@ -37,7 +37,7 @@ trait ReolinkMotionLighting
                 ]],
                 ['type' => 'NumberSpinner', 'name' => 'MotionLightDelay', 'caption' => 'Nachlaufzeit ab letzter Erkennung', 'suffix' => ' Sekunden', 'minimum' => 1, 'maximum' => 86400],
                 ['type' => 'Label', 'caption' => 'Erkennungsarten beliebig kombinieren. Die eigenen Kamera-Variablen werden automatisch verwendet. Ohne Helligkeitsvariable wird unabhängig von der Helligkeit geschaltet. Bei ausgewähltem Sensor müssen Helligkeitsvariable und Schwellwert Werte in lux verwenden.'],
-                ['type' => 'Label', 'caption' => 'Weitere passende Erkennungen verlängern die Nachlaufzeit ohne Sensor immer, mit Sensor nur unterhalb des Schwellwerts. Die bestehenden 5-Sekunden-Timer bleiben unverändert.'],
+                ['type' => 'Label', 'caption' => 'Weitere passende Erkennungen verlängern die Nachlaufzeit ohne Sensor immer, mit Sensor nur unterhalb des Schwellwerts. Die Nachlaufzeit der Erkennungsvariablen wird separat eingestellt.'],
                 ['type' => 'Label', 'caption' => 'Ein bereits eingeschaltetes Licht bleibt unverändert. Wird das Licht durch die Automatik eingeschaltet, wird es beim Deaktivieren der Automatik wieder ausgeschaltet.'],
                 ['type' => 'Label', 'caption' => 'Konfiguration: ' . ($this->MotionLightingError() ?? 'gültig')],
             ],
@@ -211,7 +211,7 @@ trait ReolinkMotionLighting
             if (!RequestAction($id, $on)) throw new RuntimeException('RequestAction fehlgeschlagen.');
             return true;
         } catch (Throwable $e) {
-            $this->SendDebug('Bewegungsmelder', 'Schalten von ' . $id . ' fehlgeschlagen: ' . $e->getMessage(), 0);
+            $this->SendDebug('Bewegungsmelder', 'Schalten von ' . $id . ' fehlgeschlagen – ' . get_class($e), 0);
             return false;
         }
     }

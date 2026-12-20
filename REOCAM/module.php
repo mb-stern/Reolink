@@ -1,10 +1,21 @@
 <?php
 
 require_once __DIR__ . '/MotionLighting.php';
+require_once __DIR__ . '/Runtime.php';
+require_once __DIR__ . '/Events.php';
+require_once __DIR__ . '/Tcp.php';
+require_once __DIR__ . '/Nvr.php';
+require_once __DIR__ . '/Media.php';
+require_once __DIR__ . '/Api.php';
+require_once __DIR__ . '/Extras.php';
+require_once __DIR__ . '/Ptz.php';
+
+final class ReolinkTimerExpired extends RuntimeException {}
 
 class Reolink extends IPSModuleStrict
 {
-    use ReolinkMotionLighting;
+    use ReolinkExtras, ReolinkMotionLighting, ReolinkEvents, ReolinkTcp;
+    use ReolinkNvr, ReolinkRuntime, ReolinkMedia, ReolinkApi, ReolinkPtz;
     /**
      * Zentrale API-Definitionen.
      * versioned=true: V20/Legacy wird über apiProbe() erkannt.
@@ -59,7 +70,7 @@ class Reolink extends IPSModuleStrict
             'setLegacy'  => 'SetAudioAlarm',
             'node'       => 'Audio',
             'actionGet'  => 1,
-            'actionSet'  => 1,
+            'actionSet'  => 0,
             'paramGet'   => ['channel' => 0],
             'versioned'  => true,
         ],
@@ -158,7 +169,7 @@ class Reolink extends IPSModuleStrict
             'FTPEnabled' => ['paths' => [['enable'], ['schedule', 'enable']], 'type' => 'bool'],
         ],
         'alarm' => [
-            'SirenEnabled' => ['paths' => [['enable']], 'type' => 'bool'],
+            'SirenEnabled' => ['paths' => [['enable'], ['schedule', 'enable']], 'type' => 'bool'],
         ],
         'record' => [
             'RecEnabled' => ['paths' => [['enable'], ['schedule', 'enable']], 'type' => 'bool'],
@@ -167,10 +178,10 @@ class Reolink extends IPSModuleStrict
             'IRLights' => ['paths' => [['state']], 'type' => 'irMode'],
         ],
         'push' => [
-            'PushNotify' => ['paths' => [['enable']], 'type' => 'bool'],
+            'PushNotify' => ['paths' => [['enable'], ['schedule', 'enable']], 'type' => 'bool'],
         ],
         'aiCfg' => [
-            'AutoTracking'     => ['paths' => [['aiTrack'], ['bSmartTrack']], 'type' => 'bool'],
+            'AutoTracking'     => ['paths' => [['bSmartTrack'], ['aiTrack']], 'type' => 'bool'],
             'AutoTrackPerson'  => ['paths' => [['trackType', 'people']],     'type' => 'bool'],
             'AutoTrackVehicle' => ['paths' => [['trackType', 'vehicle']],    'type' => 'bool'],
             'AutoTrackAnimal'  => ['paths' => [['trackType', 'dog_cat']],    'type' => 'bool'],
@@ -188,18 +199,16 @@ class Reolink extends IPSModuleStrict
             'Bright'   => ['payloads' => [[['bright']]], 'type' => 'int'],
         ],
         'email' => [
-            'EmailNotify'   => ['payloads' => [[['enable']], [['schedule', 'enable']]], 'type' => 'bool'],
-            'EmailInterval' => ['payloads' => [[['interval']]],                         'type' => 'emailIntervalString'],
-            'EmailContent'  => ['method' => 'apiWriteEmailContentPayloads'],
+            'EmailNotify'   => ['payloads' => [[['enable']]], 'type' => 'bool'],
         ],
         'ftp' => [
-            'FTPEnabled' => ['payloads' => [[['enable']], [['schedule', 'enable']]], 'type' => 'bool'],
+            'FTPEnabled' => ['payloads' => [[['enable']]], 'type' => 'bool'],
         ],
         'alarm' => [
             'SirenEnabled' => ['payloads' => [[['enable']]], 'type' => 'bool'],
         ],
         'record' => [
-            'RecEnabled' => ['payloads' => [[['enable']], [['schedule', 'enable']]], 'type' => 'bool'],
+            'RecEnabled' => ['payloads' => [[['enable']]], 'type' => 'bool'],
         ],
         'ir' => [
             'IRLights' => ['payloads' => [[['state']]], 'type' => 'irModeString'],
@@ -261,7 +270,12 @@ class Reolink extends IPSModuleStrict
     public function Create(): void
     {
         parent::Create();
+        $this->SetBuffer('TimerGeneration', bin2hex(random_bytes(12)));
         $this->CreateMotionLighting();
+        $this->registerRuntime();
+        $this->RegisterPropertyString('ApiSelection','[]');
+        $this->RegisterPropertyBoolean('ApiDiagnostics', false);
+        $this->RegisterAttributeString('ApiDefaults', '');
 
         // Basis
         $this->RegisterPropertyString("CameraIP", "");
@@ -276,9 +290,11 @@ class Reolink extends IPSModuleStrict
         $this->RegisterPropertyBoolean("ShowArchives", true);
         $this->RegisterPropertyBoolean("ShowTestElements", false);
         $this->RegisterPropertyBoolean("ShowVisitorElements", false);
+        $this->RegisterAttributeString('DoorbellSource','');
 
         // Polling
         $this->RegisterPropertyBoolean("EnablePolling", false);
+        $this->RegisterPropertyBoolean('EnableTcpPush', false);
         $this->RegisterPropertyInteger("PollingInterval", 2);
 
         // API-Feature-Schalter
@@ -301,6 +317,7 @@ class Reolink extends IPSModuleStrict
         // Attribute
         $this->RegisterAttributeBoolean("TokenRefreshing", false);
         $this->RegisterAttributeInteger("ApiTokenExpiresAt", 0);
+        $this->RegisterAttributeString('VideoReadKey', '');
         $this->RegisterAttributeString("CurrentHook", "");
         $this->RegisterAttributeString("ApiToken", "");
         $this->RegisterAttributeString("PtzStyle", "");
@@ -309,13 +326,25 @@ class Reolink extends IPSModuleStrict
         $this->RegisterAttributeInteger("ExecLastTs", 0);
         $this->RegisterAttributeString('ApiVersionCache', '{}');
         $this->RegisterAttributeString('ApiCache', '{}');
+        $this->RegisterAttributeInteger('FeatureCursor', 0);
+        $this->RegisterAttributeInteger('LastFeatureCheck', 0);
+        $this->RegisterPropertyString('RebootSchedule', 'off');
+        $this->RegisterPropertyInteger('RebootHour', 4);
+        $this->RegisterAttributeInteger('LastRebootAttempt', 0);
+        $this->RegisterAttributeString('RestartMonitor', '');
+        $this->RegisterTimer('RebootCheck', 0, 'REOCAM_CheckCameraRestart($_IPS["TARGET"]);');
+        $this->RegisterTimer('Maintain', 0, 'REOCAM_Maintain($_IPS[\'TARGET\']);');
+        $this->RegisterTimer('FeatureCheck', 0, 'REOCAM_CheckNextFeature($_IPS[\'TARGET\']);');
         $this->RegisterAttributeString('DevInfoCache', '');
         $this->RegisterAttributeString('ModelImageCache', '{}');
         $this->RegisterAttributeInteger('DevInfoLastRefresh', 0);
         $this->RegisterAttributeInteger('FirmwareLastCheckTs', 0);
+        $this->RegisterAttributeInteger('ApiConnectionFailures', 0);
+        $this->RegisterAttributeString('ApiMinuteCounts', '{}');
         $this->RegisterAttributeInteger('LastTokenErrorTs', 0);
         $this->RegisterAttributeInteger('ApiQueueIndex', 0);
         $this->RegisterAttributeString('MdAlarmScopeBackup', '');
+        $this->RegisterAttributeString('ManagedOptions', '{}');
 
         // Hook-Adresse (ohne /hook/)
         $address = 'reolink_' . $this->InstanceID;   
@@ -336,13 +365,121 @@ class Reolink extends IPSModuleStrict
 
     }
 
+    public function Migrate(string $JSONData): string
+    {
+        parent::Migrate($JSONData);
+        $data = json_decode($JSONData);
+        if (!is_object($data)) return '';
+        if (($data->configuration ?? []) === []) $data->configuration = new stdClass();
+        $config = $data->configuration;
+        if (!is_object($config) || property_exists($config, 'ApiDiagnostics')) return '';
+
+        // Older releases used a table row, or always registered diagnostics.
+        $stored = $data->attributes->ManagedOptions ?? '{}';
+        $options = is_string($stored) ? json_decode($stored, true) : (array)$stored;
+        $enabled = $options['ApiDiagnostics'] ?? (bool)@$this->GetIDForIdent('ApiOnline');
+        $storedRows = $config->ApiSelection ?? '[]';
+        $rows = is_string($storedRows) ? json_decode($storedRows) : $storedRows;
+        if (is_array($rows)) {
+            foreach ($rows as $index => $row) {
+                if (($row->option ?? '') !== 'ApiDiagnostics' || !is_bool($row->active ?? null)) continue;
+                $enabled = $row->active;
+                unset($rows[$index]);
+                $config->ApiSelection = json_encode(array_values($rows));
+                break;
+            }
+        }
+        $config->ApiDiagnostics = (bool)$enabled;
+        return json_encode($data);
+    }
+
+    // On upgrade there is no baseline. Only an explicit on -> off transition
+    // may remove previously managed objects, never a reload of the same options.
+    private function managedOptions(): array
+    {
+        $options = [];
+        foreach (['ShowMoveVariables','ShowSnapshots','ShowArchives','ShowTestElements','ShowVisitorElements','ExperimentalNvr','ApiDiagnostics'] as $key) {
+            $options[$key] = $this->ReadPropertyBoolean($key);
+        }
+        foreach (self::OPTIONS as $key=>$details) $options[$key] = $this->selected($key);
+        return $options;
+    }
+
+    private function disabledOptions(array $current): array
+    {
+        $previous = json_decode($this->ReadAttributeString('ManagedOptions'), true);
+        $disabled = [];
+        foreach ($current as $key => $enabled) {
+            if (!$enabled && ($previous[$key] ?? false) === true) $disabled[$key] = true;
+        }
+        return $disabled;
+    }
+
+    private function deviceLines(array $dev): array
+    {
+        $hint = json_decode($this->ReadPropertyString('DiscoveryInfo'), true);
+        if (($hint['ip'] ?? null) !== trim($this->ReadPropertyString('CameraIP'))
+            || (($hint['channel'] ?? null) !== null && $hint['channel'] !== $this->channel())) $hint = [];
+        $nvr = $this->ReadPropertyBoolean('ExperimentalNvr');
+        $model = $dev['model'] ?? '';
+        if (!$model && ($hint['model'] ?? '–') !== '–' && !isset($hint['channel'])) $model = $hint['model'];
+        $lines = [];
+        if ($model) $lines[] = ($nvr ? 'NVR: ' : 'Gerät: ') . $model;
+        if (!$dev && !empty($hint['name'])) $lines[] = 'Gefunden: ' . $hint['name'];
+        if ($nvr) {
+            $camera = $this->DiscoveryModels()[$this->channel()] ?? (isset($hint['channel']) ? $hint['model'] : '–');
+            if ($camera !== '–') $lines[] = 'Kamera: ' . $camera;
+        }
+        foreach (['firmVer'=>'Firmware', 'hardVer'=>'HW', 'buildDay'=>'Build', 'serial'=>'Seriennr.', 'detail'=>'Detail'] as $key=>$title) {
+            if (!empty($dev[$key])) $lines[] = $title . ': ' . ($key === 'buildDay' ? preg_replace('/^build /i', '', $dev[$key]) : $dev[$key]);
+        }
+        if (!$dev) $lines[] = $this->ReadPropertyString('Username') === '' || $this->ReadPropertyString('Password') === ''
+            ? 'Gerätedetails nach erfolgreicher Anmeldung verfügbar.' : 'Keine Gerätedaten erhalten. Verbindung prüfen.';
+        return array_pad($lines, 7, '');
+    }
+
+    private function updateDeviceHeader(array $dev, bool $firmware = true): void
+    {
+        foreach ($this->deviceLines($dev) as $i=>$line) {
+            $this->UpdateFormField('DevLine' . ($i + 1), 'caption', $line);
+            $this->UpdateFormField('DevLine' . ($i + 1), 'visible', $line !== '');
+        }
+        if ($firmware) $this->UpdateFormField('FirmwareCheck', 'caption', $this->FirmwareCheckMessage($dev, $this->FirmwareCheck($dev)));
+    }
+
     public function ApplyChanges(): void
     {
         parent::ApplyChanges();
-        $this->ApplyMotionLighting();
+        if ($this->ReadAttributeString('ApiDefaults') === '') {
+            $this->WriteAttributeString('ApiDefaults', $this->usesLegacyApiDefaults() ? 'legacy' : 'off');
+        }
+        $this->SetBuffer('TimerGeneration', bin2hex(random_bytes(12)));
+        $this->WriteAttributeBoolean('TokenRefreshing', false);
+        $this->SetTimerInterval('RebootCheck', 0);
+        $this->SetTimerInterval('Maintain', 0);
+        $this->resetSession();
+        $this->stopFeatureCheck();
 
         $enabled = $this->ReadPropertyBoolean("InstanceStatus");
+        $options = $this->managedOptions();
+        $disabled = $this->disabledOptions($options);
+        // Create the selected objects before any network access, even with no camera response.
+        $syncApi = $enabled || json_decode($this->ReadPropertyString('ApiSelection'), true)
+            || array_intersect_key($disabled, self::OPTIONS);
+        if ($syncApi) {
+            $this->CreateOrUpdateApiVariablesUnified($disabled);
+            $this->configureExtras($disabled);
+        }
         if (!$enabled) {
+            $this->configureDiagnosticVariables($options['ApiDiagnostics']);
+            if ($syncApi) {
+                // Leave motion and media changes pending until activation.
+                $previous = json_decode($this->ReadAttributeString('ManagedOptions'), true);
+                $saved = array_intersect_key($options, self::OPTIONS + ['ApiDiagnostics'=>true]);
+                $this->WriteAttributeString('ManagedOptions', json_encode($saved + (is_array($previous) ? $previous : [])));
+            }
+            $this->ApplyMotionLighting();
+            $this->SetValueIfChanged('ApiOnline', false);
             $this->SetStatus(104);
             foreach ([
                 "Person_Reset","Tier_Reset","Fahrzeug_Reset","Bewegung_Reset",
@@ -358,49 +495,77 @@ class Reolink extends IPSModuleStrict
 
         $this->SetStatus(102);
 
-        $hookPath = $this->ReadAttributeString("CurrentHook");
+        $this->checkTransport();
+        $this->configureRuntime();
+        $this->scheduleFeatureCheck();
 
         $this->CreateOrUpdateStream("StreamURL", "Kamera Stream");
-        if ($this->ReadPropertyBoolean("ShowMoveVariables")) { $this->CreateMoveVariables(); } else { $this->RemoveMoveVariables(); }
-        if (!$this->ReadPropertyBoolean("ShowSnapshots")) { $this->RemoveSnapshots(); }
-        if ($this->ReadPropertyBoolean("ShowArchives")) { $this->CreateOrUpdateArchives(); } else { $this->RemoveArchives(); }
-        if ($this->ReadPropertyBoolean("ShowTestElements")) { $this->CreateTestElements(); } else { $this->RemoveTestElements(); }
-        if ($this->ReadPropertyBoolean("ShowVisitorElements")) { $this->CreateVisitorElements(); } else { $this->RemoveVisitorElements(); }
+        if ($options['LocalVideo']) $this->prepareLocalVideo();
+        if ($options['ShowMoveVariables']) { $this->CreateMoveVariables(); } elseif (isset($disabled['ShowMoveVariables'])) { $this->RemoveMoveVariables(); }
+        $this->ApplyMotionLighting();
+        if (isset($disabled['ShowSnapshots'])) { $this->RemoveSnapshots(); }
+        if ($options['ShowArchives']) { $this->CreateOrUpdateArchives(); } elseif (isset($disabled['ShowArchives'])) { $this->RemoveArchives(); }
+        if ($options['ShowTestElements']) { $this->CreateTestElements(); } elseif (isset($disabled['ShowTestElements'])) { $this->RemoveTestElements(); }
+        if ($this->visitorEnabled()) { $this->CreateVisitorElements(); } elseif (isset($disabled['ShowVisitorElements'])) { $this->RemoveVisitorElements(); }
 
-        if ($this->ReadPropertyBoolean("EnablePolling")) {
-            $interval = max(1, (int)$this->ReadPropertyInteger("PollingInterval"));
-            $this->SetTimerInterval("PollingTimer", $interval * 1000);
-        } else {
-            $this->SetTimerInterval("PollingTimer", 0);
+        $this->configureEvents();
+        if (!$this->ReadPropertyBoolean('ExperimentalNvr') && in_array($this->ReadPropertyString('RebootSchedule'), ['daily','weekly','monthly'], true)) {
+            $this->SetTimerInterval('RebootCheck', 60000);
         }
 
-        $anyFeatureOn = $this->hasAnyApiFeatureEnabled();
+        $this->WriteAttributeString('ManagedOptions', json_encode($options));
 
-
-        $this->CreateOrUpdateApiVariablesUnified();
-
-        $this->SetTimerInterval("ApiRequestTimer", 2 * 1000);
-        if ($anyFeatureOn) {
-            $this->GetToken();
-            $this->ExecuteApiRequests(true);
-        } else {
-            $this->SetTimerInterval("TokenRenewalTimer", 0);
+        $this->SetTimerInterval("ApiRequestTimer", 5000);
+        $this->ExecuteApiRequests(true);
+        $this->UpdateFormField('SwitchHttps', 'visible', $this->canSwitchHttps());
+        $this->UpdateFormField('TransportStatus', 'caption', $this->transportLabel());
+        $this->UpdateFormField('TransportStatus', 'visible', !$this->UsesHttps());
+        $this->UpdateFormField('EventMode', 'options', json_encode($this->eventOptions()));
+        $this->previewEvents($this->eventMode());
+        $cached = json_decode($this->ReadAttributeString('DevInfoCache'), true);
+        if (($cached['ip'] ?? null) === $this->ReadPropertyString('CameraIP') && !empty($cached['devInfo'])) {
+            $this->updateDeviceHeader($cached['devInfo'], false);
         }
 
         // Firmware-Check-Timer: einmal pro Tag
-        if ($this->ReadPropertyBoolean('EnableFirmwareVariables')) {
+        if ($this->selected('EnableFirmwareVariables')) {
             $this->SetTimerInterval('FirmwareCheckTimer', 24 * 60 * 60 * 1000);
             $this->FirmwareCheckTimer();
         } else {
             $this->SetTimerInterval('FirmwareCheckTimer', 0);
         }
 
-        $this->UpdateOnlineStatus();
-
     }
 
     public function RequestAction(string $Ident, mixed $Value): void
     {
+        if ($Ident === 'RebootCamera') {
+            if ($Value !== true) return;
+            $result = $this->cameraRestart(true, time());
+            $this->dbg('REBOOT', $result);
+            $this->UpdateFormField('RebootResult', 'caption', $result);
+            return;
+        }
+        if ($Ident === 'ApiHelp') {
+            if (is_string($Value) && isset(self::OPTIONS[$Value])) {
+                $this->UpdateFormField('ApiDetails','caption',trim(self::OPTIONS[$Value][2] . ' ' . $this->extraCommands($Value)));
+            }
+            return;
+        }
+        if (isset(self::EXTRA[$Ident])) {
+            if (!$this->writeExtra($Ident,$Value)) $this->dbg('API', $Ident . ' – Änderung nicht bestätigt');
+            return;
+        }
+        if ($this->ReadPropertyBoolean('ExperimentalNvr')) {
+            foreach (self::NVR_SWITCHES as $domain => [$local, $global]) {
+                if ($Ident === $global) {
+                    if ($this->writeNvrSchedule($domain, $Ident, (bool)$Value)) {
+                        $this->SetValueIfChanged($Ident, (bool)$Value);
+                    }
+                    return;
+                }
+            }
+        }
         $cfg = self::API_ACTION_MAP[$Ident] ?? null;
         if ($cfg !== null) {
             $value = match ($cfg['type']) {
@@ -410,29 +575,53 @@ class Reolink extends IPSModuleStrict
             };
 
             $ok = $this->apiWriteMappedValue($cfg['domain'], $Ident, $value, strtoupper($cfg['domain']) . '-SET');
-            if ($ok) {
-                $this->SetValue($Ident, $value);
-            } else {
-                $this->apiUpdateMappedFeature($cfg['domain'], strtoupper($cfg['domain']));
+            $verifiedNvr = $this->ReadPropertyBoolean('ExperimentalNvr')
+                && (isset(self::NVR_SWITCHES[$cfg['domain']]) || $cfg['domain'] === 'alarm');
+            if (!$ok || !$verifiedNvr) {
+                if (!$this->apiUpdateMappedFeature($cfg['domain'], strtoupper($cfg['domain']))) {
+                    $this->dbg('API', $Ident . ' – Rücklesen fehlgeschlagen');
+                }
             }
             return;
         }
 
         switch ($Ident) {
+            case 'PreviewEvents':
+                $this->previewEvents((string)$Value);
+                return;
+            case 'SwitchHttps':
+                $this->switchHttps((string)$Value);
+                return;
+            case 'CheckConnection':
+                $this->checkConnection((string)$Value);
+                return;
+            case 'CheckPushPort':
+                $this->checkConnection(is_string($Value) ? $Value : $this->ReadPropertyString('CameraIP'), true);
+                return;
+            case 'AddCameraWebhook':
+                $message = is_string($Value) && trim($Value) !== trim($this->ReadPropertyString('CameraIP'))
+                    ? 'Neue Adresse zuerst übernehmen.' : $this->addCameraWebhook();
+                $this->dbg('WEBHOOK', $message);
+                $this->UpdateFormField('WebhookResult', 'caption', $message);
+                $this->UpdateFormField('WebhookResult', 'visible', true);
+                return;
+            case 'ScanNvr':
+                if (is_string($Value) && trim($Value) !== trim($this->ReadPropertyString('CameraIP'))) {
+                    $this->UpdateFormField('NvrResult', 'caption', 'Neue IP und Zugangsdaten zuerst übernehmen.');
+                    break;
+                }
+                $this->scanNvr();
+                break;
             case "MdSensitivity":
                 $lvl = max(1, min(50, (int)$Value));
-                if ($this->SetMdSensitivity($lvl)) {
-                    $this->SetValue($Ident, $lvl);
-                }
+                $this->SetMdSensitivity($lvl);
                 break;
 
             case "AiSensitivityPerson":
             case "AiSensitivityVehicle":
             case "AiSensitivityAnimal":
                 $lvl = max(0, min(100, (int)$Value));
-                if ($this->SetAiSensitivity($Ident, $lvl)) {
-                    $this->SetValue($Ident, $lvl);
-                }
+                $this->SetAiSensitivity($Ident, $lvl);
                 break;
 
 
@@ -451,6 +640,8 @@ class Reolink extends IPSModuleStrict
 
             case "ResetApiCache":
                 $this->ResetApiCache();
+                $this->scheduleFeatureCheck();
+                $this->refreshFeatureTable();
                 break;
 
             case "Push_Besucher":
@@ -477,64 +668,50 @@ class Reolink extends IPSModuleStrict
         return $this->ReadPropertyBoolean("InstanceStatus") && ($this->GetStatus() === 102);
     }
 
-    private function dbg(string $topic, string $message, $data = null, bool $ignored = false): void
+    // Suppress repeated health reports, not actual events or user commands.
+    private function debugState(string $topic, string $key, string $message): void
     {
-        $label = strtoupper($topic);
-        $text  = $message;
+        $buffer = 'Debug_' . md5($topic . '/' . $key);
+        $last = json_decode($this->GetBuffer($buffer), true);
+        $hash = hash('sha256', $message);
+        if (($last[0] ?? '') === $hash && time() - $last[1] < 300) return;
+        $this->SetBuffer($buffer, json_encode([$hash, time()]));
+        $this->dbg($topic, $message);
+    }
+
+    private function debugChannel(): string
+    {
+        return $this->ReadPropertyBoolean('ExperimentalNvr')
+            ? sprintf('NVR-Kanal %02d', $this->channel() + 1) : 'Direktkamera';
+    }
+
+    private function dbg(string $topic, string $message, mixed $data = null): void
+    {
         if ($data !== null) {
-            $text .= ' | ' . $this->toStr($this->redactDeep($data));
+            $safe = $this->redactDeep($data);
+            $message .= ' | ' . (is_string($safe) ? $safe : json_encode($safe,
+                JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_INVALID_UTF8_SUBSTITUTE));
         }
-        $this->SendDebug($label, $text, 0);
+        $this->SendDebug(strtoupper($topic), $this->redactDeep($message), 0);
     }
 
-    private function toStr($v): string
+    private function redactDeep(mixed $value): mixed
     {
-        if (is_string($v)) return $v;
-        return json_encode($v, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
-    }
-
-    private function redactDeep($value)
-    {
+        if (is_object($value)) $value = (array)$value;
         if (is_array($value)) {
             $out = [];
-            foreach ($value as $k => $v) {
-                $lk = strtolower((string)$k);
-
-                if (in_array($lk, ['password','pass','pwd','token','apikey','authorization','auth','bearer','secret'], true)) {
-                    $out[$k] = '***';
-
-                } elseif (in_array($lk, ['user','username'], true)) {
-                    if (is_scalar($v) || (is_object($v) && method_exists($v, '__toString'))) {
-                        $out[$k] = $this->maskMiddle((string)$v);
-                    } else {
-                        $out[$k] = $this->redactDeep($v);
-                    }
-
-                } else {
-                    $out[$k] = $this->redactDeep($v);
-                }
+            foreach ($value as $key => $field) {
+                $name = strtolower(preg_replace('/[^a-z0-9]/i', '', (string)$key));
+                $out[$key] = preg_match('/password|token|secret|authorization|serial|key$|^sn$|^uid$|^user(name)?$|^pass$|^pwd$|^auth$|bearer|hookurl|hookbody|cookie|^mac(address)?$/', $name)
+                    ? '***' : $this->redactDeep($field);
             }
             return $out;
         }
-
-        if (is_string($value)) {
-            $s = $value;
-            $s = preg_replace('/([?&])(user|username)=([^&#\s]*)/i', '$1$2=***', $s);
-            $s = preg_replace('/([?&])(password|pass|pwd)=([^&#\s]*)/i', '$1$2=***', $s);
-            $s = preg_replace('/([?&])(token|apikey)=([^&#\s]*)/i', '$1$2=***', $s);
-            $s = preg_replace('/(Authorization:\s*Bearer\s+)[^\s"]+/i', '$1***', $s);
-            $s = preg_replace('/(Authorization:\s*Basic\s+)[A-Za-z0-9+\/=]+/i', '$1***', $s);
-            return $s;
-        }
-
-        return $value;
-    }
-
-    private function maskMiddle(string $s): string
-    {
-        if ($s === '') return '';
-        if (mb_strlen($s) <= 2) return str_repeat('*', mb_strlen($s));
-        return mb_substr($s, 0, 1) . '***' . mb_substr($s, -1);
+        if (!is_string($value)) return $value;
+        $text = str_replace(["\r","\n"], ' ', $value);
+        $text = preg_replace('~((?:https?|rtsp)://)[^/\s]*@~i', '$1***@', $text);
+        $text = preg_replace('~(Authorization:\s*(?:Bearer|Basic)\s+)\S+~i', '$1***', $text);
+        return preg_replace('~\b(user(?:name)?|pass(?:word)?|pwd|token|(?:api|ptz)?key|secret|serial(?:number|no|nr)?|sn|uid)\s*[:=]\s*[^&\s,]+~i', '$1=***', $text);
     }
 
     // ---------------------------
@@ -547,80 +724,31 @@ class Reolink extends IPSModuleStrict
         $hookPath = $this->ReadAttributeString('CurrentHook');
         $webhookFull = $this->BuildWebhookFullUrl($hookPath);
 
-        // DevInfo für das Formular IMMER frisch von der Kamera holen
-        $dev = $this->apiGetDevInfoFresh();
+        $dev = $this->apiGetDevInfoCached();
 
         // Fallback, falls die Abfrage schiefgeht
         if (!is_array($dev)) {
             $dev = [];
         }
 
-        $build = $dev['buildDay'] ?? '';
-        if (is_string($build) && stripos($build, 'build ') === 0) {
-            $build = trim(substr($build, 6)); 
-        }
-        if ($build === '') {
-            $build = 'n/a';
-        }
-
-        // Zeilenweise Ausgabe vorbereiten
-        $lines = [
-            'Gerät: '     . ($dev['model']   ?? 'unbekannt'),
-            'Firmware: '  . ($dev['firmVer'] ?? 'n/a'),
-            'HW: '        . ($dev['hardVer'] ?? 'n/a'),
-            'Build: '     . $build,
-            'Seriennr.: ' . ($dev['serial']  ?? 'n/a'),
-            'Detail: '    . ($dev['detail']    ?? 'n/a'),
-        ];
+        $nvrFields = $this->nvrFields();
+        $lines = $this->deviceLines($dev);
 
         // Bild holen (Base64, bereits verkleinert)
         $imageData = $this->getModelImageBase64($dev);
 
         // Firmwarecheck-Text vorbereiten
-        $fwInfo = $this->FirmwareCheck($dev);
-        $firmwareCheckMessage = $this->FirmwareCheckMessage($dev, $fwInfo);
-
-
-        // Header-Element zusammenbauen: Bild links, Infos rechts (zeilenweise)
-        if (!empty($imageData)) {
-            $infoColumn = [
-                'type'  => 'ColumnLayout',
-                'items' => [
-                    ['type' => 'Label', 'name' => 'DevLine1', 'caption' => $lines[0]],
-                    ['type' => 'Label', 'name' => 'DevLine2', 'caption' => $lines[1]],
-                    ['type' => 'Label', 'name' => 'DevLine3', 'caption' => $lines[2]],
-                    ['type' => 'Label', 'name' => 'DevLine4', 'caption' => $lines[3]],
-                    ['type' => 'Label', 'name' => 'DevLine5', 'caption' => $lines[4]],
-                    ['type' => 'Label', 'name' => 'DevLine6', 'caption' => $lines[5]],
-                ],
-            ];
-
-            $deviceHeaderElement = [
-                'type'  => 'RowLayout',
-                'items' => [
-                    [
-                        'type'  => 'Image',
-                        'name'  => 'DeviceImage',
-                        'image' => $imageData
-                    ],
-                    $infoColumn,
-                ],
-            ];
-        } else {
-            // Fallback ohne Bild: nur Infos untereinander
-            $deviceHeaderElement = [
-                'type'  => 'ColumnLayout',
-                'items' => [
-                    ['type' => 'Label', 'name' => 'DevLine1', 'caption' => $lines[0]],
-                    ['type' => 'Label', 'name' => 'DevLine2', 'caption' => $lines[1]],
-                    ['type' => 'Label', 'name' => 'DevLine3', 'caption' => $lines[2]],
-                    ['type' => 'Label', 'name' => 'DevLine4', 'caption' => $lines[3]],
-                    ['type' => 'Label', 'name' => 'DevLine5', 'caption' => $lines[4]],
-                    ['type' => 'Label', 'name' => 'DevLine6', 'caption' => $lines[5]],
-                ],
-            ];
+        $firmwareCheckMessage = $dev ? $this->FirmwareCheckMessage($dev, $this->FirmwareCheck($dev)) : '';
+        $infoColumn = ['type'=>'ColumnLayout', 'items'=>[]];
+        foreach ($lines as $i=>$line) {
+            $infoColumn['items'][] = ['type'=>'Label', 'name'=>'DevLine' . ($i + 1), 'caption'=>$line, 'visible'=>$line !== ''];
         }
+        $infoColumn['items'][] = ['type'=>'Label', 'name'=>'FirmwareCheck', 'caption'=>$firmwareCheckMessage];
+        $deviceHeaderElement = empty($imageData) ? $infoColumn : [
+            'type'=>'RowLayout', 'items'=>[['type'=>'Image', 'name'=>'DeviceImage', 'image'=>$imageData], $infoColumn]
+        ];
 
+        $this->scheduleFeatureCheck();
         $form = [
            'elements' => [
                 [
@@ -630,24 +758,14 @@ class Reolink extends IPSModuleStrict
                             'type'  => 'ColumnLayout',
                             'items' => [
                                 [
-                                    'type'    => 'Label',
-                                    'name'    => 'WebhookFull',
-                                    'caption' => 'Webhook-Pfad: ' . $webhookFull
-                                ],
-                                [
                                     'type'    => 'CheckBox',
                                     'name'    => 'InstanceStatus',
                                     'caption' => 'Instanz aktivieren'
                                 ],
                                 [
-                                    'type'    => 'CheckBox',
-                                    'name'    => 'UseHttps',
-                                    'caption' => 'HTTPS verwenden'
-                                ],
-                                [
                                     'type'    => 'ValidationTextBox',
                                     'name'    => 'CameraIP',
-                                    'caption' => 'Kamera IP'
+                                    'caption' => $this->ReadPropertyBoolean('ExperimentalNvr') ? 'NVR-IP' : 'Kamera-IP'
                                 ],
                                 [
                                     'type'    => 'ValidationTextBox',
@@ -659,6 +777,8 @@ class Reolink extends IPSModuleStrict
                                     'name'    => 'Password',
                                     'caption' => 'Passwort'
                                 ],
+                                ...$nvrFields,
+                                ...$this->eventFields($webhookFull),
                                 [
                                     'type'    => 'Select',
                                     'name'    => 'StreamType',
@@ -670,67 +790,41 @@ class Reolink extends IPSModuleStrict
                                 ],
                             ],
                         ],
-                        [
-                            'type'  => 'ColumnLayout',
-                            'items' => [
-                                $deviceHeaderElement,
-                                [
-                                    'type'    => 'Label',
-                                    'name'    => 'FirmwareCheck',
-                                    'caption' => $firmwareCheckMessage
-                                ],
-                            ],
-                        ],
+                        $deviceHeaderElement,
                     ],
                 ],
                 [
                     'type'    => 'ExpansionPanel',
                     'caption' => 'API-Funktionen',
                     'items'   => [
-                        ['type' => 'CheckBox', 'name' => 'EnableApiIR',             'caption' => 'IR-Beleuchtung'],
-                        ['type' => 'CheckBox', 'name' => 'EnableApiWhiteLed',       'caption' => 'LED-Scheinwerfer'],
-                        ['type' => 'CheckBox', 'name' => 'EnableApiEmail',          'caption' => 'E-Mail Alarm'],
-                        ['type' => 'CheckBox', 'name' => 'EnableApiPush',           'caption' => 'Push-Benachrichtigung'],
-                        ['type' => 'CheckBox', 'name' => 'EnableApiFTP',            'caption' => 'FTP'],
-                        ['type' => 'CheckBox', 'name' => 'EnableApiSensitivity',    'caption' => 'Sensitivität und Bewegungserkennung'],
-                        ['type' => 'CheckBox', 'name' => 'EnableApiSiren',          'caption' => 'Sirene'],
-                        ['type' => 'CheckBox', 'name' => 'EnableApiRecord',         'caption' => 'Kameraaufzeichnung'],
-                        ['type' => 'CheckBox', 'name' => 'EnableApiAutoTracking',   'caption' => 'Auto-Tracking'],
-                        ['type' => 'CheckBox', 'name' => 'EnableApiPTZ',            'caption' => 'PTZ / Presets / Zoom'],
-                        ['type' => 'CheckBox', 'name' => 'EnableFirmwareVariables', 'caption' => 'Firmware-Variablen'],
-                        [
-                            'type'    => 'Button',
-                            'caption' => 'API-Version Cache zurücksetzen',
-                            'onClick' => "IPS_RequestAction(\$id, 'ResetApiCache', true); echo 'Cache gelöscht.';"
-                        ],
-                    ],
+                        $this->selectionForm(),
+                        ['type'=>'Label','name'=>'ApiDetails','caption'=>'Zeile auswählen für weitere Informationen.'],
+                        ['type'=>'ExpansionPanel','caption'=>'Technische Details','items'=>[
+                            ['type'=>'Button','caption'=>'API-Cache zurücksetzen und neu prüfen',
+                                'onClick'=>'IPS_RequestAction($id, "ResetApiCache", true);'],
+                            ['type'=>'Label','name'=>'FeatureProgress','caption'=>$this->featureProgress()],
+                            $this->apiFeatureList(),
+                            $this->runtimeForm(),
+                            ['type'=>'Label','caption'=>'Bestätigt = erfolgreich gelesen. Gemeldet = Geräteangabe. Offen = noch ungeklärt.']
+                        ]],
+                        ['type'=>'CheckBox','name'=>'ApiDiagnostics','caption'=>'API-Diagnose']
+                    ]
                 ],
                 [
                     'type'    => 'ExpansionPanel',
-                    'caption' => 'Bewegungserkennung/Aufnahmen',
+                    'caption' => 'Bewegungserkennung',
                     'items'   => [
                         [
                             'type'    => 'CheckBox',
-                            'name'    => 'EnablePolling',
-                            'caption' => 'Polling aktivieren (für Kameras ohne Webhook-Unterstützung)'
-                        ],
-                        [
-                            'type'    => 'NumberSpinner',
-                            'name'    => 'PollingInterval',
-                            'caption' => 'Polling-Intervall',
-                            'suffix'  => 'Sekunden',
-                            'minimum' => 2,
-                            'maximum' => 3600
-                        ],
-                        [
-                            'type'    => 'CheckBox',
                             'name'    => 'ShowTestElements',
-                            'caption' => 'Test-Funktion Bewegungserkennung (Aktivierbar im Kamerainterface/Webhook)'
+                            'visible' => !$this->ReadPropertyBoolean('ExperimentalNvr') && $this->eventMode() === 'webhook',
+                            'caption' => 'Webhook-Test anzeigen'
                         ],
                         [
                             'type'    => 'CheckBox',
                             'name'    => 'ShowVisitorElements',
-                            'caption' => 'Besucher-Erkennung aktivieren (für Doorbell)'
+                            'visible' => !$this->isDoorbell(),
+                            'caption' => 'Besuchererkennung manuell aktivieren'
                         ],
                         [
                             'type'    => 'CheckBox',
@@ -756,6 +850,7 @@ class Reolink extends IPSModuleStrict
                         ],
                     ],
                 ],
+                ...$this->recorderForm(),
                 $this->MotionLightingForm(),
             ],
 
@@ -777,7 +872,8 @@ class Reolink extends IPSModuleStrict
             ],
         ];
 
-        return json_encode($form);
+        if (!$this->ReadPropertyBoolean('ExperimentalNvr')) $form['elements'][] = $this->restartForm();
+        return json_encode($form, JSON_INVALID_UTF8_SUBSTITUTE | JSON_THROW_ON_ERROR);
     }
 
     // ---------------------------
@@ -787,6 +883,7 @@ class Reolink extends IPSModuleStrict
     // 1) Reiner Check: holt README, parst, vergleicht -> gibt Info-Array zurück (oder null bei Fehler)
     private function FirmwareCheck(array $dev): ?array
     {
+        if ($this->restartPending()) return null;
         $firm = trim((string)($dev['firmVer'] ?? ''));
         $this->dbg('FW', 'firmVer', ['firmVer' => $firm]);
 
@@ -798,7 +895,7 @@ class Reolink extends IPSModuleStrict
         if (!$readme) return null;
 
         $info = $this->findLatestFirmwareForInstalled($readme, $firm);
-        $this->dbg('FW', 'info', $info);
+        $this->dbg('FW', 'Firmwareinformationen ausgewertet');
 
         return $info;
     }
@@ -846,7 +943,7 @@ class Reolink extends IPSModuleStrict
     private function fetchFirmwareReadme(): ?string
     {
         $url = 'https://raw.githubusercontent.com/AT0myks/reolink-fw-archive/main/README.md';
-        $this->dbg('FirmwareCheck', 'Lade README', ['url' => $url]);
+        $this->dbg('FW', 'Versionshinweise werden geladen');
 
         $ch = curl_init($url);
         curl_setopt_array($ch, [
@@ -856,9 +953,8 @@ class Reolink extends IPSModuleStrict
             CURLOPT_TIMEOUT        => 12,
             CURLOPT_HTTPHEADER     => ['User-Agent: IP-Symcon Reolink Module'],
 
-            // wenn Linux TLS/CA zickt:
-            CURLOPT_SSL_VERIFYPEER => false,
-            CURLOPT_SSL_VERIFYHOST => false,
+            CURLOPT_SSL_VERIFYPEER => true,
+            CURLOPT_SSL_VERIFYHOST => 2,
         ]);
 
         $result = curl_exec($ch);
@@ -866,7 +962,7 @@ class Reolink extends IPSModuleStrict
             $err  = curl_error($ch);
             $code = curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
             curl_close($ch);
-            $this->dbg('FirmwareCheck', 'README cURL FAIL', ['err' => $err, 'http' => $code]);
+            $this->dbg('FW', 'Download fehlgeschlagen', ['http' => $code]);
             return null;
         }
 
@@ -988,7 +1084,7 @@ class Reolink extends IPSModuleStrict
 
     private function UpdateFirmwareVariables(?array $info): void
     {
-        $enableFwVars = $this->ReadPropertyBoolean('EnableFirmwareVariables');
+        $enableFwVars = $this->selected('EnableFirmwareVariables');
         if (!$enableFwVars) {
             return;
         }
@@ -1041,7 +1137,8 @@ class Reolink extends IPSModuleStrict
 
     public function FirmwareCheckTimer(): void
     {
-        if (!$this->isActive() || !$this->ReadPropertyBoolean('EnableFirmwareVariables')) {
+        if ($this->restartPending()) return;
+        if (!$this->isActive() || !$this->selected('EnableFirmwareVariables')) {
             $this->SetTimerInterval('FirmwareCheckTimer', 0);
             return;
         }
@@ -1065,7 +1162,6 @@ class Reolink extends IPSModuleStrict
 
         // Frische Abfrage
         $res = $this->apiCall([['cmd' => 'GetDevInfo']], 'DEVINFO', /*suppress*/ true);
-        $this->SendDebug('DEVINFO', 'RAW: ' . print_r($res, true), 0);
 
         $devInfo = [];
         if (is_array($res) && isset($res[0]['code']) && $res[0]['code'] === 0) {
@@ -1079,6 +1175,7 @@ class Reolink extends IPSModuleStrict
             'devInfo' => $devInfo,
         ]));
 
+        if (!$this->ReadPropertyBoolean('ExperimentalNvr')) $this->detectDoorbell($devInfo['model'] ?? '');
         return $devInfo;
     }
 
@@ -1096,7 +1193,7 @@ class Reolink extends IPSModuleStrict
         $url          = 'https://home-cdn.reolink.us/wp-content/assets/app/model-images/' .
                         $encodedModel . '/product.png';
 
-        $this->SendDebug('ModelImage', 'Lade Bild von: ' . $url, 0);
+        $this->debugState('MODELLBILD', 'download', 'Modellbild wird geladen');
 
         $imgData = @file_get_contents($url);
         if (!$imgData || $imgData === '') {
@@ -1193,15 +1290,15 @@ class Reolink extends IPSModuleStrict
         // 2) Frische Abfrage
         $res = $this->apiCall([['cmd' => 'GetDevInfo']], 'DEVINFO', /*suppress*/ true);
 
-        $this->SendDebug('DEVINFO', 'RAW: ' . print_r($res, true), 0);
 
         $devInfo = [];
         if (is_array($res) && isset($res[0]['code']) && $res[0]['code'] === 0) {
             $devInfo = $res[0]['value']['DevInfo'] ?? [];
         }
 
-        $this->SendDebug('DevInfo', 'Parsed: ' . print_r($devInfo, true), 0);
+        $this->debugState('GERÄT', 'info', 'Geräteinformationen empfangen');
 
+        if (!$this->ReadPropertyBoolean('ExperimentalNvr')) $this->detectDoorbell($devInfo['model'] ?? '');
         // Nur cachen, wenn wirklich etwas drin ist
         if (!empty($devInfo)) {
             $this->WriteAttributeString($attr, json_encode([
@@ -1220,161 +1317,73 @@ class Reolink extends IPSModuleStrict
 
     private function apiAbilitySupportsDomain(string $domain, array $ability): bool
     {
-        $chn = $ability['abilityChn'][0] ?? [];
+        $chn = $ability['abilityChn'][$this->channel()] ?? [];
+        if (!is_array($chn)) $chn = [];
 
         return match ($domain) {
             'whiteLed'    => (($chn['floodLight']['ver'] ?? 0) > 0) || (($chn['whiteLed']['ver'] ?? 0) > 0),
             'ir'          => (($chn['irLights']['ver'] ?? 0) > 0) || (($chn['led']['ver'] ?? 0) > 0),
-            'email'       => (int)($ability['supportEmailEnable'] ?? 0) === 1,
+            'email' => (int)($ability['supportEmailEnable']['ver'] ?? $ability['supportEmailEnable'] ?? 0) > 0,
             'ftp'         => (($chn['ftp']['ver'] ?? 0) > 0),
             'sensitivityMd' => (($chn['alarmMd']['ver'] ?? 0) > 0) || (($chn['md']['ver'] ?? 0) > 0),
-            'sensitivityAi' => true, // GetAiAlarm ist je nach Modell/Firmware nicht sauber in Ability gemeldet
+
             'alarm'       => (($chn['AudioAlarm']['ver'] ?? 0) > 0) || (($chn['audioAlarm']['ver'] ?? 0) > 0),
             'record'      => (($chn['recCfg']['ver'] ?? 0) > 0),
-            'push'        => true, // GetPush/GetPushV20 ist je nach Modell/Firmware nicht sauber in Ability gemeldet
-            'aiCfg'       => true, // nicht hart aus Ability ausblenden: GetAiCfg ist je nach Modell/Firmware unterschiedlich gemeldet
-            'ptz'         => (($chn['ptz']['ver'] ?? 0) > 0),
-            default       => true,
+
+
+            'ptz'         => (($chn['ptzPreset']['ver'] ?? $chn['ptz']['ver'] ?? 0) > 0),
+            'zoom'        => (($chn['ptzCtrl']['ver'] ?? 0) > 0),
+            default       => false,
         };
     }
 
-    private function apiProbeDomain(string $domain): string
+    private function featureDefinitions(): array
     {
-        $d = $this->apiDef($domain);
-        if ($d === null) {
-            return 'unsupported';
-        }
-
-        if (empty($d['versioned'])) {
-            $res = $this->apiFeatureGet($domain, strtoupper($domain));
-            return is_array($res) ? 'native' : 'unsupported';
-        }
-
-        return $this->apiProbe($domain, $d['getV20'], $d['getLegacy'], (int)$d['actionGet']);
+        $features = self::API_DEFS;
+        $features['presets'] = ['label' => 'PTZ / Presets', 'get' => 'GetPtzPreset', 'set' => 'SetPtzPreset'];
+        $features['zoom'] = ['label' => 'Zoom / Fokus', 'get' => 'GetZoomFocus', 'set' => 'StartZoomFocus'];
+        return $features;
     }
 
-    private function getApiSupportFlags(): array
+    private function apiFeatureList(): array
     {
-        $ability = $this->apiGetAbilityCached();
-        if (empty($ability)) {
-            return [];
-        }
-
-        $support = [];
-        foreach (self::API_DEFS as $domain => $d) {
-            $prop = $d['prop'] ?? null;
-            if ($prop === null) {
-                continue;
-            }
-
-            $supported = $this->apiAbilitySupportsDomain($domain, $ability);
-            if ($supported && !empty($d['versioned']) && $this->apiProbeDomain($domain) === 'unsupported') {
-                $supported = false;
-            }
-
-            // Mehrere API-Domains können denselben Konfigurationsschalter verwenden,
-            // z.B. EnableApiSensitivity für MD- und AI-Sensitivität.
-            // Dann darf ein späterer Teilbereich den Schalter nicht wieder ausblenden.
-            $support[$prop] = ($support[$prop] ?? false) || $supported;
-        }
-
-        $support['EnableApiPTZ'] = $this->apiAbilitySupportsDomain('ptz', $ability);
-        return $support;
-    }
-
-    private function buildApiFeatureMatrix(): array
-    {
-        $ability = $this->apiGetAbilityCached();
-        if (empty($ability)) {
-            return [];
-        }
-
+        $ability = $this->apiGetAbilityCached(true);
+        $seen = json_decode($this->ReadAttributeString('ApiCache'), true) ?: [];
+        $features = $this->featureDefinitions();
         $rows = [];
-        foreach (self::API_DEFS as $domain => $d) {
-            if (!isset($d['label'], $d['prop'])) {
-                continue;
+        foreach ($features as $domain => $def) {
+            $version = null;
+            $variant = 'Standard';
+            if (!empty($def['versioned'])) {
+                $version = $this->apiVersionGet($domain);
+                $variant = match ($version) {
+                    'v20' => 'V20', 'legacy' => 'Legacy', default => 'Offen'
+                };
+                $confirmed = $variant !== 'Offen';
+            } else {
+                $confirmed = ($seen[$def['get']] ?? 0) > time() - 86400;
             }
-
-            $supported = $this->apiAbilitySupportsDomain($domain, $ability);
-            $ver = '-';
-            if ($supported) {
-                if (!empty($d['versioned'])) {
-                    $probe = $this->apiProbeDomain($domain);
-                    $ver = ($probe === 'v20') ? 'V20' : (($probe === 'legacy') ? 'Legacy' : '–');
-                    $supported = ($probe !== 'unsupported');
-                } else {
-                    $ver = 'Standard';
-                }
-            }
-
+            $reported = $this->apiAbilitySupportsDomain($domain === 'presets' ? 'ptz' : $domain, $ability);
             $rows[] = [
-                'label'     => $d['label'],
-                'supported' => $supported ? 'ja' : 'nein',
-                'version'   => $supported ? $ver : '-',
+                'label' => $def['label'],
+                'supported' => $confirmed ? 'Bestätigt' : ($reported ? 'Gemeldet' : 'Unbekannt'),
+                'version' => $variant,
+                'readCmd' => $this->resolveApiCommand($def, 'get', $version) ?? '–',
+                'writeCmd' => $this->resolveApiCommand($def, 'set', $version) ?? '–'
             ];
         }
-
-        return $rows;
-    }
-
-    private function enrichFormWithApiSupport(array $form): array
-    {
-        $support = $this->getApiSupportFlags();
-        if (empty($support)) {
-            // Noch keine Infos -> nichts ausblenden
-            return $form;
-        }
-
-        if (!isset($form['elements']) || !is_array($form['elements'])) {
-            return $form;
-        }
-
-        foreach ($form['elements'] as &$el) {
-            if (($el['type'] ?? '') !== 'ExpansionPanel') {
-                continue;
-            }
-            if (($el['caption'] ?? '') !== 'API-Funktionen') {
-                continue;
-            }
-            if (!isset($el['items']) || !is_array($el['items'])) {
-                continue;
-            }
-
-            foreach ($el['items'] as &$item) {
-                $name = $item['name'] ?? null;
-                if ($name === null) {
-                    continue;
-                }
-                if (!array_key_exists($name, $support)) {
-                    continue;
-                }
-
-                if (!$support[$name]) {
-                    // Variante A: ausblenden
-                    $item['visible'] = false;
-                }
-            }
-            unset($item);
-        }
-        unset($el);
-
-        // Optional: Feature-Matrix anhängen
-        $rows = $this->buildApiFeatureMatrix();
-        if (!empty($rows)) {
-            $form['elements'][] = [
-                'type'    => 'List',
-                'name'    => 'ApiFeatureMatrix',
-                'caption' => 'Erkannte API-Funktionen',
-                'columns' => [
-                    [ 'caption' => 'Funktion',    'name' => 'label',     'width' => '250px' ],
-                    [ 'caption' => 'Unterstützt', 'name' => 'supported', 'width' => '100px' ],
-                    [ 'caption' => 'Version',     'name' => 'version',   'width' => '100px' ],
-                ],
-                'values'  => $rows,
-            ];
-        }
-
-        return $form;
+        return [
+            'type' => 'List', 'name' => 'ApiFeatureMatrix', 'caption' => 'Erkannte API-Funktionen',
+            'rowCount' => count($rows),
+            'columns' => [
+                ['caption' => 'Funktion', 'name' => 'label', 'width' => '165px'],
+                ['caption' => 'Erkennung', 'name' => 'supported', 'width' => '100px'],
+                ['caption' => 'Variante', 'name' => 'version', 'width' => '85px'],
+                ['caption' => 'Lesen', 'name' => 'readCmd', 'width' => '155px'],
+                ['caption' => 'Schreiben', 'name' => 'writeCmd', 'width' => '155px']
+            ],
+            'values' => $rows
+        ];
     }
 
     private function getLocalIPv4(string $probe='8.8.8.8:53'): string {
@@ -1391,56 +1400,83 @@ class Reolink extends IPSModuleStrict
 
     private function BuildWebhookFullUrl(string $hookPath): string
     {
-        $host = $this->getLocalIPv4();   
+        $camera = trim($this->ReadPropertyString('CameraIP'));
+        $host = filter_var($camera, FILTER_VALIDATE_IP, FILTER_FLAG_IPV4)
+            ? $this->getLocalIPv4($camera . ':443') : $this->getLocalIPv4();
         $port = 3777;   
         return "http://{$host}:{$port}{$hookPath}";
     }
 
     public function ProcessHookData(): void
     {
-        if (!$this->ReadPropertyBoolean("InstanceStatus") || $this->GetStatus() !== 102) {
+        if (!$this->ReadPropertyBoolean("InstanceStatus") || $this->GetStatus() !== 102 || $this->restartPending()) {
             while (ob_get_level() > 0) { @ob_end_clean(); }
             header('HTTP/1.1 204 No Content');
             return;
         }
         while (ob_get_level() > 0) { @ob_end_clean(); }
 
-        $ptz = null;
-        $raw = @file_get_contents('php://input');
-
-        if ($raw !== false && $raw !== '') {
-            $data = json_decode($raw, true);
-            if (is_array($data) && isset($data['ptz'])) {
-                $ptz = (string)$data['ptz'];
-                if (isset($data['id']))   $_REQUEST['id'] = $data['id'];
-                if (isset($data['name'])) $_REQUEST['name'] = $data['name'];
-            }
-        }
-        if ($ptz === null) {
-            if (isset($_POST['ptz'])) { $ptz = (string)$_POST['ptz']; }
-            elseif (isset($_GET['ptz'])) { $ptz = (string)$_GET['ptz']; }
-        }
-
-        if ($ptz !== null) {
-            $this->dbg('WEBHOOK', 'PTZ-Call', ['ptz' => $ptz, 'id' => $_REQUEST['id'] ?? '', 'name' => $_REQUEST['name'] ?? '']);
-            $ok = $this->HandlePtzCommand($ptz);
-            header('Content-Type: text/plain; charset=utf-8');
-            echo $ok ? "OK" : "ERROR";
+        if (isset($_GET['video']) || isset($_SERVER['HTTP_X_REOLINK_VIDEO'])) {
+            // Keep video requests separate from alarm and PTZ data, even with a missing key.
+            $key = isset($_GET['video']) ? file_get_contents('php://input', false, null, 0, 65) : $_SERVER['HTTP_X_REOLINK_VIDEO'];
+            $this->serveVideoFrame(is_string($key) ? $key : '');
             return;
         }
 
-        if ($raw !== false && $raw !== '') {
-            $data = json_decode($raw, true);
-            if (is_array($data)) {
-                $this->dbg('WEBHOOK', 'Alarmdaten empfangen', $data);
+        $raw = file_get_contents('php://input', false, null, 0, 65537);
+        if ($raw === false || strlen($raw) > 65536) {
+            $this->debugState('WEBHOOK', 'size', 'Eingang verworfen – Nachricht zu gross oder nicht lesbar');
+            header('HTTP/1.1 413 Payload Too Large');
+            return;
+        }
+        $data = json_decode($raw, true);
+        $ptz = $data['ptz'] ?? $_POST['ptz'] ?? $_GET['ptz'] ?? null;
+        if ($ptz !== null) {
+            header('Cache-Control: no-store');
+            // The HTMLBox sends no cross-origin cookies. Each command still requires the PTZ key.
+            if (($_SERVER['HTTP_ORIGIN'] ?? '') === 'null') {
+                header('Access-Control-Allow-Origin: *');
+            }
+            $this->dbg('PTZ', 'Steuerbefehl empfangen');
+        }
+        if (!$this->authorizedHook($ptz !== null, $data['ptzKey'] ?? null)) {
+            $this->debugState($ptz === null ? 'WEBHOOK' : 'PTZ', 'auth', 'Eingang verworfen – Authentifizierung fehlgeschlagen');
+            header('HTTP/1.1 403 Forbidden');
+            return;
+        }
+        if (is_string($ptz)) {
+            foreach (['id', 'name', 'step', 'pos'] as $field) {
+                $value = $data[$field] ?? $_POST[$field] ?? $_GET[$field] ?? null;
+                $_REQUEST[$field] = is_scalar($value) ? $value : null;
+            }
+            header('Content-Type: text/plain; charset=utf-8');
+            $ok = $this->HandlePtzCommand($ptz);
+            $this->dbg('PTZ', $this->debugChannel() . ($ok ? ' – Steuerbefehl bestätigt' : ' – Steuerbefehl nicht bestätigt'));
+            echo $ok ? 'OK' : 'ERROR';
+            return;
+        }
+        if ($ptz === null && is_array($data)) {
+            $source = $data['alarm']['channel'] ?? $data['channel'] ?? null;
+            if ($this->ReadPropertyBoolean('ExperimentalNvr') && filter_var($source, FILTER_VALIDATE_INT) !== $this->channel()) {
+                $this->debugState('WEBHOOK', 'channel', $this->debugChannel() . ' – Kanal fehlt oder stimmt nicht überein');
+                header('HTTP/1.1 204 No Content');
+                return;
+            }
+            if (is_string($data['alarm']['type'] ?? null)) {
+                if ($this->eventMode() === 'webhook') $this->confirmReceipt('Webhook-Empfang bestätigt.');
+                elseif ($this->ReadPropertyString('EventMode') !== 'default' || $this->newSetup()) {
+                    header('HTTP/1.1 204 No Content');
+                    return;
+                }
                 $this->ProcessAllData($data);
+
                 header('Content-Type: text/plain; charset=utf-8');
                 echo "OK";
                 return;
             }
         }
 
-        $this->dbg('WEBHOOK', 'No PTZ / no usable payload');
+        $this->debugState('WEBHOOK', 'payload', 'Nachricht ohne verwertbares Ereignis');
         header('HTTP/1.1 400 Bad Request');
         header('Content-Type: text/plain; charset=utf-8');
         echo "ERROR";
@@ -1452,8 +1488,14 @@ class Reolink extends IPSModuleStrict
 
     private function ProcessAllData($data)
     {
-        if (!isset($data['alarm']['type'])) return;
+        if (!is_string($data['alarm']['type'] ?? null)) return;
         $type = $data['alarm']['type'];
+        $label = ['PEOPLE'=>'Person','ANIMAL'=>'Tier','VEHICLE'=>'Fahrzeug','MD'=>'Bewegung','VISITOR'=>'Klingeln','TEST'=>'Test'][$type] ?? null;
+        if ($label === null) {
+            $this->debugState('WEBHOOK', 'unknown', 'Unbekannte Ereignisart ignoriert');
+            return;
+        }
+        $this->dbg('WEBHOOK', $this->debugChannel() . ' – ' . $label . ' empfangen');
         $motionIdent = ['PEOPLE' => 'Person', 'ANIMAL' => 'Tier', 'VEHICLE' => 'Fahrzeug'][$type] ?? null;
         if ($motionIdent !== null) $this->MotionLightingCameraDetection($motionIdent);
 
@@ -1478,7 +1520,7 @@ class Reolink extends IPSModuleStrict
                 if ($this->ReadPropertyBoolean("ShowSnapshots")) $this->CreateSnapshotAtPosition("Besucher", 41);
                 $pushID = @$this->GetIDForIdent("Push_Besucher");
                 $pushEnabled = (!$pushID) ? true : GetValueBoolean($pushID);
-                if ($this->ReadPropertyBoolean("ShowVisitorElements") && $pushEnabled) $this->SetMoveTimer("Besucher");
+                if ($this->visitorEnabled() && $pushEnabled) $this->SetMoveTimer("Besucher");
                 break;
             case "TEST":
                 if ($this->ReadPropertyBoolean("ShowSnapshots")) $this->CreateSnapshotAtPosition("Test", 46);
@@ -1490,17 +1532,20 @@ class Reolink extends IPSModuleStrict
     private function SetMoveTimer(string $ident)
     {
         $timerName = $ident . "_Reset";
-        $this->dbg('POLLING', "Setze '$ident' auf true");
+        if (!@$this->GetIDForIdent($ident)) return;
         $this->SetValue($ident, true);
-        $this->SetTimerInterval($timerName, 5000);
+        $this->SetTimerInterval($timerName, max(1, $this->ReadPropertyInteger('MotionHold')) * 1000);
     }
 
     public function ResetMoveTimer(string $ident): void
     {
         $timerName = $ident . "_Reset";
-        $this->dbg('POLLING', "Reset '$ident' → false");
-        $this->SetValue($ident, false);
+        if (!in_array($ident, ['Person','Tier','Fahrzeug','Bewegung','Besucher','Test'], true)) return;
         $this->SetTimerInterval($timerName, 0);
+        if (@$this->GetIDForIdent($ident)) {
+            $this->SetValue($ident, false);
+            $this->dbg('TIMER', $this->debugChannel() . " – $ident nach Nachlauf zurückgesetzt");
+        }
     }
 
     private function CreateMoveVariables()
@@ -1527,6 +1572,7 @@ class Reolink extends IPSModuleStrict
             $mediaID = IPS_CreateMedia(1);
             IPS_SetParent($mediaID, $this->InstanceID);
             IPS_SetIdent($mediaID, "Snapshot_Test");
+            IPS_SetPosition($mediaID, 46);
             IPS_SetName($mediaID, "Snapshot Test");
             IPS_SetMediaCached($mediaID, false);
         }
@@ -1535,6 +1581,7 @@ class Reolink extends IPSModuleStrict
             $categoryID = IPS_CreateCategory();
             IPS_SetParent($categoryID, $this->InstanceID);
             IPS_SetIdent($categoryID, "Archive_Test");
+            IPS_SetPosition($categoryID, 47);
             IPS_SetName($categoryID, "Bildarchiv Test");
         }
     }
@@ -1556,6 +1603,31 @@ class Reolink extends IPSModuleStrict
         }
     }
 
+    private function doorbellSource(): string
+    {
+        return json_encode([trim($this->ReadPropertyString('CameraIP')), $this->ReadPropertyBoolean('ExperimentalNvr'), $this->channel()]);
+    }
+
+    private function isDoorbell(): bool
+    {
+        return $this->ReadAttributeString('DoorbellSource') === $this->doorbellSource();
+    }
+
+    private function visitorEnabled(): bool
+    {
+        return $this->ReadPropertyBoolean('ShowVisitorElements') || $this->isDoorbell();
+    }
+
+    private function detectDoorbell(mixed $model): void
+    {
+        if (!is_string($model) || trim($model) === '' || in_array(strtoupper(trim($model)),['IPC','UNKNOWN','NVR'],true)) return;
+        $found = stripos($model,'doorbell') !== false;
+        if ($found === $this->isDoorbell()) return;
+        $this->WriteAttributeString('DoorbellSource',$found ? $this->doorbellSource() : '');
+        if ($found) $this->CreateVisitorElements();
+        $this->UpdateFormField('ShowVisitorElements','visible',!$found);
+    }
+
     private function CreateVisitorElements()
     {
         $this->RegisterVariableBoolean("Besucher", "Besucher erkannt", "~Motion", 40);
@@ -1568,18 +1640,20 @@ class Reolink extends IPSModuleStrict
             $this->EnableAction("Push_Besucher");
         }
 
-        if (!IPS_ObjectExists(@$this->GetIDForIdent("Snapshot_Besucher"))) {
+        if ($this->ReadPropertyBoolean('ShowSnapshots') && !@$this->GetIDForIdent("Snapshot_Besucher")) {
             $mediaID = IPS_CreateMedia(1);
             IPS_SetParent($mediaID, $this->InstanceID);
             IPS_SetIdent($mediaID, "Snapshot_Besucher");
+            IPS_SetPosition($mediaID, 41);
             IPS_SetName($mediaID, "Snapshot Besucher");
             IPS_SetMediaCached($mediaID, false);
         }
 
-        if (!IPS_ObjectExists(@$this->GetIDForIdent("Archive_Besucher"))) {
+        if ($this->ReadPropertyBoolean('ShowArchives') && !@$this->GetIDForIdent("Archive_Besucher")) {
             $categoryID = IPS_CreateCategory();
             IPS_SetParent($categoryID, $this->InstanceID);
             IPS_SetIdent($categoryID, "Archive_Besucher");
+            IPS_SetPosition($categoryID, 42);
             IPS_SetName($categoryID, "Bildarchiv Besucher");
         }
     }
@@ -1604,285 +1678,145 @@ class Reolink extends IPSModuleStrict
         }
     }
 
-    private function CreateSnapshotAtPosition(string $booleanIdent, int $position)
-    {
-        if (!$this->ReadPropertyBoolean("ShowTestElements") && $booleanIdent === "Test") return;
-        if (!$this->ReadPropertyBoolean("ShowVisitorElements") && $booleanIdent === "Besucher") return;
-
-        $snapshotIdent = "Snapshot_" . $booleanIdent;
-        $mediaID = @$this->GetIDForIdent($snapshotIdent);
-
-        if (!$mediaID) {
-            $mediaID = IPS_CreateMedia(1);
-            IPS_SetParent($mediaID, $this->InstanceID);
-            IPS_SetIdent($mediaID, $snapshotIdent);
-            IPS_SetPosition($mediaID, $position);
-            IPS_SetName($mediaID, "Snapshot von " . $booleanIdent);
-            IPS_SetMediaCached($mediaID, false);
-            $this->dbg('SNAPSHOT', "Neues Medienobjekt", ['ident' => $snapshotIdent, 'mediaID' => $mediaID]);
-        }
-
-        $snapshotUrl = $this->GetSnapshotURL(); 
-        $fileName = $booleanIdent . "_" . $mediaID . ".jpg";
-        $filePath = IPS_GetKernelDir() . "media/" . $fileName;
-
-        $this->dbg('SNAPSHOT', 'Abrufen', ['url' => $snapshotUrl]);
-
-        // Snapshot per cURL holen – funktioniert für HTTP und HTTPS
-        $ch = curl_init($snapshotUrl);
-        curl_setopt_array($ch, [
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_CONNECTTIMEOUT => 5,
-            CURLOPT_TIMEOUT        => 8,
-
-            // für HTTPS mit selbstsigniertem Zertifikat
-            CURLOPT_SSL_VERIFYPEER => false,
-            CURLOPT_SSL_VERIFYHOST => false,
-        ]);
-
-        $imageData = curl_exec($ch);
-        if (!$imageData) {
-            $err = curl_error($ch);
-            $this->dbg('SNAPSHOT', 'cURL-Fehler beim Abrufen', $err);
-            curl_close($ch);
-            $this->dbg('SNAPSHOT', "Fehler beim Abrufen", ['boolean' => $booleanIdent]);
-        } else {
-            curl_close($ch);
-
-            IPS_SetMediaFile($mediaID, $filePath, false);
-            IPS_SetMediaContent($mediaID, base64_encode($imageData));
-            IPS_SendMediaEvent($mediaID);
-
-            $this->dbg('SNAPSHOT', "Erstellt", ['boolean' => $booleanIdent, 'file' => $fileName]);
-
-            if ($this->ReadPropertyBoolean("ShowSnapshots")) {
-                $archiveCategoryID = $this->CreateOrGetArchiveCategory($booleanIdent);
-                $this->CreateArchiveSnapshot($booleanIdent, $archiveCategoryID);
-            }
-        }
-    }
-
-    private function RemoveSnapshots()
-    {
-        foreach (["Snapshot_Person","Snapshot_Tier","Snapshot_Fahrzeug","Snapshot_Test","Snapshot_Besucher","Snapshot_Bewegung"] as $ident) {
-            $mid = @$this->GetIDForIdent($ident);
-            if ($mid) IPS_DeleteMedia($mid, true);
-        }
-    }
-
-    private function CreateOrUpdateArchives()
-    {
-        foreach (["Person","Tier","Fahrzeug","Bewegung","Besucher","Test"] as $cat) {
-            $this->CreateOrGetArchiveCategory($cat);
-        }
-    }
-
-    private function RemoveArchives()
-    {
-        foreach (["Person","Tier","Fahrzeug","Bewegung","Besucher","Test"] as $cat) {
-            $archiveIdent = "Archive_" . $cat;
-            $cid = @$this->GetIDForIdent($archiveIdent);
-            if ($cid && IPS_ObjectExists($cid)) {
-                foreach (IPS_GetChildrenIDs($cid) as $childID) {
-                    if (IPS_MediaExists($childID)) {
-                        IPS_DeleteMedia($childID, true);
-                    } else {
-                        @IPS_DeleteObject($childID);
-                    }
-                }
-                IPS_DeleteCategory($cid);
-                $this->dbg('SNAPSHOT', 'Archiv-Kategorie entfernt', ['ident' => $archiveIdent, 'id' => $cid]);
-            }
-        }
-    }
-
-    private function CreateOrGetArchiveCategory(string $booleanIdent)
-    {
-        $archiveIdent = "Archive_" . $booleanIdent;
-        $categoryID = @$this->GetIDForIdent($archiveIdent);
-        if (!$categoryID) {
-            $categoryID = IPS_CreateCategory();
-            IPS_SetParent($categoryID, $this->InstanceID);
-            IPS_SetIdent($categoryID, $archiveIdent);
-            IPS_SetName($categoryID, "Bildarchiv " . $booleanIdent);
-            $pos = [
-                "Person" => 22, "Tier" => 27, "Fahrzeug" => 32,
-                "Bewegung" => 37, "Besucher" => 42, "Test" => 47
-            ][$booleanIdent] ?? 99;
-            IPS_SetPosition($categoryID, $pos);
-        }
-        return $categoryID;
-    }
-
-    private function PruneArchive(int $categoryID, string $booleanIdent)
-    {
-        $maxImages = max(0, (int)$this->ReadPropertyInteger("MaxArchiveImages"));
-        $children  = IPS_GetChildrenIDs($categoryID);
-
-        $this->dbg('SNAPSHOT', 'Archiv prüfen', ['cat' => $booleanIdent, 'anzahl' => count($children), 'max' => $maxImages]);
-
-        if (count($children) > $maxImages) {
-            usort($children, function ($a, $b) {
-                $A = @IPS_GetObject($a) ?: ['ObjectPosition' => 0];
-                $B = @IPS_GetObject($b) ?: ['ObjectPosition' => 0];
-                return $B['ObjectPosition'] <=> $A['ObjectPosition'];
-            });
-
-            while (count($children) > $maxImages) {
-                $oldestID = array_shift($children);
-                if (@IPS_ObjectExists($oldestID) && IPS_MediaExists($oldestID)) {
-                    IPS_DeleteMedia($oldestID, true);
-                    $this->dbg('SNAPSHOT', 'Archiv: entfernt', ['id' => $oldestID]);
-                }
-            }
-        }
-    }
-
-    private function CreateArchiveSnapshot(string $booleanIdent, int $categoryID)
-    {
-        $archiveIdent = "Archive_" . $booleanIdent . "_" . time();
-        $mediaID = IPS_CreateMedia(1);
-        IPS_SetParent($mediaID, $categoryID);
-        IPS_SetIdent($mediaID, $archiveIdent);
-        IPS_SetPosition($mediaID, -time());
-        IPS_SetName($mediaID, $booleanIdent . " " . date("Y-m-d H:i:s"));
-        IPS_SetMediaCached($mediaID, false);
-
-        $snapshotUrl = $this->GetSnapshotURL();
-        $archiveImagePath = IPS_GetKernelDir() . "media/" . $booleanIdent . "_" . $mediaID . ".jpg";
-
-        $this->dbg('SNAPSHOT', 'Abrufen', ['url' => $snapshotUrl]);
-
-        // Snapshot mit cURL holen (HTTPS mit Self-Signed zulassen)
-        $ch = curl_init($snapshotUrl);
-        curl_setopt_array($ch, [
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_SSL_VERIFYPEER => false,
-            CURLOPT_SSL_VERIFYHOST => false,
-            CURLOPT_CONNECTTIMEOUT => 5,
-            CURLOPT_TIMEOUT        => 8,
-        ]);
-        $imageData = curl_exec($ch);
-        if (!$imageData) {
-            $err = curl_error($ch);
-            $this->dbg('SNAPSHOT', 'cURL-Fehler beim Abrufen', $err);
-            curl_close($ch);
-            $this->dbg('SNAPSHOT', "Archivbild fehlgeschlagen", ['boolean' => $booleanIdent]);
-        } else {
-            curl_close($ch);
-
-            IPS_SetMediaFile($mediaID, $archiveImagePath, false);
-            IPS_SetMediaContent($mediaID, base64_encode($imageData));
-            IPS_SendMediaEvent($mediaID);
-            $this->dbg('SNAPSHOT', 'Archivbild erstellt', ['boolean' => $booleanIdent, 'mediaID' => $mediaID]);
-            $this->PruneArchive($categoryID, $booleanIdent);
-        }
-    }
-
-    private function CreateOrUpdateStream(string $ident, string $name)
-    {
-        $mediaID = @$this->GetIDForIdent($ident);
-        if (!IPS_MediaExists($mediaID)) {
-            $mediaID = IPS_CreateMedia(3);
-            IPS_SetParent($mediaID, $this->InstanceID);
-            IPS_SetIdent($mediaID, $ident);
-            IPS_SetName($mediaID, $name);
-            IPS_SetPosition($mediaID, 10);
-            IPS_SetMediaCached($mediaID, true);
-        }
-        IPS_SetMediaFile($mediaID, $this->GetStreamURL(), false);
-    }
-
-    private function GetStreamURL(): string
-    {
-        $cameraIP = $this->ReadPropertyString("CameraIP");
-        $username = urlencode($this->ReadPropertyString("Username"));
-        $password = urlencode($this->ReadPropertyString("Password"));
-        $streamType = $this->ReadPropertyString("StreamType");
-        return $streamType === "main"
-            ? "rtsp://$username:$password@$cameraIP:554"
-            : "rtsp://$username:$password@$cameraIP:554/h264Preview_01_sub";
-    }
-
-    private function GetSnapshotURL(): string
-    {
-        $cameraIP = $this->ReadPropertyString("CameraIP");
-        $username = urlencode($this->ReadPropertyString("Username"));
-        $password = urlencode($this->ReadPropertyString("Password"));
-
-        // Gleiche Logik wie bei apiBase(): HTTP oder HTTPS je nach Checkbox
-        $useHttps = $this->ReadPropertyBoolean('UseHttps');
-        $scheme   = $useHttps ? 'https' : 'http';
-
-        return sprintf(
-            '%s://%s/cgi-bin/api.cgi?cmd=Snap&user=%s&password=%s&width=1024&height=768',
-            $scheme,
-            $cameraIP,
-            $username,
-            $password
-        );
-    }
-
     // ---------------------------
     // Polling (AI State)
     // ---------------------------
 
+    // An HTTP request may outlive its PHP module interface during a library reload.
+    private ?string $timerGeneration = null;
+
+    private function timerAvailable(): bool
+    {
+        if ($this->timerGeneration === null) return true;
+        if (IPS_GetKernelRunlevel() !== KR_READY || !IPS_InstanceExists($this->InstanceID)) return false;
+        // The ID can already refer to a replacement while the old interface is gone.
+        return @$this->GetBuffer('TimerGeneration') === $this->timerGeneration;
+    }
+
+    private function checkTimerGeneration(): void
+    {
+        if (!$this->timerAvailable()) throw new ReolinkTimerExpired();
+    }
+
+    private function runApiTimer(callable $action): void
+    {
+        if ($this->timerGeneration !== null) {
+            $this->checkTimerGeneration();
+            $action();
+            return;
+        }
+        if (IPS_GetKernelRunlevel() !== KR_READY || !IPS_InstanceExists($this->InstanceID)) return;
+        $generation = @$this->GetBuffer('TimerGeneration');
+        if (!is_string($generation) || $generation === '') return;
+        $this->timerGeneration = $generation;
+        try {
+            $action();
+        } catch (ReolinkTimerExpired $e) {
+            // Only the replacement instance may process subsequent responses.
+        } finally {
+            $this->timerGeneration = null;
+        }
+    }
+
     public function Polling(): void
     {
-        if (!$this->isActive() || !$this->ReadPropertyBoolean("EnablePolling")) {
+        $this->runApiTimer(fn() => $this->pollEvents());
+    }
+
+    private function pollEvents(): void
+    {
+        if ($this->restartPending()) return;
+        if (!$this->isActive() || !in_array($this->eventMode(), ['poll','tcp'], true)) {
             $this->SetTimerInterval("PollingTimer", 0);
             return;
         }
-        $username = urlencode($this->ReadPropertyString("Username"));
-        $password = urlencode($this->ReadPropertyString("Password"));
-
-        $url = $this->apiBase() . "/api.cgi?cmd=GetAiState&rs=&user=$username&password=$password";
-        $this->dbg('POLLING', 'Abruf', ['url' => $url]);
-
-        $response = @file_get_contents($url);
-        if (!$response) {
-            $this->dbg("POLLING", "Fehler beim Abrufen der Daten");
-            return;
+        $lock = 'REOCAM_' . $this->InstanceID . '_AiPoll';
+        if (!IPS_SemaphoreEnter($lock, 0)) return;
+        try {
+            $this->checkTimerGeneration();
+            $this->receiveOrPoll();
+        } finally {
+            IPS_SemaphoreLeave($lock);
         }
-
-        $this->dbg("POLLING", "Rohdaten", $this->redactDeep($response));
-
-        $data = json_decode($response, true);
-        if ($data === null || !isset($data[0]['value'])) {
-            $this->dbg("POLLING", "Ungueltige Daten", $response);
-            return;
-        }
-
-        $aiState = $data[0]['value'];
-        $this->PollingUpdateState("dog_cat", $aiState['dog_cat']['alarm_state'] ?? 0);
-        $this->PollingUpdateState("people",  $aiState['people']['alarm_state']  ?? 0);
-        $this->PollingUpdateState("vehicle", $aiState['vehicle']['alarm_state'] ?? 0);
     }
 
-    private function PollingUpdateState(string $type, int $state)
+    private function pollAiState(): void
     {
-        $mapping = [ "dog_cat" => "Tier", "people" => "Person", "vehicle" => "Fahrzeug" ];
+        $this->checkTimerGeneration();
+        $hasMotion = $hasVisitor = false;
+        $aiState = $this->extendedEvents($hasMotion, $hasVisitor);
+        $motionSource = $hasMotion || $hasVisitor ? 'GetEvents' : '';
+        if (!$hasMotion && $this->ReadPropertyBoolean('ExperimentalNvr')) {
+            $md = $this->apiCall([['cmd'=>'GetMdState','action'=>0,'param'=>['channel'=>$this->channel()]]], 'POLLING', true);
+            $state = $md[0]['value']['state'] ?? null;
+            if (in_array($state, [0,1,'0','1',false,true], true)) {
+                $this->updateDetectionState('motion', (int)$state, 'POLLING');
+                $motionSource = 'GetMdState';
+            }
+        }
+        $cmd = 'GetEvents';
+        if ($aiState === null) {
+            $cmd = 'GetAiState';
+            $response = $this->apiCall([['cmd'=>$cmd,'action'=>0,'param'=>['channel'=>0]]], 'POLLING');
+            $aiState = $response[0]['value'] ?? null;
+        }
+        if (!is_array($aiState) && $motionSource !== '') {
+            $cmd = $motionSource;
+            $aiState = [];
+        } elseif ($motionSource !== '' && $cmd !== $motionSource) {
+            $cmd .= ' + ' . $motionSource;
+        }
+        if (!is_array($aiState)) {
+            if ($this->eventMode() === 'poll') $this->confirmReceipt('Polling ohne gültige Antwort. Kanal und Berechtigungen prüfen.');
+            $this->debugState('POLLING', 'health', $this->debugChannel() . ' – GetAiState ohne gültige Antwort');
+            return;
+        }
+        if ($this->eventMode() === 'poll') $this->confirmReceipt("Polling bestätigt. $cmd empfangen.");
+        $this->debugState('POLLING', 'health', $this->debugChannel() . " – $cmd empfangen");
+
+        foreach (['dog_cat', 'people', 'vehicle'] as $type) {
+            $state = $aiState[$type]['alarm_state'] ?? null;
+            if (in_array($state, [0, 1, '0', '1', false, true], true)) {
+                $this->updateDetectionState($type, (int)$state, 'POLLING');
+            }
+        }
+    }
+
+    private function updateDetectionState(string $type, int $state, string $source): void
+    {
+        $mapping = [ "dog_cat" => "Tier", "people" => "Person", "vehicle" => "Fahrzeug", "motion" => "Bewegung", "visitor" => "Besucher" ];
         if (!isset($mapping[$type])) return;
 
         $ident = $mapping[$type];
-        if ($state === 1) $this->MotionLightingCameraDetection($ident);
+        $key = 'Detection_' . $source . '_' . $ident;
+        $old = $this->GetBuffer($key);
+        if ($old !== (string)$state) {
+            $this->SetBuffer($key, (string)$state);
+            if ($state || $old === '1') {
+                $this->dbg($source, $this->debugChannel() . ' – ' . $ident . ($state ? ' erkannt' : ' nicht mehr gemeldet'));
+            }
+        }
+        if ($state === 1 && in_array($type, ['dog_cat','people','vehicle'], true)) $this->MotionLightingCameraDetection($ident);
         $variableID = @$this->GetIDForIdent($ident);
         if (!$variableID) return;
 
         $currentValue = (bool)GetValue($variableID);
         $newValue     = ($state == 1);
 
-        if ($currentValue !== $newValue) {
-            $this->SetValue($ident, $newValue);
-            $this->dbg('POLLING', "Setze '$ident'", ['value' => $newValue]);
-            $timerName = $ident . "_Reset";
-            if ($newValue) {
-                $this->SetTimerInterval($timerName, 5000);
-                $this->dbg("POLLING", "Snapshot trigger fuer '$ident'");
-                $this->CreateSnapshotAtPosition($ident, IPS_GetObject($variableID)['ObjectPosition'] + 1);
-            } else {
-                $this->SetTimerInterval($timerName, 0);
-            }
+        $timerName = $ident . "_Reset";
+        if ($newValue) {
+            // Bei andauernder Erkennung erst nach dem letzten positiven Poll zurücksetzen.
+            $seconds = max($this->ReadPropertyInteger('MotionHold'), 2 * $this->ReadPropertyInteger('PollingInterval') + 1);
+            $this->SetTimerInterval($timerName, $seconds * 1000);
+        } elseif ($currentValue) {
+            // Der Reset-Timer hält das Ereignis auch nach einem negativen Poll sichtbar.
+            return;
+        }
+        if ($currentValue === $newValue) return;
+
+        $this->SetValue($ident, $newValue);
+        if ($newValue && $this->ReadPropertyBoolean("ShowSnapshots")) {
+            $this->CreateSnapshotAtPosition($ident, IPS_GetObject($variableID)['ObjectPosition'] + 1);
         }
     }
 
@@ -1898,126 +1832,130 @@ class Reolink extends IPSModuleStrict
         }
     }
 
-    private function CreateOrUpdateApiVariablesUnified(): void
+    // Positions on first registration: 10–19 device, 20–49 motion and media,
+    // 200–299 camera controls, 300–399 recorder, 400–409 API diagnostics.
+    private function CreateOrUpdateApiVariablesUnified(array $disabled): void
     {
+        $this->registerRecorderSwitches($disabled);
+        $prefix = $this->ReadPropertyBoolean('ExperimentalNvr') ? 'NVR · ' : '';
         // -------- IR (Infrared) --------
-        if ($this->ReadPropertyBoolean("EnableApiIR")) {
+        if ($this->selected("EnableApiIR")) {
             if (!IPS_VariableProfileExists("REOCAM.IR")) {
-                IPS_CreateVariableProfile("REOCAM.IR", 1); 
+                IPS_CreateVariableProfile("REOCAM.IR", 1);
+                IPS_SetVariableProfileValues("REOCAM.IR", 0, 2, 0);
+                IPS_SetVariableProfileAssociation("REOCAM.IR", 0, "Aus",  "", -1);
+                IPS_SetVariableProfileAssociation("REOCAM.IR", 1, "An",   "", -1);
+                IPS_SetVariableProfileAssociation("REOCAM.IR", 2, "Auto", "", -1);
             }
-            IPS_SetVariableProfileValues("REOCAM.IR", 0, 2, 0);
-            IPS_SetVariableProfileAssociation("REOCAM.IR", 0, "Aus",  "", -1);
-            IPS_SetVariableProfileAssociation("REOCAM.IR", 1, "An",   "", -1);
-            IPS_SetVariableProfileAssociation("REOCAM.IR", 2, "Auto", "", -1);
 
-            $this->RegisterVariableInteger("IRLights", "IR Beleuchtung", "REOCAM.IR", 0);
-            $this->EnableAction("IRLights");
-        } else {
+            $this->RegisterVariableInteger("IRLights", "IR Beleuchtung", "REOCAM.IR", 200);
+            $this->configureCameraAction("IRLights");
+        } elseif (isset($disabled['EnableApiIR'])) {
             $this->UnregisterVariableIfExists("IRLights");
         }
 
         // -------- White LED --------
-        if ($this->ReadPropertyBoolean("EnableApiWhiteLed")) {
+        if ($this->selected("EnableApiWhiteLed")) {
             if (!IPS_VariableProfileExists("REOCAM.WLED")) {
-                IPS_CreateVariableProfile("REOCAM.WLED", 1); 
+                IPS_CreateVariableProfile("REOCAM.WLED", 1);
+                IPS_SetVariableProfileValues("REOCAM.WLED", 0, 2, 0);
+                IPS_SetVariableProfileAssociation("REOCAM.WLED", 0, "Aus", "", -1);
+                IPS_SetVariableProfileAssociation("REOCAM.WLED", 1, "Automatisch", "", -1);
+                IPS_SetVariableProfileAssociation("REOCAM.WLED", 2, "Zeitabhängig", "", -1);
             }
-            IPS_SetVariableProfileValues("REOCAM.WLED", 0, 2, 0);
-            IPS_SetVariableProfileAssociation("REOCAM.WLED", 0, "Aus", "", -1);
-            IPS_SetVariableProfileAssociation("REOCAM.WLED", 1, "Automatisch", "", -1);
-            IPS_SetVariableProfileAssociation("REOCAM.WLED", 2, "Zeitabhängig", "", -1);
 
-            $this->RegisterVariableBoolean("WhiteLed", "LED Status", "~Switch", 1);
-            $this->EnableAction("WhiteLed");
+            $this->RegisterVariableBoolean("WhiteLed", "LED Status", "~Switch", 201);
+            $this->configureCameraAction("WhiteLed");
 
-            $this->RegisterVariableInteger("Mode", "LED Modus", "REOCAM.WLED", 1);
-            $this->EnableAction("Mode");
+            $this->RegisterVariableInteger("Mode", "LED Modus", "REOCAM.WLED", 202);
+            $this->configureCameraAction("Mode");
 
-            $this->RegisterVariableInteger("Bright", "LED Helligkeit", "~Intensity.100", 1);
-            $this->EnableAction("Bright");
-        } else {
+            $this->RegisterVariableInteger("Bright", "LED Helligkeit", "~Intensity.100", 203);
+            $this->configureCameraAction("Bright");
+        } elseif (isset($disabled['EnableApiWhiteLed'])) {
             $this->UnregisterVariableIfExists("WhiteLed");
             $this->UnregisterVariableIfExists("Mode");
             $this->UnregisterVariableIfExists("Bright");
         }
 
         // -------- Email --------
-        if ($this->ReadPropertyBoolean("EnableApiEmail")) {
+        if ($this->selected("EnableApiEmail")) {
             if (!IPS_VariableProfileExists("REOCAM.EmailInterval")) {
                 IPS_CreateVariableProfile("REOCAM.EmailInterval", 1);
+                IPS_SetVariableProfileValues("REOCAM.EmailInterval", 30, 1800, 0);
+                IPS_SetVariableProfileAssociation("REOCAM.EmailInterval", 30,   "30 Sek.",    "", -1);
+                IPS_SetVariableProfileAssociation("REOCAM.EmailInterval", 60,   "1 Minute",   "", -1);
+                IPS_SetVariableProfileAssociation("REOCAM.EmailInterval", 300,  "5 Minuten",  "", -1);
+                IPS_SetVariableProfileAssociation("REOCAM.EmailInterval", 600,  "10 Minuten", "", -1);
+                IPS_SetVariableProfileAssociation("REOCAM.EmailInterval", 1800, "30 Minuten", "", -1);
             }
-            IPS_SetVariableProfileValues("REOCAM.EmailInterval", 30, 1800, 0);
-            IPS_SetVariableProfileAssociation("REOCAM.EmailInterval", 30,   "30 Sek.",    "", -1);
-            IPS_SetVariableProfileAssociation("REOCAM.EmailInterval", 60,   "1 Minute",   "", -1);
-            IPS_SetVariableProfileAssociation("REOCAM.EmailInterval", 300,  "5 Minuten",  "", -1);
-            IPS_SetVariableProfileAssociation("REOCAM.EmailInterval", 600,  "10 Minuten", "", -1);
-            IPS_SetVariableProfileAssociation("REOCAM.EmailInterval", 1800, "30 Minuten", "", -1);
 
             if (!IPS_VariableProfileExists("REOCAM.EmailContent")) {
                 IPS_CreateVariableProfile("REOCAM.EmailContent", 1);
+                IPS_SetVariableProfileValues("REOCAM.EmailContent", 0, 3, 0);
+                IPS_SetVariableProfileAssociation("REOCAM.EmailContent", 0, "Text",             "", -1);
+                IPS_SetVariableProfileAssociation("REOCAM.EmailContent", 1, "Bild (ohne Text)", "", -1);
+                IPS_SetVariableProfileAssociation("REOCAM.EmailContent", 2, "Text + Bild",      "", -1);
+                IPS_SetVariableProfileAssociation("REOCAM.EmailContent", 3, "Text + Video",     "", -1);
             }
-            IPS_SetVariableProfileValues("REOCAM.EmailContent", 0, 3, 0);
-            IPS_SetVariableProfileAssociation("REOCAM.EmailContent", 0, "Text",             "", -1);
-            IPS_SetVariableProfileAssociation("REOCAM.EmailContent", 1, "Bild (ohne Text)", "", -1);
-            IPS_SetVariableProfileAssociation("REOCAM.EmailContent", 2, "Text + Bild",      "", -1);
-            IPS_SetVariableProfileAssociation("REOCAM.EmailContent", 3, "Text + Video",     "", -1);
 
-            $this->RegisterVariableBoolean("EmailNotify", "E-Mail Alarm", "~Switch", 2);
-            $this->EnableAction("EmailNotify");
+            $this->RegisterVariableBoolean("EmailNotify", "E-Mail Alarm", "~Switch", 210);
+            $this->configureCameraAction("EmailNotify");
 
-            $this->RegisterVariableInteger("EmailInterval", "E-Mail Intervall", "REOCAM.EmailInterval", 2);
-            $this->EnableAction("EmailInterval");
+            $this->RegisterVariableInteger("EmailInterval", $prefix . "E-Mail Intervall", "REOCAM.EmailInterval", 211);
+            $this->configureCameraAction("EmailInterval");
 
-            $this->RegisterVariableInteger("EmailContent", "E-Mail Inhalt", "REOCAM.EmailContent", 2);
-            $this->EnableAction("EmailContent");
-        } else {
+            $this->RegisterVariableInteger("EmailContent", $prefix . "E-Mail Inhalt", "REOCAM.EmailContent", 212);
+            $this->configureCameraAction("EmailContent");
+        } elseif (isset($disabled['EnableApiEmail'])) {
             $this->UnregisterVariableIfExists("EmailNotify");
             $this->UnregisterVariableIfExists("EmailInterval");
             $this->UnregisterVariableIfExists("EmailContent");
         }
 
         // -------- Push-Benachrichtigung --------
-        if ($this->ReadPropertyBoolean("EnableApiPush")) {
-            $this->RegisterVariableBoolean("PushNotify", "Push-Benachrichtigung", "~Switch", 2);
-            $this->EnableAction("PushNotify");
-        } else {
+        if ($this->selected("EnableApiPush")) {
+            $this->RegisterVariableBoolean("PushNotify", "Push-Benachrichtigung", "~Switch", 213);
+            $this->configureCameraAction("PushNotify");
+        } elseif (isset($disabled['EnableApiPush'])) {
             $this->UnregisterVariableIfExists("PushNotify");
         }
 
         // -------- FTP --------
-        if ($this->ReadPropertyBoolean("EnableApiFTP")) {
-            $this->RegisterVariableBoolean("FTPEnabled", "FTP", "~Switch", 3);
-            $this->EnableAction("FTPEnabled");
-        } else {
+        if ($this->selected("EnableApiFTP")) {
+            $this->RegisterVariableBoolean("FTPEnabled", "FTP", "~Switch", 214);
+            $this->configureCameraAction("FTPEnabled");
+        } elseif (isset($disabled['EnableApiFTP'])) {
             $this->UnregisterVariableIfExists("FTPEnabled");
         }
 
         // -------- Bewegungssensitivität (1..50) + AI-Sensitivität (0..100) --------
-        if ($this->ReadPropertyBoolean("EnableApiSensitivity")) {
+        if ($this->selected("EnableApiSensitivity")) {
             if (!IPS_VariableProfileExists("REOCAM.Sensitivity50")) {
                 IPS_CreateVariableProfile("REOCAM.Sensitivity50", 1); // Integer
+                IPS_SetVariableProfileValues("REOCAM.Sensitivity50", 1, 50, 1);
             }
-            IPS_SetVariableProfileValues("REOCAM.Sensitivity50", 1, 50, 1);
 
             if (!IPS_VariableProfileExists("REOCAM.AiSensitivity100")) {
                 IPS_CreateVariableProfile("REOCAM.AiSensitivity100", 1); // Integer
+                IPS_SetVariableProfileValues("REOCAM.AiSensitivity100", 0, 100, 1);
             }
-            IPS_SetVariableProfileValues("REOCAM.AiSensitivity100", 0, 100, 1);
 
-            $this->RegisterVariableBoolean("MdDetectionArea", "MD Bewegungserkennung", "~Switch", 4);
-            $this->EnableAction("MdDetectionArea");
+            $this->RegisterVariableBoolean("MdDetectionArea", "MD Bewegungserkennung", "~Switch", 220);
+            $this->configureCameraAction("MdDetectionArea");
 
-            $this->RegisterVariableInteger("MdSensitivity", "MD Sensitivität", "REOCAM.Sensitivity50", 4);
-            $this->EnableAction("MdSensitivity");
+            $this->RegisterVariableInteger("MdSensitivity", "MD Sensitivität", "REOCAM.Sensitivity50", 221);
+            $this->configureCameraAction("MdSensitivity");
 
-            $this->RegisterVariableInteger("AiSensitivityPerson", "AI Sensitivität Person", "REOCAM.AiSensitivity100", 4);
-            $this->EnableAction("AiSensitivityPerson");
+            $this->RegisterVariableInteger("AiSensitivityPerson", "AI Sensitivität Person", "REOCAM.AiSensitivity100", 222);
+            $this->configureCameraAction("AiSensitivityPerson");
 
-            $this->RegisterVariableInteger("AiSensitivityVehicle", "AI Sensitivität Fahrzeug", "REOCAM.AiSensitivity100", 4);
-            $this->EnableAction("AiSensitivityVehicle");
+            $this->RegisterVariableInteger("AiSensitivityVehicle", "AI Sensitivität Fahrzeug", "REOCAM.AiSensitivity100", 223);
+            $this->configureCameraAction("AiSensitivityVehicle");
 
-            $this->RegisterVariableInteger("AiSensitivityAnimal", "AI Sensitivität Tier", "REOCAM.AiSensitivity100", 4);
-            $this->EnableAction("AiSensitivityAnimal");
-        } else {
+            $this->RegisterVariableInteger("AiSensitivityAnimal", "AI Sensitivität Tier", "REOCAM.AiSensitivity100", 224);
+            $this->configureCameraAction("AiSensitivityAnimal");
+        } elseif (isset($disabled['EnableApiSensitivity'])) {
             $this->UnregisterVariableIfExists("MdDetectionArea");
             $this->UnregisterVariableIfExists("MdSensitivity");
             $this->UnregisterVariableIfExists("AiSensitivityPerson");
@@ -2026,13 +1964,12 @@ class Reolink extends IPSModuleStrict
         }
 
         // -------- Sirene--------
-        if ($this->ReadPropertyBoolean("EnableApiSiren")) {
-            $this->RegisterVariableBoolean("SirenEnabled", "Sirene", "~Switch", 6);
-            $this->EnableAction("SirenEnabled");
+        if ($this->selected("EnableApiSiren")) {
+            $this->RegisterVariableBoolean("SirenEnabled", "Sirene", "~Switch", 240);
+            $this->configureCameraAction("SirenEnabled");
 
             if (!IPS_VariableProfileExists("REOCAM.SirenAction")) {
                 IPS_CreateVariableProfile("REOCAM.SirenAction", 1); // Integer
-                }
                 IPS_SetVariableProfileValues("REOCAM.SirenAction", 0, 100, 0);
                 IPS_SetVariableProfileAssociation("REOCAM.SirenAction", 100, "Start (manuell)", "", -1);
                 IPS_SetVariableProfileAssociation("REOCAM.SirenAction", 0,   "Stop",            "", -1);
@@ -2041,46 +1978,46 @@ class Reolink extends IPSModuleStrict
                 IPS_SetVariableProfileAssociation("REOCAM.SirenAction", 3,   "3× abspielen",    "", -1);
                 IPS_SetVariableProfileAssociation("REOCAM.SirenAction", 4,   "4× abspielen",    "", -1);
                 IPS_SetVariableProfileAssociation("REOCAM.SirenAction", 5,   "5× abspielen",    "", -1);
-            
-            $this->RegisterVariableInteger("SirenAction", "Sirenenaktion", "REOCAM.SirenAction", 6);
-            $this->EnableAction("SirenAction");
+            }
+            $this->RegisterVariableInteger("SirenAction", "Sirenenaktion", "REOCAM.SirenAction", 241);
+            $this->configureCameraAction("SirenAction");
 
-        } else {
+        } elseif (isset($disabled['EnableApiSiren'])) {
             $this->UnregisterVariableIfExists("SirenEnabled");
             $this->UnregisterVariableIfExists("SirenAction");
         }
 
         // -------- Recording / Schedule --------
-        if ($this->ReadPropertyBoolean("EnableApiRecord")) {
-            $this->RegisterVariableBoolean("RecEnabled", "Kameraaufzeichnung", "~Switch", 7);
-            $this->EnableAction("RecEnabled");
-        } else {
+        if ($this->selected("EnableApiRecord")) {
+            $this->RegisterVariableBoolean("RecEnabled", "Kameraaufzeichnung", "~Switch", 250);
+            $this->configureCameraAction("RecEnabled");
+        } elseif (isset($disabled['EnableApiRecord'])) {
             $this->UnregisterVariableIfExists("RecEnabled");
         }
 
         // -------- PTZ (HTML Box) --------
-        if ($this->ReadPropertyBoolean("EnableApiPTZ")) {
-            $this->RegisterVariableString("PTZ_HTML", "PTZ", "~HTMLBox", 8);
-        } else {
+        if ($this->selected("EnableApiPTZ")) {
+            $this->RegisterVariableString("PTZ_HTML", "PTZ", "~HTMLBox", 234);
+        } elseif (isset($disabled['EnableApiPTZ'])) {
             $this->UnregisterVariableIfExists("PTZ_HTML");
         }
 
         // -------- Auto-Tracking / AI --------
-        if ($this->ReadPropertyBoolean("EnableApiAutoTracking")) {
+        if ($this->selected("EnableApiAutoTracking")) {
             $this->dbg('API-VARS', 'Erstelle AutoTracking/AI Variablen');
 
-            $this->RegisterVariableBoolean("AutoTracking", "Auto-Tracking", "~Switch", 5);
-            $this->EnableAction("AutoTracking");
+            $this->RegisterVariableBoolean("AutoTracking", "Auto-Tracking", "~Switch", 230);
+            $this->configureCameraAction("AutoTracking");
 
-            $this->RegisterVariableBoolean("AutoTrackPerson", "Auto-Tracking Person", "~Switch", 5);
-            $this->EnableAction("AutoTrackPerson");
+            $this->RegisterVariableBoolean("AutoTrackPerson", "Auto-Tracking Person", "~Switch", 231);
+            $this->configureCameraAction("AutoTrackPerson");
 
-            $this->RegisterVariableBoolean("AutoTrackVehicle", "Auto-Tracking Fahrzeug", "~Switch", 5);
-            $this->EnableAction("AutoTrackVehicle");
+            $this->RegisterVariableBoolean("AutoTrackVehicle", "Auto-Tracking Fahrzeug", "~Switch", 232);
+            $this->configureCameraAction("AutoTrackVehicle");
 
-            $this->RegisterVariableBoolean("AutoTrackAnimal", "Auto-Tracking Tier", "~Switch", 5);
-            $this->EnableAction("AutoTrackAnimal");
-        } else {
+            $this->RegisterVariableBoolean("AutoTrackAnimal", "Auto-Tracking Tier", "~Switch", 233);
+            $this->configureCameraAction("AutoTrackAnimal");
+        } elseif (isset($disabled['EnableApiAutoTracking'])) {
             $this->dbg('API-VARS', 'Entferne AutoTracking/AI Variablen');
             $this->UnregisterVariableIfExists("AutoTracking");
             $this->UnregisterVariableIfExists("AutoTrackPerson");
@@ -2089,1456 +2026,30 @@ class Reolink extends IPSModuleStrict
         }
 
         // -------- Kamera online --------
-        if (!@$this->GetIDForIdent('KameraOnline')) {
+        if ($this->ReadPropertyBoolean('InstanceStatus') && !@$this->GetIDForIdent('KameraOnline')) {
             $this->RegisterVariableBoolean('KameraOnline', 'Kamera online', '~Alert.Reversed', 11);
             $this->SetValue('KameraOnline', false);
         }
 
         // -------- Firmwarevariablen--------
-        if ($this->ReadPropertyBoolean("EnableFirmwareVariables")) {
+        if ($this->selected("EnableFirmwareVariables")) {
             $this->RegisterVariableBoolean("FirmwareUpdateAvailable", "Neue Firmware vorhanden", "~Switch", 12);
             $this->RegisterVariableString("FirmwareDownloadUrl", "Firmware Download", "~HTMLBox", 13);
-        } else {
+        } elseif (isset($disabled['EnableFirmwareVariables'])) {
             $this->UnregisterVariableIfExists("FirmwareUpdateAvailable");
             $this->UnregisterVariableIfExists("FirmwareDownloadUrl");
         }
     }
 
-    // ---------------------------
-    // API / HTTP / Token
-    // ---------------------------
-
-    public function ResetApiCache(): void
+    private function configureCameraAction(string $ident): void
     {
-        $this->WriteAttributeString('ApiVersionCache', '{}');
-        $this->WriteAttributeString('ApiCache', '{}');
-        $this->SendDebug('API', 'Cache manuell gelöscht', 0);
-    }
-
-    public function GetToken(): void
-    {
-        if (!$this->isActive()) {
-            $this->dbg('TOKEN', 'Abgebrochen: Instanz inaktiv');
-            $this->SetTimerInterval("TokenRenewalTimer", 0);
-            return;
-        }
-        $username = $this->ReadPropertyString("Username");
-        $password = $this->ReadPropertyString("Password");
-        $cameraIP = trim($this->ReadPropertyString('CameraIP'));
-        if ($cameraIP === "" || $username === "" || $password === "") {
-            $this->dbg('TOKEN', 'Abgebrochen: Unvollständige Einstellungen');
-            return;
-        }
-
-        $semName = "REOCAM_{$this->InstanceID}_GetToken";
-        $entered = function_exists('IPS_SemaphoreEnter') ? IPS_SemaphoreEnter($semName, 5000) : true;
-        if (!$entered) {
-            $this->dbg('TOKEN', 'Übersprungen: anderer Login aktiv');
-            return;
-        }
-
-        $this->WriteAttributeBoolean("TokenRefreshing", true);
-        try {
-            $url = $this->apiBase() . "/api.cgi?cmd=Login";
-            $payload = [[
-                "cmd"   => "Login",
-                "param" => ["User" => [
-                    "Version"  => "0",
-                    "userName" => $username,
-                    "password" => $password
-                ]]
-            ]];
-
-            $this->dbg('TOKEN', 'Login', ['url' => $url]);
-            $ch = curl_init($url);
-            curl_setopt_array($ch, [
-                CURLOPT_SSL_VERIFYPEER => false,
-                CURLOPT_SSL_VERIFYHOST => false,
-                CURLOPT_RETURNTRANSFER => true,
-                CURLOPT_HTTPHEADER     => ['Content-Type: application/json'],
-                CURLOPT_POST           => true,
-                CURLOPT_POSTFIELDS     => json_encode($payload),
-                CURLOPT_CONNECTTIMEOUT => 5,
-                CURLOPT_TIMEOUT        => 8
-            ]);
-            $response = curl_exec($ch);
-            if (!$response) {
-                $err = curl_error($ch);
-                curl_close($ch);
-                $this->dbg('TOKEN', 'cURL-Fehler', $err);
-                $this->LogMessage("Reolink/TOKEN: cURL-Fehler beim Login: $err", KL_ERROR);
-                $this->WriteAttributeInteger('LastTokenErrorTs', time());
-                return;
-            }
-
-            curl_close($ch);
-
-            $this->dbg('TOKEN', 'RAW', $this->redactDeep($response));
-
-            $responseData = json_decode($response, true);
-            $token = $responseData[0]['value']['Token']['name'] ?? null;
-            if (!is_string($token) || $token === "") {
-                $this->dbg('TOKEN', 'Ungueltige Antwort (kein Token)', $responseData);
-                $this->LogMessage("Reolink/TOKEN: Fehler beim Abrufen des Tokens: ".$response, KL_ERROR);
-                $this->WriteAttributeInteger('LastTokenErrorTs', time());
-                return;
-            }
-
-
-            $this->WriteAttributeString("ApiToken", $token);
-            $this->WriteAttributeInteger("ApiTokenExpiresAt", time() + 3600 - 5);
-            $this->WriteAttributeInteger('LastTokenErrorTs', 0); // Fehler-Flag zurücksetzen
-            $this->SetTimerInterval("TokenRenewalTimer", 3000 * 1000);
-            $this->dbg('TOKEN', 'Token gespeichert; Erneuerungstimer gesetzt');
-        } finally {
-            $this->WriteAttributeBoolean("TokenRefreshing", false);
-            if (function_exists('IPS_SemaphoreLeave')) {
-                IPS_SemaphoreLeave($semName);
-            }
-        }
-    }
-
-
-    private function buildApiPollingQueue(): array
-    {
-        $queue = [];
-        foreach (self::API_POLL_MAP as $task => $cfg) {
-            if ($this->ReadPropertyBoolean($cfg['property'])) {
-                $queue[] = $task;
-            }
-        }
-        return $queue;
-    }
-
-    private function hasAnyApiFeatureEnabled(): bool
-    {
-        return $this->buildApiPollingQueue() !== [];
-    }
-
-    private function runApiPollingTask(string $task): void
-    {
-        $cfg = self::API_POLL_MAP[$task] ?? null;
-        if ($cfg === null) {
-            return;
-        }
-
-        if (isset($cfg['domain'])) {
-            $this->apiUpdateMappedFeature($cfg['domain'], strtoupper((string)$task));
-            return;
-        }
-
-        if (isset($cfg['method']) && method_exists($this, $cfg['method'])) {
-            $this->{$cfg['method']}(...($cfg['args'] ?? []));
-        }
-    }
-
-    public function ExecuteApiRequests(bool $force = false)
-    {
-        if (!$this->isActive()) {
-            return;
-        }
-
-        $this->UpdateOnlineStatus();
-
-        $onlineId = @$this->GetIDForIdent('KameraOnline');
-        if ($onlineId !== false && !GetValueBoolean($onlineId)) {
-            $this->dbg('API', 'Abgebrochen: Kamera offline, keine API-Requests');
-            return;
-        }
-
-        if (!$this->apiEnsureToken()) {
-            return;
-        }
-
-        $sem = "REOCAM_{$this->InstanceID}_Exec";
-        if (function_exists('IPS_SemaphoreEnter')) {
-            if (!IPS_SemaphoreEnter($sem, 2000)) {
-                return;
-            }
-        }
-
-        try {
-            $last = (int)$this->ReadAttributeInteger('ExecLastTs');
-            $now  = time();
-
-            if (!$force && ($now - $last) < 1) {
-                return;
-            }
-            $this->WriteAttributeInteger('ExecLastTs', $now);
-
-            $lastDev = (int)$this->ReadAttributeInteger('DevInfoLastRefresh');
-            if (($now - $lastDev) > 600) {
-                $this->apiGetDevInfoCached(true);
-                $this->WriteAttributeInteger('DevInfoLastRefresh', $now);
-            }
-
-            $queue = $this->buildApiPollingQueue();
-            if (empty($queue)) {
-                return;
-            }
-
-            $index = (int)$this->ReadAttributeInteger('ApiQueueIndex');
-            if ($index >= count($queue)) {
-                $index = 0;
-            }
-
-            $task = $queue[$index];
-            $this->WriteAttributeInteger('ApiQueueIndex', ($index + 1) % count($queue));
-
-            $this->dbg('API', 'Round-Robin API-Update', [
-                'index' => $index,
-                'task'  => $task,
-                'queue' => $queue
-            ]);
-
-            $this->runApiPollingTask($task);
-
-        } finally {
-            if (function_exists('IPS_SemaphoreLeave')) {
-                IPS_SemaphoreLeave($sem);
-            }
-        }
-    }
-
-    private function apiBase(): string
-    {
-        // IP der Kamera
-        $ip = trim($this->ReadPropertyString('CameraIP'));
-
-        // Checkbox im Formular: HTTPS verwenden
-        $useHttps = $this->ReadPropertyBoolean('UseHttps');
-
-        $scheme = $useHttps ? 'https' : 'http';
-
-        // Basis-URL OHNE /api.cgi
-        // => http(s)://IP
-        return sprintf('%s://%s', $scheme, $ip);
-    }
-
-    private function apiHttpPostJson(string $url, array $payload, string $topic = 'API', bool $suppressError = false): ?array
-    {
-        $this->dbg($topic, "HTTP POST", ['url' => $url]);
-        $this->dbg($topic, "REQUEST", $payload);
-
-        $ch = curl_init($url);
-        curl_setopt_array($ch, [
-            CURLOPT_SSL_VERIFYPEER => false,
-            CURLOPT_SSL_VERIFYHOST => false,
-            CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_HTTPHEADER     => ['Content-Type: application/json'],
-            CURLOPT_POST           => true,
-            CURLOPT_POSTFIELDS     => json_encode($payload),
-
-            // >>> wichtige Timeouts <<<
-            CURLOPT_CONNECTTIMEOUT => 5,  // Sekunden für Verbindungsaufbau
-            CURLOPT_TIMEOUT        => 8,  // maximale Gesamtdauer
-            // wenn du es noch aggressiver willst:
-            // CURLOPT_CONNECTTIMEOUT_MS => 3000,
-            // CURLOPT_TIMEOUT_MS        => 5000,
-        ]);
-
-        $raw = curl_exec($ch);
-        if (!$raw) {
-            $errno = curl_errno($ch);
-            $err   = curl_error($ch);
-            $info  = curl_getinfo($ch);
-            curl_close($ch);
-
-            if (!$suppressError) {
-                $this->dbg($topic, "cURL error", [
-                    'errno' => $errno,
-                    'error' => $err,
-                    'info'  => $info
-                ]);
-                $this->LogMessage("Reolink/$topic: cURL-Fehler: [$errno] $err", KL_ERROR);
-            }
-            return null;
-        }
-        curl_close($ch);
-
-        $this->dbg($topic, "RAW", $this->redactDeep($raw));
-
-        $data = json_decode($raw, true);
-        return is_array($data) ? $data : null;
-    }
-
-    private function apiEnsureToken(): bool
-    {
-        if (!$this->isActive()) {
-            return false;
-        }
-
-        // Wenn es eine KameraOnline-Variable gibt und sie FALSE ist:
-        // => gar nicht erst versuchen, einen Token zu holen.
-        $onlineId = @$this->GetIDForIdent('KameraOnline');
-        if ($onlineId !== false && !GetValueBoolean($onlineId)) {
-            $this->dbg('TOKEN', 'Abgebrochen: Kamera offline, kein Token-Versuch');
-            return false;
-        }
-
-        $token = $this->ReadAttributeString("ApiToken");
-        $exp   = (int)$this->ReadAttributeInteger("ApiTokenExpiresAt");
-        $now   = time();
-
-        // Token fehlt oder läuft in Kürze ab
-        if ($token === "" || $now >= ($exp - 30)) {
-
-            // Login-Backoff: wenn der letzte Fehler < 60s her ist, NICHT erneut versuchen
-            $lastError = (int)$this->ReadAttributeInteger('LastTokenErrorTs');
-            if ($lastError !== 0 && ($now - $lastError) < 60) {
-                $this->dbg('TOKEN', 'Letzter Login-Fehler < 60s her – überspringe neuen Versuch');
-                return false;
-            }
-
-            $this->GetToken();
-        }
-
-        return $this->ReadAttributeString("ApiToken") !== "";
-    }
-
-    private function apiCall(array $cmdPayload, string $topic = 'API', bool $suppressError = false): ?array
-    {
-        if (!$this->isActive()) {
-            return null;
-        }
-        if (!$this->apiEnsureToken()) {
-            return null;
-        }
-
-        $token = $this->ReadAttributeString("ApiToken");
-
-        // NEU: /api.cgi hier anhängen
-        $url   = $this->apiBase() . "/api.cgi?token={$token}";
-        $resp  = $this->apiHttpPostJson($url, $cmdPayload, $topic, $suppressError);
-        if (!$resp) {
-            return null;
-        }
-
-        if (isset($resp[0]['code']) && (int)$resp[0]['code'] === 0) {
-            return $resp;
-        }
-
-        $rsp = $resp[0]['error']['rspCode'] ?? null;
-        if ((int)$rsp === -6) {
-            $this->dbg($topic, "Auth -6 → Token Refresh + Retry");
-            $this->GetToken();
-            $token2 = $this->ReadAttributeString("ApiToken");
-            if ($token2) {
-                // RETRY-URL ebenfalls mit /api.cgi
-                $url2  = $this->apiBase() . "/api.cgi?token={$token2}";
-                $resp2 = $this->apiHttpPostJson($url2, $cmdPayload, $topic, $suppressError);
-                if ($resp2 && isset($resp2[0]['code']) && (int)$resp2[0]['code'] === 0) {
-                    return $resp2;
-                }
-            }
-        }
-
-        return null;
-    }
-
-    private function apiGetAbilityCached(): array
-    {
-        $attrName = 'AbilityCache';
-        $raw = @$this->ReadAttributeString($attrName);
-        $now = time();
-
-        if (is_string($raw) && $raw !== '') {
-            $obj = @json_decode($raw, true);
-            if (is_array($obj) && isset($obj['ts']) && ($now - (int)$obj['ts'] < 300)) {
-                return (array)$obj['ability'];
-            }
-        }
-
-        $res = $this->apiCall([
-            ["cmd"=>"GetAbility","param"=>["User"=>["userName"=>$this->ReadPropertyString("Username")]]]
-        ], 'ABILITY', /*suppress*/ true);
-
-        $ability = is_array($res) ? ($res[0]['value']['Ability'] ?? []) : [];
-        $this->WriteAttributeString($attrName, json_encode(['ts'=>$now,'ability'=>$ability]));
-        return $ability;
-    }
-
-    private function apiVersionGet(string $domain): ?string
-    {
-        $raw = $this->ReadAttributeString('ApiVersionCache');
-        $map = $raw ? @json_decode($raw, true) : [];
-        if (!is_array($map) || !isset($map[$domain])) {
-            return null;
-        }
-
-        $age = time() - (int)($map[$domain]['ts'] ?? 0);
-        if ($age > 86400) {
-            return null;
-        }
-
-        $ver = $map[$domain]['ver'] ?? null;
-        return in_array($ver, ['v20', 'legacy', 'unsupported'], true) ? $ver : null;
-    }
-
-    private function apiVersionSet(string $domain, string $ver): void
-    {
-        if (!in_array($ver, ['v20', 'legacy', 'unsupported'], true)) {
-            return;
-        }
-
-        $raw = $this->ReadAttributeString('ApiVersionCache');
-        $map = $raw ? @json_decode($raw, true) : [];
-        if (!is_array($map)) {
-            $map = [];
-        }
-
-        $map[$domain] = ['ver' => $ver, 'ts' => time()];
-        $this->WriteAttributeString('ApiVersionCache', json_encode($map));
-    }
-
-    private function apiScheduleVersionFromAbility(): ?int
-    {
-        $ability = $this->apiGetAbilityCached();
-        if (empty($ability)) {
-            return null;
-        }
-
-        if (isset($ability['scheduleVersion']) && is_scalar($ability['scheduleVersion'])) {
-            return (int)$ability['scheduleVersion'];
-        }
-
-        if (isset($ability['scheduleVersion']['ver'])) {
-            return (int)$ability['scheduleVersion']['ver'];
-        }
-
-        return null;
-    }
-
-    private function apiProbe(string $domain, string $cmdV20, string $cmdLegacy, int $action): string
-    {
-        $cached = $this->apiVersionGet($domain);
-        if ($cached !== null) {
-            return $cached;
-        }
-
-        // Wenn GetAbility eine scheduleVersion liefert, zuerst diese Richtung prüfen.
-        $scheduleVersion = $this->apiScheduleVersionFromAbility();
-
-        if ($scheduleVersion === 1) {
-            $res = $this->apiCall([[ 'cmd' => $cmdV20, 'action' => $action, 'param' => ['channel' => 0] ]], strtoupper($domain) . '/PROBE-V20', true);
-            if (is_array($res) && (($res[0]['code'] ?? -1) === 0)) {
-                $this->apiVersionSet($domain, 'v20');
-                return 'v20';
-            }
-        }
-
-        if ($scheduleVersion === 0) {
-            $res = $this->apiCall([[ 'cmd' => $cmdLegacy, 'action' => $action, 'param' => ['channel' => 0] ]], strtoupper($domain) . '/PROBE-LEGACY', true);
-            if (is_array($res) && (($res[0]['code'] ?? -1) === 0)) {
-                $this->apiVersionSet($domain, 'legacy');
-                return 'legacy';
-            }
-        }
-
-        // Fallback, falls Ability fehlt oder einzelne Modelle falsch melden.
-        $rV20 = $this->apiCall([[ 'cmd' => $cmdV20, 'action' => $action, 'param' => ['channel' => 0] ]], strtoupper($domain) . '/PROBE-V20-FALLBACK', true);
-        if (is_array($rV20) && (($rV20[0]['code'] ?? -1) === 0)) {
-            $this->apiVersionSet($domain, 'v20');
-            return 'v20';
-        }
-
-        $rLegacy = $this->apiCall([[ 'cmd' => $cmdLegacy, 'action' => $action, 'param' => ['channel' => 0] ]], strtoupper($domain) . '/PROBE-LEGACY-FALLBACK', true);
-        if (is_array($rLegacy) && (($rLegacy[0]['code'] ?? -1) === 0)) {
-            $this->apiVersionSet($domain, 'legacy');
-            return 'legacy';
-        }
-
-        $this->apiVersionSet($domain, 'unsupported');
-        return 'unsupported';
-    }
-
-    private function apiDef(string $domain): ?array
-    {
-        return self::API_DEFS[$domain] ?? null;
-    }
-
-    private function apiCmd(string $domain, string $mode): ?string
-    {
-        $d = $this->apiDef($domain);
-        if ($d === null) {
-            return null;
-        }
-
-        if (empty($d['versioned'])) {
-            return $d[$mode] ?? null; // get oder set
-        }
-
-        $ver = $this->apiProbe($domain, $d['getV20'], $d['getLegacy'], (int)$d['actionGet']);
-        if ($ver === 'unsupported') {
-            return null;
-        }
-
-        if ($mode === 'get') {
-            return ($ver === 'v20') ? $d['getV20'] : $d['getLegacy'];
-        }
-        if ($mode === 'set') {
-            return ($ver === 'v20') ? $d['setV20'] : $d['setLegacy'];
-        }
-        return null;
-    }
-
-    private function apiNodeName(string $domain): ?string
-    {
-        $d = $this->apiDef($domain);
-        if ($d === null) {
-            return null;
-        }
-
-        if (empty($d['versioned'])) {
-            return $d['node'] ?? null;
-        }
-
-        $ver = $this->apiVersionGet($domain);
-        if ($ver === 'v20' && array_key_exists('nodeV20', $d)) {
-            return $d['nodeV20'];
-        }
-        if ($ver === 'legacy' && array_key_exists('nodeLegacy', $d)) {
-            return $d['nodeLegacy'];
-        }
-        return $d['node'] ?? null;
-    }
-
-    private function apiFeatureGet(string $domain, string $topic = ''): ?array
-    {
-        $d = $this->apiDef($domain);
-        if ($d === null) {
-            return null;
-        }
-
-        $cmd = $this->apiCmd($domain, 'get');
-        if ($cmd === null) {
-            return null;
-        }
-
-        $payload = [[
-            'cmd'    => $cmd,
-            'action' => (int)$d['actionGet'],
-        ]];
-        if (array_key_exists('paramGet', $d) && is_array($d['paramGet']) && !empty($d['paramGet'])) {
-            $payload[0]['param'] = $d['paramGet'];
-        }
-
-        $res = $this->apiCall($payload, $topic ?: strtoupper($domain), true);
-        if (is_array($res) && (($res[0]['code'] ?? -1) === 0)) {
-            return $res;
-        }
-
-        // Manche Firmware nimmt GetIrLights nur mit action=1 an.
-        if (isset($d['actionGetFallback'])) {
-            $payload[0]['action'] = (int)$d['actionGetFallback'];
-            $res = $this->apiCall($payload, $topic ?: strtoupper($domain), false);
-            if (is_array($res) && (($res[0]['code'] ?? -1) === 0)) {
-                return $res;
-            }
-        }
-
-        return null;
-    }
-
-    private function apiFeatureSet(string $domain, array $nodeOrParam, string $topic = ''): bool
-    {
-        $d = $this->apiDef($domain);
-        if ($d === null) {
-            return false;
-        }
-
-        $cmd = $this->apiCmd($domain, 'set');
-        if ($cmd === null) {
-            return false;
-        }
-
-        $nodeName = $this->apiNodeName($domain);
-        if ($nodeName === null || array_key_exists($nodeName, $nodeOrParam)) {
-            $param = $nodeOrParam;
+        if ($this->ReadPropertyBoolean('ExperimentalNvr') && in_array($ident,
+            ['EmailNotify','EmailInterval','EmailContent','PushNotify','FTPEnabled','RecEnabled','SirenEnabled'], true)) {
+            $this->DisableAction($ident);
         } else {
-            $param = [$nodeName => $nodeOrParam];
-        }
-
-        $res = $this->apiCall([[
-            'cmd'    => $cmd,
-            'action' => (int)$d['actionSet'],
-            'param'  => $param,
-        ]], $topic ?: strtoupper($domain) . '-SET', false);
-
-        return is_array($res) && (($res[0]['code'] ?? -1) === 0);
-    }
-
-    private function apiExtractNode(array $res, string $domain): ?array
-    {
-        $nodeName = $this->apiNodeName($domain);
-        $root = $res[0] ?? [];
-
-        if ($nodeName === null) {
-            $node = $root['value'] ?? $root['initial'] ?? null;
-        } else {
-            $node = $root['value'][$nodeName] ?? $root['initial'][$nodeName] ?? null;
-        }
-
-        return is_array($node) ? $node : null;
-    }
-
-    private function apiFeatureNodeGet(string $domain, string $topic = ''): ?array
-    {
-        $res = $this->apiFeatureGet($domain, $topic);
-        if (!is_array($res)) {
-            return null;
-        }
-        return $this->apiExtractNode($res, $domain);
-    }
-
-    private function apiFeatureSetNode(string $domain, array $node, string $topic = ''): bool
-    {
-        return $this->apiFeatureSet($domain, $node, $topic);
-    }
-
-
-    private function apiPathGet(array $data, array $path): mixed
-    {
-        $cur = $data;
-        foreach ($path as $key) {
-            if (!is_array($cur) || !array_key_exists($key, $cur)) {
-                return null;
-            }
-            $cur = $cur[$key];
-        }
-        return $cur;
-    }
-
-    private function apiPathSet(array &$data, array $path, mixed $value): void
-    {
-        $cur =& $data;
-        $last = array_pop($path);
-        foreach ($path as $key) {
-            if (!isset($cur[$key]) || !is_array($cur[$key])) {
-                $cur[$key] = [];
-            }
-            $cur =& $cur[$key];
-        }
-        if ($last !== null) {
-            $cur[$last] = $value;
+            $this->EnableAction($ident);
         }
     }
-
-    private function apiFirstMappedValue(array $node, array $cfg): mixed
-    {
-        if (isset($cfg['method']) && method_exists($this, $cfg['method'])) {
-            return $this->{$cfg['method']}($node);
-        }
-
-        foreach (($cfg['paths'] ?? []) as $path) {
-            $value = $this->apiPathGet($node, $path);
-            if ($value !== null) {
-                return $value;
-            }
-        }
-        return null;
-    }
-
-    private function apiConvertReadValue(mixed $value, string $type): mixed
-    {
-        return match ($type) {
-            'bool'          => ((int)$value === 1) || $value === true || $value === 'on' || $value === 'On',
-            'int'           => (int)$value,
-            'emailInterval' => is_numeric($value) ? (int)$value : $this->IntervalStringToSeconds((string)$value),
-            'irMode'        => $this->irModeToInt($value),
-            default         => $value,
-        };
-    }
-
-    private function apiConvertWriteValue(mixed $value, string $type): mixed
-    {
-        return match ($type) {
-            'bool'              => $value ? 1 : 0,
-            'int'                 => (int)$value,
-            'emailIntervalString' => $this->IntervalSecondsToString((int)$value),
-            'irModeString'        => $this->irModeIntToString((int)$value),
-            default               => $value,
-        };
-    }
-
-    private function apiUpdateMappedFeature(string $domain, string $topic = ''): bool
-    {
-        $map = self::API_READ_MAP[$domain] ?? null;
-        if (!is_array($map)) {
-            return false;
-        }
-
-        $node = $this->apiFeatureNodeGet($domain, $topic ?: strtoupper($domain));
-        if (!is_array($node)) {
-            return false;
-        }
-
-        foreach ($map as $ident => $cfg) {
-            $raw = $this->apiFirstMappedValue($node, $cfg);
-            if ($raw === null) {
-                continue;
-            }
-
-            $value = $this->apiConvertReadValue($raw, (string)($cfg['type'] ?? 'raw'));
-            if ($value === null) {
-                continue;
-            }
-
-            $this->SetValueIfChanged($ident, $value);
-        }
-
-        return true;
-    }
-
-    private function apiWriteMappedValue(string $domain, string $ident, mixed $value, string $topic = ''): bool
-    {
-        $cfg = self::API_WRITE_MAP[$domain][$ident] ?? null;
-        if (!is_array($cfg)) {
-            return false;
-        }
-
-        if (isset($cfg['method']) && method_exists($this, $cfg['method'])) {
-            $result = $this->{$cfg['method']}($value);
-
-            // Spezial-Methoden dürfen den API-Aufruf komplett selbst ausführen.
-            if (is_bool($result)) {
-                return $result;
-            }
-
-            $payloads = is_array($result) ? $result : [];
-        } else {
-            $converted = $this->apiConvertWriteValue($value, (string)($cfg['type'] ?? 'raw'));
-            if ($converted === null) {
-                return false;
-            }
-
-            $payloads = [];
-            foreach (($cfg['payloads'] ?? []) as $payloadDef) {
-                $payload = ['channel' => 0];
-                foreach ($payloadDef as $path) {
-                    $this->apiPathSet($payload, $path, $converted);
-                }
-                $payloads[] = $payload;
-            }
-        }
-
-        foreach ($payloads as $payload) {
-            if ($this->apiFeatureSet($domain, $payload, $topic ?: strtoupper($domain) . '-SET')) {
-                return true;
-            }
-        }
-        return false;
-    }
-
-    private function apiReadEmailContentMode(array $email): ?int
-    {
-        if (isset($email['textType']) || isset($email['attachmentType'])) {
-            $text = (int)($email['textType'] ?? 1);
-            $att  = (int)($email['attachmentType'] ?? 0);
-            if ($text === 1 && $att === 0) return 0;
-            if ($text === 0 && $att === 1) return 1;
-            if ($text === 1 && $att === 1) return 2;
-            if ($text === 1 && $att === 2) return 3;
-            return 0;
-        }
-
-        if (isset($email['attachment'])) {
-            return [
-                '0' => 0,
-                'no' => 0,
-                'onlyPicture' => 1,
-                'picture' => 2,
-                'video' => 3,
-            ][(string)$email['attachment']] ?? 0;
-        }
-
-        return null;
-    }
-
-    private function apiWriteEmailContentPayloads(int $mode): array
-    {
-        $m = max(0, min(3, $mode));
-        return [
-            [
-                'channel'        => 0,
-                'textType'       => in_array($m, [0, 2, 3], true) ? 1 : 0,
-                'attachmentType' => ($m === 1 ? 1 : ($m === 2 ? 1 : ($m === 3 ? 2 : 0))),
-            ],
-            [
-                'channel'    => 0,
-                'attachment' => match ($m) { 1 => 'onlyPicture', 2 => 'picture', 3 => 'video', default => '0' },
-            ],
-        ];
-    }
-
-
-    /**
-     * Push schreiben wie im realen Dump getestet: nur Push.enable ändern.
-     *
-     * Wichtig:
-     * - kein schedule.enable schreiben
-     * - keine schedule.table schreiben
-     * - dadurch bleibt der Zeitplan vollständig unverändert
-     */
-    private function apiWritePushPayloads(mixed $value): bool
-    {
-        $enable = (bool)$value ? 1 : 0;
-
-        // Minimaler Payload für SetPushV20 / SetPush.
-        // apiFeatureSet kapselt diesen Knoten automatisch als ['Push' => ...].
-        $payload = [
-            'channel' => 0,
-            'enable'  => $enable,
-        ];
-
-        return $this->apiFeatureSet('push', $payload, 'PUSH-SET-ENABLE-ONLY');
-    }
-
-    private function irModeToInt(mixed $raw): ?int
-    {
-        if (is_int($raw)) {
-            return [0 => 0, 1 => 1, 2 => 2][$raw] ?? null;
-        }
-        if (is_string($raw)) {
-            return match (strtolower($raw)) {
-                'off'  => 0,
-                'on'   => 1,
-                'auto' => 2,
-                default => null,
-            };
-        }
-        return null;
-    }
-
-    private function irModeIntToString(int $mode): ?string
-    {
-        return [0 => 'Off', 1 => 'On', 2 => 'Auto'][$mode] ?? null;
-    }
-
-    // ---------------------------
-    // E-Mail (V20 / Legacy)
-    // ---------------------------
-
-
-    private function IntervalSecondsToString(int $sec): ?string
-    {
-        return [
-            30   => '30 Seconds',
-            60   => '1 Minute',
-            300  => '5 Minutes',
-            600  => '10 Minutes',
-            1800 => '30 Minutes',
-        ][$sec] ?? null;
-    }
-
-    private function IntervalStringToSeconds(string $s): ?int
-    {
-        return [
-            '30 Seconds' => 30,
-            '1 Minute'   => 60,
-            '5 Minutes'  => 300,
-            '10 Minutes' => 600,
-            '30 Minutes' => 1800,
-        ][trim($s)] ?? null;
-    }
-
-    // ---------------------------
-    // PTZ / Zoom
-    // ---------------------------
-
-    private function CreateOrUpdatePTZHtml(bool $reloadPresets = false): void
-    {
-        $id = @$this->GetIDForIdent("PTZ_HTML");
-        if ($id === false) {
-            return;
-        }
-        
-        $hook = $this->ReadAttributeString("CurrentHook");
-       
-        $presets = [];
-        if (!$reloadPresets) {
-            $cached = $this->ReadAttributeString("PtzPresetsCache");
-            if (is_string($cached) && $cached !== "") {
-                $tmp = @json_decode($cached, true);
-                if (is_array($tmp)) $presets = $tmp;
-            }
-        }
-        if (empty($presets)) {
-            $presets = $this->getPresetList(); 
-            $this->WriteAttributeString("PtzPresetsCache", json_encode($presets, JSON_UNESCAPED_UNICODE));
-        }
-
-        $zInfo = $this->getZoomInfo(); 
-        $zMin = is_array($zInfo) ? ($zInfo['min'] ?? 0) : 0;
-        $zMax = is_array($zInfo) ? ($zInfo['max'] ?? 27) : 27;
-        $zPos = is_array($zInfo) ? ($zInfo['pos'] ?? $zMin) : $zMin;
-
-        // ---- UI rendern (wie zuvor) ----
-        $rows = '';
-        if (!empty($presets)) {
-            foreach ($presets as $p) {
-                $pid   = (int)$p['id'];
-                $title = htmlspecialchars((string)$p['name'], ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8');
-                $rows .= '<div class="preset-row" data-preset="'.$pid.'">'.
-                        '<button class="preset" data-preset="'.$pid.'" title="'.$title.'">'.$title.'</button>'.
-                        '<div class="icons">'.
-                        '<button class="icon rename" data-preset="'.$pid.'" title="Umbenennen" aria-label="Umbenennen">✎</button>'.
-                        '<button class="icon del" data-preset="'.$pid.'" title="Löschen" aria-label="Löschen">🗑</button>'.
-                        '</div>'.
-                        '</div>';
-            }
-        } else {
-            $rows = '<div class="no-presets">Keine Presets gefunden.</div>';
-        }
-
-        $btn = 42; $gap = 6;
-        $html = <<<HTML
-    <div id="ptz-wrap" style="font-family:system-ui,Segoe UI,Roboto,Arial; overflow:hidden;">
-    <style>
-    #ptz-wrap{ --btn: {$btn}px; --gap: {$gap}px; --fs: 16px; --radius: 10px; max-width: 520px; margin:0 auto; user-select:none; }
-    #ptz-wrap .grid{ display:grid; grid-template-columns:repeat(3, var(--btn)); grid-template-rows:repeat(3, var(--btn)); gap:var(--gap); justify-content:center; align-items:center; margin-bottom:10px; }
-    #ptz-wrap button{ height: var(--btn); border:1px solid #cfcfcf; border-radius:var(--radius); background:#f8f8f8; font-size:var(--fs); line-height:1; cursor:pointer; box-shadow:0 1px 2px rgba(0,0,0,.06); box-sizing:border-box; padding:6px 10px; }
-    #ptz-wrap .dir{ width:var(--btn); padding:0; }
-    #ptz-wrap button:hover{ filter:brightness(.98); }
-    #ptz-wrap button:active{ transform:translateY(1px); }
-    #ptz-wrap .up{grid-column:2;grid-row:1;} .left{grid-column:1;grid-row:2;} #ptz-wrap .right{grid-column:3;grid-row:2;} .down{grid-column:2;grid-row:3;}
-    #ptz-wrap .section-title{ font-weight:600; margin:10px 0 6px; }
-    #ptz-wrap .presets{ display:block; }
-    #ptz-wrap .preset-row{ display:flex; align-items:center; gap:8px; margin-bottom:var(--gap); }
-    #ptz-wrap .preset{ flex:1; height:auto; min-height:36px; padding:8px 12px; text-align:left; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
-    #ptz-wrap .icons { display:flex; gap:6px; }
-    #ptz-wrap .icon{ width:36px; height:36px; display:inline-flex; align-items:center; justify-content:center; padding:0; font-size:18px; }
-    #ptz-wrap .no-presets{ opacity:.7; padding:4px 0; }
-    #ptz-wrap .new{ margin-top:10px; display:flex; gap:6px; align-items:center; flex-wrap:wrap; }
-    #ptz-wrap .new input[type="text"]{ flex:1; min-width:160px; height:34px; padding:4px 8px; border:1px solid #cfcfcf; border-radius:8px; }
-    #ptz-wrap .new button{ height:36px; padding:6px 10px; }
-    #ptz-wrap .hint{ font-size:14px; opacity:.75; }
-    </style>
-    <div class="grid">
-    <button data-dir="up" class="dir up" title="Hoch" aria-label="Hoch">▲</button>
-    <button data-dir="left" class="dir left" title="Links" aria-label="Links">◀</button>
-    <button data-dir="right" class="dir right" title="Rechts" aria-label="Rechts">▶</button>
-    <button data-dir="down" class="dir down" title="Runter" aria-label="Runter">▼</button>
-    </div>
-    <div class="section-title">Zoom</div>
-    <div class="zoomline" style="margin:6px 0 12px; text-align:center;">
-    <input type="range" id="ptz-zoom" min="{$zMin}" max="{$zMax}" step="1" value="{$zPos}" style="width:220px;">
-    </div>
-    <div class="section-title">Presets</div>
-    <div class="presets"> {$rows} </div>
-    <div class="section-title">Neues Preset</div>
-    <div class="new">
-    <input type="text" id="ptz-new-name" maxlength="32" placeholder="Name eingeben …"/>
-    <button id="ptz-new-save" title="Aktuelle Position als neues Preset speichern">Speichern</button>
-    </div>
-    <script>
-    (function(){
-    var base = "{$hook}";
-    var wrap = document.getElementById("ptz-wrap");
-    var msg  = document.getElementById("ptz-msg");
-    var nameIn   = document.getElementById("ptz-new-name");
-
-    function show(text, ok){
-        if (!msg) return;
-        msg.className = "status " + (ok ? "ok" : "err");
-        msg.textContent = text;
-    }
-    function call(op, extra){
-        var qs = new URLSearchParams(extra || {});
-        qs.set("ptz", op);
-        var url = base + "?" + qs.toString();
-        return fetch(url, { method: "GET", credentials: "same-origin", cache: "no-store" })
-        .then(function(r){ return r.text().catch(function(){ return ""; }); })
-        .then(function(t){
-            var body = (t || "").trim().toUpperCase();
-            var ok = (body === "OK");
-            if (ok) { show("OK", true); return true; }
-            if ((t || "").trim() === "") { show("Gesendet", true); return true; }
-            show("Fehler: " + (t || ""), false); return false;
-        })
-        .catch(function(){ show("Gesendet", true); return true; });
-    }
-    function calcNextId(){
-        var rows = wrap.querySelectorAll(".preset-row[data-preset]");
-        var max = -1;
-        rows.forEach(function(el){
-        var v = parseInt(el.getAttribute("data-preset") || "-1", 10);
-        if (!isNaN(v) && v > max) max = v;
-        });
-        return max + 1;
-    }
-
-    var zoomEl = document.getElementById("ptz-zoom");
-    if (zoomEl) {
-        zoomEl.addEventListener("change", function(){
-        var target = parseInt(zoomEl.value, 10);
-        if (isNaN(target)) return;
-        call("zoompos", { pos: target });
-        });
-    }
-
-    wrap.addEventListener("click", function(ev){
-        var btn = ev.target.closest("button");
-        if (!btn) return;
-
-        if (btn.hasAttribute("data-dir")) {
-        call(btn.getAttribute("data-dir")); return;
-        }
-        if (btn.classList.contains("preset") && btn.hasAttribute("data-preset")) {
-        call("preset:" + btn.getAttribute("data-preset")); return;
-        }
-        if (btn.classList.contains("rename") && btn.hasAttribute("data-preset")) {
-        var id = parseInt(btn.getAttribute("data-preset") || "0", 10);
-        var cur = (btn.parentElement && btn.parentElement.previousElementSibling) ? btn.parentElement.previousElementSibling.textContent.trim() : "";
-        var neu = window.prompt("Neuer Name für Preset " + id + ":", cur);
-        if (neu && neu.trim() !== "") { call("rename", { id:id, name:neu.trim() }); }
-        return;
-        }
-        if (btn.classList.contains("del") && btn.hasAttribute("data-preset")) {
-        var idd = parseInt(btn.getAttribute("data-preset") || "0", 10);
-        if (window.confirm("Preset " + idd + " löschen?")) { call("delete", { id: idd }); }
-        return;
-        }
-        if (btn.id === "ptz-new-save") {
-        var nm = (nameIn.value || "").trim();
-        if (!nm) { show("Bitte einen Namen eingeben.", false); return; }
-        var nid = calcNextId();
-        call("save", { id: nid, name: nm }).then(function(ok){ if (ok) { nameIn.value = ""; } });
-        return;
-        }
-    });
-    })();
-    </script>
-    HTML;
-
-        $this->setHtmlIfChanged("PTZ_HTML", $html);
-    }
-
-    private function setHtmlIfChanged(string $ident, string $html): void
-    {
-        $id  = @$this->GetIDForIdent($ident);
-        $old = ($id !== false) ? GetValue($id) : null;
-        if (!is_string($old) || $old !== $html) {
-            $this->SetValue($ident, $html);
-        }
-    }
-
-    private function HandlePtzCommand(string $cmd): bool
-    {
-        $stepParam = isset($_REQUEST['step']) ? max(1, (int)$_REQUEST['step']) : 1;
-        $idParam   = $_REQUEST['id']   ?? null;
-        $nameParam = $_REQUEST['name'] ?? null;
-        $id   = is_null($idParam)   ? null : (int)$idParam;
-        $name = is_null($nameParam) ? null : (string)$nameParam;
-
-        if (strpos($cmd, 'preset:') === 0) {
-            $pid = (int)substr($cmd, 7);
-            if ($pid >= 0) return $this->ptzGotoPreset($pid);
-            $this->dbg("PTZ", "Ungueltige Preset-ID", $cmd);
-            return false;
-        }
-
-        switch (strtolower($cmd)) {
-            case 'save':
-                if ($id === null || $id < 0) { $this->dbg("PTZ","id fehlt/ungueltig"); return false; }
-                if (is_string($name)) {
-                    $name = trim($name);
-                    if ($name === '') $name = null;
-                    if ($name !== null) {
-                        $name = preg_replace('/[^\p{L}\p{N}\s\-\_\.]/u', '', $name);
-                        $name = mb_substr($name, 0, 32, 'UTF-8');
-                    }
-                } else { $name = null; }
-                $ok = $this->PTZ_SavePreset($id, $name);
-                $this->dbg("PTZ", "SAVE", ['id'=>$id, 'name'=>$name, 'ok'=>$ok]);
-                return $ok;
-
-            case 'rename':
-                if ($id === null || $id < 0 || !is_string($name) || trim($name) === '') { $this->dbg("PTZ","id/name fehlen"); return false; }
-                $name = preg_replace('/[^\p{L}\p{N}\s\-\_\.]/u', '', trim($name));
-                $name = mb_substr($name, 0, 32, 'UTF-8');
-                $ok = $this->PTZ_RenamePreset($id, $name);
-                $this->dbg("PTZ", "RENAME", ['id'=>$id, 'name'=>$name, 'ok'=>$ok]);
-                return $ok;
-
-            case 'delete':
-                if ($id === null || $id < 0) { $this->dbg("PTZ","id fehlt"); return false; }
-                $ok = $this->PTZ_DeletePreset($id);
-                $this->dbg("PTZ", "DELETE", ['id'=>$id, 'ok'=>$ok]);
-                return $ok;
-
-            case 'zoomin':  return $this->ptzZoom('in',  $stepParam);
-            case 'zoomout': return $this->ptzZoom('out', $stepParam);
-
-            case 'zoompos':
-                if (!isset($_REQUEST['pos'])) { $this->dbg("PTZ","pos fehlt"); return false; }
-                $pos = (int)$_REQUEST['pos'];
-                $info = $this->getZoomInfo();
-                if (is_array($info)) $pos = max($info['min'], min($info['max'], $pos));
-                $ok = $this->setZoomPos($pos);
-                $this->dbg("PTZ", "ZOOMPOS", ['pos'=>$pos, 'ok'=>$ok]);
-                return $ok;
-        }
-
-        $map = [ 'left' => 'Left', 'right' => 'Right', 'up' => 'Up', 'down' => 'Down' ];
-        $k = strtolower($cmd);
-        if (!isset($map[$k])) {
-            $this->dbg("PTZ", "Unbekanntes Kommando", $cmd);
-            return false;
-        }
-        return $this->ptzCtrl($map[$k]);
-    }
-
-    private function getPtzStyle(): string
-    {
-        $s = $this->ReadAttributeString("PtzStyle");
-        return ($s === "flat" || $s === "nested") ? $s : "";
-    }
-    private function setPtzStyle(string $s): void
-    {
-        if ($s === "flat" || $s === "nested") {
-            $this->WriteAttributeString("PtzStyle", $s);
-            $this->dbg("PTZ", "PtzStyle gesetzt", $s);
-        }
-    }
-
-    private function postCmdDual(string $cmd, array $body, ?string $nestedKey=null, bool $suppress=false): ?array
-    {
-        $nestedKey = $nestedKey ?: $cmd;
-        $known = $this->getPtzStyle();
-        $order = $known ? [$known, ($known === 'flat' ? 'nested' : 'flat')] : ['flat','nested'];
-
-        foreach ($order as $mode) {
-            $payload = [[ 'cmd' => $cmd, 'param' => ($mode === 'flat') ? $body : [$nestedKey => $body] ]];
-            $resp = $this->apiCall($payload, 'PTZ', /*suppress*/ true);
-            if (is_array($resp) && (($resp[0]['code'] ?? -1) === 0)) {
-                if ($known !== $mode) $this->setPtzStyle($mode);
-                return $resp;
-            }
-        }
-        if (!$suppress) {
-            $this->dbg("PTZ", "postCmdDual FAIL", ['cmd'=>$cmd, 'body'=>$body]);
-            $this->LogMessage("Reolink/PTZ: postCmdDual FAIL for {$cmd}", KL_ERROR);
-        }
-        return null;
-    }
-
-    private function ptzCtrl(string $op, array $extra = [], int $pulseMs = 250): bool
-    {
-        $param = ['channel' => 0, 'op' => $op] + $extra;
-        $isMove = in_array($op, ['Left','Right','Up','Down'], true);
-        if ($isMove && !isset($param['speed'])) {
-            $param['speed'] = 5;
-        }
-
-        $ok = is_array($this->postCmdDual('PtzCtrl', $param, 'PtzCtrl', /*suppress*/ false));
-        if (!$ok) return false;
-
-        if ($isMove) {
-            IPS_Sleep($pulseMs);
-            $this->postCmdDual('PtzCtrl', ['channel'=>0, 'op'=>'Stop'], 'PtzCtrl', /*suppress*/ true);
-        }
-        return true;
-    }
-
-    private function ptzGotoPreset(int $id): bool
-    {
-        $ok = is_array($this->postCmdDual('PtzCtrl', ['channel'=>0, 'op'=>'ToPos',    'id'=>$id], 'PtzCtrl', /*suppress*/ true));
-        if ($ok) return true;
-        $ok = is_array($this->postCmdDual('PtzCtrl', ['channel'=>0, 'op'=>'ToPreset', 'id'=>$id], 'PtzCtrl', /*suppress*/ true));
-        if ($ok) return true;
-        $this->dbg('PTZ', "Preset anfahren fehlgeschlagen", $id);
-        return false;
-    }
-
-    private function collectPresetsRecursive($node, array &$out, array &$seen): void
-    {
-        if (!is_array($node) || empty($node)) return;
-
-        $first = reset($node);
-        if (is_array($first) && (isset($first['id']) || isset($first['Id']))) {
-            foreach ($node as $p) {
-                if (!is_array($p)) continue;
-                $rawId = $p['id'] ?? $p['Id'] ?? null;
-                if (!is_numeric($rawId)) continue;
-                $id = (int)$rawId;
-                if (isset($seen[$id])) continue;
-
-                $en = $p['enable'] ?? $p['Enable'] ?? null;
-                if ($en !== null && (int)$en === 0) continue;
-
-                $name = $p['name'] ?? $p['Name'] ?? $p['sName'] ?? $p['label'] ?? $p['presetName'] ?? '';
-                $trim = trim((string)$name);
-
-                $isGeneric = ($trim !== '') && (preg_match('/^(pos|preset|position)\s*0*\d+$/i', $trim) === 1);
-                $flag  = $p['exist'] ?? $p['bExist'] ?? $p['bexistPos'] ?? $p['enable'] ?? $p['enabled'] ?? $p['set'] ?? $p['bSet'] ?? null;
-                $isSet = ($flag === 1 || $flag === '1' || $flag === true);
-                $posArr = $p['pos'] ?? $p['position'] ?? $p['ptzpos'] ?? $p['ptz'] ?? null;
-                $hasPos = false;
-                if (is_array($posArr)) {
-                    foreach ($posArr as $v) {
-                        if (is_numeric($v) && (float)$v != 0.0) { $hasPos = true; break; }
-                    }
-                }
-                if (($trim === '' || $isGeneric) && !$isSet && !$hasPos) continue;
-                if ($trim === '') $name = "Preset ".$id;
-
-                $out[] = ['id'=>$id, 'name'=>$name];
-                $seen[$id] = true;
-            }
-        }
-
-        foreach ($node as $v) {
-            if (is_array($v)) $this->collectPresetsRecursive($v, $out, $seen);
-        }
-    }
-
-    private function getPresetList(): array
-    {
-        $res = $this->postCmdDual('GetPtzPreset', ['channel'=>0], 'GetPtzPreset', /*suppress*/ true);
-        $list = []; $seen = [];
-        if (is_array($res)) {
-            $v = $res[0]['value'] ?? [];
-            $ps = $v['PtzPreset']['preset'] ?? $v['PtzPreset']['table'] ?? $v['preset'] ?? $v['table'] ?? null;
-            if (is_array($ps)) {
-                $this->collectPresetsRecursive($ps, $list, $seen);
-            } else {
-                $this->collectPresetsRecursive($v, $list, $seen);
-            }
-            if (empty($list)) {
-                $this->collectPresetsRecursive($res, $list, $seen);
-            }
-            if (empty($list)) {
-                $this->dbg('PTZ', 'Keine Presets erkannt', $res);
-            }
-        } else {
-            $this->dbg('PTZ', 'Kein gueltiges Array-Response');
-        }
-        usort($list, fn($a,$b) => $a['id'] <=> $b['id']);
-        return $list;
-    }
-
-    private function getZoomInfo(): ?array
-    {
-        $res = $this->postCmdDual('GetZoomFocus', ['channel'=>0], 'ZoomFocus', /*suppress*/ false);
-        if (!is_array($res) || !isset($res[0]['value'])) return null;
-        $val  = $res[0]['value'];
-        $zf   = $val['ZoomFocus'] ?? $val['zoomFocus'] ?? null;
-        $zoom = is_array($zf) ? ($zf['zoom'] ?? $zf['Zoom'] ?? null) : null;
-        if (!is_array($zoom)) return null;
-        $pos = (int)($zoom['pos'] ?? $zoom['Pos'] ?? 0);
-        $min = (int)($zoom['min'] ?? $zoom['Min'] ?? 0);
-        $max = (int)($zoom['max'] ?? $zoom['Max'] ?? 10);
-        return ['pos'=>$pos, 'min'=>$min, 'max'=>$max];
-    }
-
-    private function setZoomPos(int $pos): bool
-    {
-        $info = $this->getZoomInfo() ?: ['min'=>0, 'max'=>10];
-        $min = (int)$info['min']; $max = (int)$info['max'];
-        $p = max($min, min($max, $pos));
-        $sendPos = $p;
-        if ($max > 10) {
-            $sendPos = (int)round(($p - $min) * 10 / max(1, $max - $min));
-        }
-        $res = $this->postCmdDual('StartZoomFocus', ['channel'=>0, 'op'=>'ZoomPos', 'pos'=>$sendPos], 'ZoomFocus', /*suppress*/ true);
-        return is_array($res) && (($res[0]['code'] ?? -1) === 0);
-    }
-
-    private function ptzZoom(string $dir, int $step = 1): bool
-    {
-        $step = max(1, min(27, $step));
-        $pulseMs = 160; $gapMs = 60;
-        $ops = ($dir === 'in') ? ['ZoomIn','ZoomTele','ZoomAdd'] : ['ZoomOut','ZoomWide','ZoomDec'];
-        $okAny = false;
-        for ($i = 0; $i < $step; $i++) {
-            $ok = false;
-            foreach ($ops as $op) {
-                $res = $this->postCmdDual('PtzCtrl', ['channel'=>0, 'op'=>$op], 'PtzCtrl', /*suppress*/ true);
-                if (is_array($res) && (($res[0]['code'] ?? -1) === 0)) {
-                    $ok = $okAny = true;
-                    IPS_Sleep($pulseMs);
-                    $this->postCmdDual('PtzCtrl', ['channel'=>0, 'op'=>'Stop'], 'PtzCtrl', /*suppress*/ true);
-                    break;
-                }
-            }
-            if (!$ok) break;
-            if ($i < $step-1) IPS_Sleep($gapMs);
-        }
-        return $okAny;
-    }
-
-    public function PTZ_SavePreset(int $id, ?string $name=null): bool
-    {
-        if (!$this->apiEnsureToken()) return false;
-        $ok = $this->ptzSetPreset($id);
-        if ($ok && $name) { $this->ptzRenamePreset($id, $name); }
-        if ($ok) {
-            $this->WriteAttributeString("PtzPresetsCache", "");   
-            $this->CreateOrUpdatePTZHtml(true);                   
-        }
-        return $ok;
-    }
-
-    public function PTZ_RenamePreset(int $id, string $name): bool
-    {
-        if (!$this->apiEnsureToken()) return false;
-        $ok = $this->ptzRenamePreset($id, $name);
-        if ($ok) {
-            $this->WriteAttributeString("PtzPresetsCache", "");
-            $this->CreateOrUpdatePTZHtml(true);
-        }
-        return $ok;
-    }
-
-    public function PTZ_DeletePreset(int $id): bool
-    {
-        if (!$this->apiEnsureToken()) return false;
-        $ok = $this->ptzClearPreset($id);
-        if ($ok) {
-            $this->WriteAttributeString("PtzPresetsCache", "");
-            $this->CreateOrUpdatePTZHtml(true);
-        }
-        return $ok;
-    }
-
-    // ---------------------------
-    // PTZ Presets: Set/Rename/Clear
-    // ---------------------------
-
-    private function ptzSetPreset(int $id, ?string $nameForCreate=null): bool {
-        $entry = ['id'=>$id, 'enable'=>1];
-        if ($nameForCreate !== null && $nameForCreate !== '') {
-            $n = preg_replace('/[^\p{L}\p{N}\s\-\_\.]/u', '', $nameForCreate);
-            $entry['name'] = mb_substr($n, 0, 32, 'UTF-8');
-        }
-        $ok = is_array($this->postCmdDual(
-            'SetPtzPreset',
-            ['channel'=>0, 'table'=>[ $entry ]],
-            'PtzPreset', 
-            true
-        ));
-        
-        if (!$ok) {
-            $flat = ['channel'=>0, 'id'=>$id, 'enable'=>1] + (isset($entry['name'])?['name'=>$entry['name']]:[]);
-            $ok = is_array($this->postCmdDual(
-                'SetPtzPreset',
-                $flat,
-                'PtzPreset',
-                true
-            ));
-        }
-        if (!$ok) $this->dbg('PTZ/SetPtzPreset', 'Fehlgeschlagen', $entry);
-        return (bool)$ok;
-    }
-
-    private function ptzRenamePreset(int $id, string $name): bool {
-        $name = trim($name);
-        if ($name === '') return false;
-        $name = preg_replace('/[^\p{L}\p{N}\s\-\_\.]/u', '', $name);
-        $name = mb_substr($name, 0, 32, 'UTF-8');
-
-        $ok = is_array($this->postCmdDual(
-            'SetPtzPreset',
-            ['channel'=>0, 'table'=>[ ['id'=>$id, 'name'=>$name] ]],
-            'PtzPreset', 
-            true
-        ));
-        if (!$ok) {
-            $ok = is_array($this->postCmdDual(
-                'SetPtzPreset',
-                ['channel'=>0, 'id'=>$id, 'name'=>$name],
-                'PtzPreset', 
-                true
-            ));
-        }
-    
-        if (!$ok) {
-            $ok = is_array($this->postCmdDual('PtzPreset', ['channel'=>0,'id'=>$id,'name'=>$name,'cmd'=>'SetName'], 'PtzPreset', true))
-            ?: is_array($this->postCmdDual('PtzCtrl',   ['channel'=>0,'op'=>'SetPresetName','id'=>$id,'name'=>$name], 'PtzCtrl', true));
-        }
-        if (!$ok) $this->dbg('PTZ/Rename', 'Fehlgeschlagen', ['id'=>$id,'name'=>$name]);
-        return (bool)$ok;
-    }
-
-    
-    private function ptzClearPreset(int $id): bool {
-        $ok = is_array($this->postCmdDual(
-            'SetPtzPreset',
-            ['channel'=>0, 'table'=>[ ['id'=>$id, 'enable'=>0, 'name'=>''] ]],
-            'PtzPreset',   
-            true
-        ));
-        if (!$ok) {
-            $ok = is_array($this->postCmdDual(
-                'SetPtzPreset',
-                ['channel'=>0, 'id'=>$id, 'enable'=>0, 'name'=>''],
-                'PtzPreset', 
-                true
-            ));
-        }
-        if (!$ok) $this->dbg('PTZ/Clear', 'enable=0 fehlgeschlagen', ['id'=>$id]);
-        return (bool)$ok;
-    }
-
-    // ---------------------------
-    // PTZ GotoPresets
-    // ---------------------------
-
-    public function PTZ_ListPresets(): array
-    {
-        return $this->getPresetList();
-    }
-
-    public function PTZ_GotoPresetByName(string $name, bool $partial = true): bool
-    {
-        if (!$this->apiEnsureToken()) {
-            $this->SendDebug(__FUNCTION__, 'Kein Token', 0);
-            return false;
-        }
-
-        $needle = mb_strtolower(trim($name));
-        if ($needle === '') {
-            $this->SendDebug(__FUNCTION__, 'Leerer Name', 0);
-            return false;
-        }
-
-        $presets = $this->getPresetList();
-        if (!is_array($presets) || !$presets) {
-            $this->SendDebug(__FUNCTION__, 'Keine Presets gefunden', 0);
-            return false;
-        }
-
-        // 1) Exakter (case-insensitiver) Treffer
-        foreach ($presets as $p) {
-            $pname = mb_strtolower((string)$p['name']);
-            if ($pname === $needle) {
-                $this->SendDebug(__FUNCTION__, 'Exakter Treffer: '.$p['name'].' (#'.$p['id'].')', 0);
-                return $this->ptzGotoPreset((int)$p['id']);
-            }
-        }
-
-        // 2) Optional: Teiltreffer
-        if ($partial) {
-            foreach ($presets as $p) {
-                $pname = mb_strtolower((string)$p['name']);
-                if (mb_stripos($pname, $needle) !== false) {
-                    $this->SendDebug(__FUNCTION__, 'Teiltreffer: '.$p['name'].' (#'.$p['id'].')', 0);
-                    return $this->ptzGotoPreset((int)$p['id']);
-                }
-            }
-        }
-
-        $this->SendDebug(__FUNCTION__, 'Kein Preset mit Name "'.$name.'" gefunden', 0);
-        return false;
-    }
-
-    public function PTZ_GotoPreset(int $id): bool
-    {
-        if (!$this->apiEnsureToken()) return false;
-        return $this->ptzGotoPreset($id);
-    }
-
 
     // ---------------------------
     // Sensitivity
@@ -3559,7 +2070,7 @@ class Reolink extends IPSModuleStrict
         // nicht durch initial/value-Dummywerte der Firmware überschrieben wird.
         $node = $preferInitial
             ? ($root['initial'][$nodeName] ?? $root['value'][$nodeName] ?? null)
-            : ($root['value'][$nodeName] ?? $root['initial'][$nodeName] ?? null);
+            : ($root['value'][$nodeName] ?? null);
 
         if (!is_array($node) || !isset($node['scope']) || !is_array($node['scope'])) {
             return null;
@@ -3608,6 +2119,9 @@ class Reolink extends IPSModuleStrict
         if (!$enable) {
             if (strpos($table, '1') !== false) {
                 $this->WriteAttributeString('MdAlarmScopeBackup', json_encode([
+                    'host' => trim($this->ReadPropertyString('CameraIP')),
+                    'channel' => $this->channel(),
+                    'nvr' => $this->ReadPropertyBoolean('ExperimentalNvr'),
                     'cols'  => $cols,
                     'rows'  => $rows,
                     'table' => $table,
@@ -3619,6 +2133,9 @@ class Reolink extends IPSModuleStrict
             $backup = @json_decode($this->ReadAttributeString('MdAlarmScopeBackup'), true);
             if (
                 is_array($backup)
+                && (!isset($backup['host']) || $backup['host'] === trim($this->ReadPropertyString('CameraIP')))
+                && ($backup['channel'] ?? 0) === $this->channel()
+                && ($backup['nvr'] ?? false) === $this->ReadPropertyBoolean('ExperimentalNvr')
                 && (int)($backup['cols'] ?? 0) === $cols
                 && (int)($backup['rows'] ?? 0) === $rows
                 && is_string($backup['table'] ?? null)
@@ -3669,9 +2186,11 @@ class Reolink extends IPSModuleStrict
             return null;
         }
 
-        $isV20 = isset($node['newSens']);
+        $isV20 = $this->apiVersionGet('sensitivityMd') === 'v20';
+        if ($isV20 && !is_array($node['newSens'] ?? null) && empty($node['sens'])) return null;
+        if (!$isV20 && empty($node['sens'])) return null;
         $sensDef = $isV20 ? (int)($node['newSens']['sensDef'] ?? 10) : null;
-        $segments = $this->mdSegments($isV20 ? ($node['newSens']['sens'] ?? []) : ($node['sens'] ?? []));
+        $segments = $this->mdSegments($isV20 ? ($node['newSens']['sens'] ?? $node['sens'] ?? []) : ($node['sens'] ?? []));
 
         return [
             'apiVer'   => $isV20 ? 'V20' : 'LEGACY',
@@ -3690,25 +2209,24 @@ class Reolink extends IPSModuleStrict
             return false;
         }
 
-        $segments = $st['segments'] ?: [[
-            'beginHour' => 0, 'beginMin' => 0,
-            'endHour' => 23, 'endMin' => 59,
-            'sensitivity' => $levelCam,
-        ]];
+        $segments = $st['segments'];
+        if (!$segments && !$st['isV20']) return false;
         foreach ($segments as &$segment) {
             $segment['sensitivity'] = $levelCam;
         }
         unset($segment);
 
         $payload = !empty($st['isV20'])
-            ? ['type' => 'md', 'useNewSens' => 1, 'newSens' => ['sensDef' => $levelCam, 'sens' => $segments], 'channel' => 0]
+            ? ['useNewSens' => 1, 'newSens' => ['sensDef' => $levelCam] + ($segments ? ['sens' => $segments] : []), 'channel' => 0]
             : ['type' => 'md', 'sens' => $segments, 'channel' => 0];
 
         $ok = $this->apiFeatureSet('sensitivityMd', $payload, 'SENS-SET');
-        if ($ok) {
-            $this->SetValueIfChanged('MdSensitivity', 51 - $levelCam);
-        }
-        return $ok;
+        if (!$ok) return false;
+        $confirmed = $this->GetMdSensitivity();
+        if (!isset($confirmed['active'])) return false;
+        $actual = max(1,min(50,(int)$confirmed['active']));
+        $this->SetValueIfChanged('MdSensitivity',51 - $actual);
+        return $actual === $levelCam;
     }
 
     private function UpdateMdSensitivityStatus(): void
@@ -3775,28 +2293,16 @@ class Reolink extends IPSModuleStrict
             return false;
         }
 
-        $node['ai_type'] = $aiType;
-        $node['sensitivity'] = $level;
-
-        $d = $this->apiDef('sensitivityAi');
-        if ($d === null) {
-            return false;
-        }
-
-        $res = $this->apiCall([[
-            'cmd'    => $d['set'],
-            'action' => (int)$d['actionSet'],
-            'param'  => [
-                'channel' => 0,
-                'AiAlarm' => $node
-            ]
+        if (!isset($node['sensitivity']) || ($node['ai_type'] ?? $aiType) !== $aiType) return false;
+        $ok = $this->apiFeatureSet('sensitivityAi', ['AiAlarm' => [
+            'channel' => $this->channel(), 'ai_type' => $aiType, 'sensitivity' => $level
         ]], 'AI-SENS-SET');
-
-        $ok = is_array($res) && (($res[0]['code'] ?? -1) === 0);
-        if ($ok) {
-            $this->SetValueIfChanged($ident, $level);
-        }
-        return $ok;
+        if (!$ok) return false;
+        $confirmed = $this->GetAiSensitivity($aiType);
+        if (!isset($confirmed['sensitivity']) || ($confirmed['ai_type'] ?? $aiType) !== $aiType) return false;
+        $actual = (int)$confirmed['sensitivity'];
+        $this->SetValueIfChanged($ident,$actual);
+        return $actual === $level;
     }
 
     private function UpdateAiSensitivityStatus(): void
@@ -3877,15 +2383,17 @@ class Reolink extends IPSModuleStrict
         $times = max(1, min(10, $times)); 
         $payload = [[
             "cmd"   => "AudioAlarmPlay",
+            "action" => 0,
             "param" => [
                 "alarm_mode" => "times",
+                "manual_switch" => 0,
                 "times"      => $times,
                 "channel"    => 0
             ]
         ]];
         $res = $this->apiCall($payload, 'AUDIO_PLAY');
         $ok  = is_array($res) && (($res[0]['code'] ?? -1) === 0);
-        if (!$ok) $this->dbg('AUDIO_PLAY', 'FAIL', $res ?? null);
+        if (!$ok) $this->dbg('SIRENE', 'Wiedergabe fehlgeschlagen');
         return $ok;
     }
 
@@ -3893,45 +2401,17 @@ class Reolink extends IPSModuleStrict
     {
         $payload = [[
             "cmd"   => "AudioAlarmPlay",
+            "action" => 0,
             "param" => [
-                "alarm_mode"    => "manu",
+                "alarm_mode"    => "manul",
                 "manual_switch" => $on ? 1 : 0,
                 "channel"       => 0
             ]
         ]];
         $res = $this->apiCall($payload, 'AUDIO_MANU');
         $ok  = is_array($res) && (($res[0]['code'] ?? -1) === 0);
-        if (!$ok) $this->dbg('AUDIO_MANU', 'FAIL', $res ?? null);
+        if (!$ok) $this->dbg('SIRENE', 'Manuelles Schalten fehlgeschlagen');
         return $ok;
-    }
-
-
-    // ---------------------------
-    // Online-Status
-    // ---------------------------
-
-    private function UpdateOnlineStatus(): void
-    {
-        $id = @$this->GetIDForIdent('KameraOnline');
-        if (!$id) return;
-
-        $ip   = trim($this->ReadPropertyString('CameraIP'));
-        $user = urlencode($this->ReadPropertyString('Username'));
-        $pass = urlencode($this->ReadPropertyString('Password'));
-
-        $isOnline = false;
-
-        if ($ip !== '') {
-            if (function_exists('Sys_Ping')) {
-                $isOnline = @Sys_Ping($ip, 1000); // 1s
-            }
-        }
-
-        $this->dbg('ONLINE', 'Status geprüft', ['ip' => $ip, 'online' => $isOnline]);
-
-        if ((bool)GetValue($id) !== $isOnline) {
-            $this->SetValue('KameraOnline', $isOnline);
-        }
     }
 
     // ---------------------------
@@ -3940,29 +2420,21 @@ class Reolink extends IPSModuleStrict
 
     private function apiBuildAiCfgPayload(?bool $masterEnabled = null, ?string $trackKey = null, ?bool $trackValue = null): array
     {
-        $node = $this->apiFeatureNodeGet('aiCfg', 'AICFG') ?? [];
+        $node = $this->apiFeatureNodeGet('aiCfg', 'AICFG');
+        if (!$node) return [];
 
-        if ($masterEnabled === null) {
-            $masterEnabled = ((int)($node['aiTrack'] ?? $node['bSmartTrack'] ?? 0) === 1);
+        $payload = ['channel' => $this->channel()];
+        if ($masterEnabled !== null) {
+            // aiTrack may be a tracking method when bSmartTrack is present.
+            $key = isset($node['bSmartTrack']) ? 'bSmartTrack' : 'aiTrack';
+            if (!in_array($node[$key] ?? null, [0, 1, '0', '1', true, false], true)) return [];
+            $payload[$key] = (int)$masterEnabled;
+        } else {
+            if (!is_array($node['trackType'] ?? null) || !isset($node['trackType'][$trackKey])) return [];
+            $payload['trackType'] = $node['trackType'];
+            $payload['trackType'][$trackKey] = (int)$trackValue;
         }
-
-        $trackType = is_array($node['trackType'] ?? null)
-            ? $node['trackType']
-            : ['people' => 1, 'vehicle' => 0, 'dog_cat' => 0, 'face' => 0];
-
-        if ($trackKey !== null && in_array($trackKey, ['people', 'vehicle', 'dog_cat', 'face'], true)) {
-            $trackType[$trackKey] = $trackValue ? 1 : 0;
-        }
-
-        return [
-            'channel'      => 0,
-            'aiTrack'      => $masterEnabled ? 1 : 0,
-            'bSmartTrack'  => $masterEnabled ? 1 : 0,
-            'trackType'    => $trackType,
-            'AiDetectType' => is_array($node['AiDetectType'] ?? null)
-                ? $node['AiDetectType']
-                : ['people' => 1, 'vehicle' => 1, 'dog_cat' => 1, 'face' => 0],
-        ];
+        return $payload;
     }
 
     private function apiWriteAiCfgMasterPayloads(mixed $value): array
@@ -4002,18 +2474,7 @@ class Reolink extends IPSModuleStrict
 
     private function UpdateAutoTrackingStatus(): void
     {
-        $node = $this->apiFeatureNodeGet('aiCfg', 'AUTOTRACKING');
-        if (!is_array($node)) {
-            return;
-        }
-
-        $this->SetValueIfChanged('AutoTracking', ((int)($node['aiTrack'] ?? $node['bSmartTrack'] ?? 0) === 1));
-
-        $trackType = is_array($node['trackType'] ?? null) ? $node['trackType'] : [];
-
-        $this->SetValueIfChanged('AutoTrackPerson',  ((int)($trackType['people'] ?? 0) === 1));
-        $this->SetValueIfChanged('AutoTrackVehicle', ((int)($trackType['vehicle'] ?? 0) === 1));
-        $this->SetValueIfChanged('AutoTrackAnimal',  ((int)($trackType['dog_cat'] ?? 0) === 1));
+        $this->apiUpdateMappedFeature('aiCfg', 'AUTOTRACKING');
     }
 
     private function SetValueIfChanged(string $ident, mixed $value): void

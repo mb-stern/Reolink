@@ -1,0 +1,391 @@
+<?php
+// Simulate an empty object tree rather than the existing installation in check.php.
+$savedValues4 = $values;
+// The very first failed login must already see the newly selected variables.
+$offlineCamera = clone $upgrade;
+$offlineCamera->a['ApiToken'] = '';
+$offlineCamera->a['ApiTokenExpiresAt'] = 0;
+$offlineCamera->p['ApiSelection'] = '[{"option":"Volume","active":true},{"option":"Storage","active":true}]';
+$duringRequest = static function () use ($offlineCamera) {
+    assert(isset($offlineCamera->registered['Volume'], $offlineCamera->registered['Storage']));
+};
+$queue = ['invalid response'];
+$offlineCamera->ApplyChanges();
+assert(!$queue && !isset($duringRequest) && isset($offlineCamera->registered['Volume'], $offlineCamera->registered['Storage']));
+foreach (['manual', 'discovery', 'nvr'] as $origin) {
+    $fresh = new class extends Reolink {
+        public function GetIDForIdent($ident) { return isset($this->registered[$ident]) ? $ident : false; }
+        public function SetStatus($status) { assert($status === ($this->p['InstanceStatus'] ? 102 : 104)); }
+        public function UnregisterVariable($ident) { unset($this->registered[$ident]); }
+        public function SetValue($ident, $value) {
+            assert(isset($this->registered[$ident]), $ident);
+            parent::SetValue($ident, $value);
+        }
+    };
+    $fresh->Create();
+    if ($origin !== 'manual') {
+        $fresh->p['DiscoveryInfo'] = '{"ip":"camera.local"}';
+        $fresh->p['CameraIP'] = 'camera.local';
+        $fresh->p['ExperimentalNvr'] = $origin === 'nvr';
+    }
+    $runFresh = static fn($method,...$args) => (new ReflectionMethod($fresh,$method))->invoke($fresh,...$args);
+    assert(!$runFresh('usesLegacyApiDefaults'));
+    assert(!array_filter(array_column($runFresh('selectionForm')['values'], 'active')));
+    // A prior release already has a stream or saved options, even for Discovery cameras.
+    $fresh->registered['StreamURL'] = ['StreamURL'];
+    assert($runFresh('usesLegacyApiDefaults') && $runFresh('selected','EnableApiIR'));
+    assert(!$fresh->p['ApiDiagnostics']);
+    unset($fresh->registered['StreamURL']);
+    $fresh->a['ManagedOptions'] = '{"EnableApiIR":true}';
+    assert($runFresh('usesLegacyApiDefaults'));
+    $fresh->a['ManagedOptions'] = '{}';
+    $fresh->a['ApiDefaults'] = 'off';
+    $runFresh('configureRuntime');
+    $fresh->a['ManagedOptions'] = json_encode($runFresh('managedOptions'));
+    assert(!array_filter(array_column($runFresh('selectionForm')['values'], 'active')));
+    assert(!$runFresh('buildApiPollingQueue') && !isset($fresh->registered['ApiOnline']));
+    for ($i=0; $i<3; $i++) $runFresh('recordApi',microtime(true),false,false,'timeout');
+    assert($fresh->a['ApiConnectionFailures'] === 3 && $fresh->a['ApiMinuteCounts'] === '{}');
+    $runFresh('recordApi',microtime(true),true,true);
+    assert($fresh->a['ApiConnectionFailures'] === 0);
+    // Preserve explicit legacy choices independently of previous defaults, including false.
+    foreach ([true,false] as $enabled) {
+        $other = ['option'=>'EnableApiFTP','active'=>true];
+        $legacy = ['configuration'=>['ApiSelection'=>json_encode([['option'=>'ApiDiagnostics','active'=>$enabled],$other]),'BatchSize'=>2],
+            'attributes'=>['ManagedOptions'=>json_encode(['ApiDiagnostics'=>!$enabled])]];
+        $migrated = $fresh->Migrate(json_encode($legacy));
+        $result = json_decode($migrated,true,512,JSON_THROW_ON_ERROR);
+        assert($result['configuration']['ApiDiagnostics'] === $enabled);
+        assert(json_decode($result['configuration']['ApiSelection'],true) === [$other]);
+        assert($result['configuration']['BatchSize'] === 2 && $result['attributes'] === $legacy['attributes']);
+        assert($fresh->Migrate($migrated) === '');
+    }
+    assert(!json_decode($fresh->Migrate('{"configuration":{},"attributes":{}}'),true)['configuration']['ApiDiagnostics']);
+    $fresh->p['ApiDiagnostics'] = true;
+    $runFresh('configureRuntime');
+    $positions = [];
+    foreach ($fresh->registered as $ident=>$args) {
+        if (str_starts_with($ident, 'Api')) $positions[] = $args[3];
+    }
+    sort($positions);
+    assert($positions === range(400,408) && !$runFresh('buildApiPollingQueue'));
+    // Existing 4.0 installations have diagnostic children but no row in their old selection.
+    $fresh->p['ApiSelection'] = '[{"option":"EnableApiFTP","active":true}]';
+    $runFresh('recordApi',microtime(true),false,true,'GetFtpV20 – Test');
+    $oldErrors = GetValue('ApiErrors');
+    $runFresh('configureRuntime');
+    $auto = json_decode($fresh->Migrate('{"configuration":{},"attributes":{}}'),true);
+    assert($auto['configuration']['ApiDiagnostics'] && GetValue('ApiErrors') === $oldErrors);
+    assert($runFresh('buildApiPollingQueue') === ['FTP']);
+    $fresh->p['ApiDiagnostics'] = false;
+    $runFresh('configureRuntime');
+    assert(!array_intersect_key($fresh->registered,array_flip(['ApiOnline','ApiLastError','ApiErrors60m'])));
+    assert($runFresh('buildApiPollingQueue') === ['FTP']);
+
+    // Apply the entire table with no live connection, then deselect everything.
+    $fresh->p['InstanceStatus'] = false;
+    $rows = array_column($runFresh('selectionForm')['values'],'option');
+    $before = count($calls);
+    $fresh->p['ApiSelection'] = json_encode(array_map(static fn($key)=>['option'=>$key,'active'=>true],$rows));
+    $fresh->p['ApiDiagnostics'] = true;
+    $fresh->ApplyChanges();
+    $expected = ['IRLights','WhiteLed','FTPEnabled','PTZ_HTML','FirmwareDownloadUrl','LocalVideo','ApiOnline',
+        'LedProgram','PushConfig','ManualRec','Volume','RecordAudio','DayNight','PowerLed','Storage','Wifi','Battery','Guard'];
+    if ($origin === 'nvr') $expected[] = 'ChannelInfo';
+    foreach ($expected as $ident) assert(isset($fresh->registered[$ident]), $ident);
+    assert(!IPS_GetVariable('Volume')['VariableAction']);
+    $fresh->SetValue('Volume', 47);
+    $fresh->EnableAction('Volume');
+    $fresh->p['ApiSelection'] = json_encode(array_map(static fn($key)=>['option'=>$key,'active'=>$key!=='Battery'],$rows));
+    $fresh->ApplyChanges();
+    assert(!isset($fresh->registered['Battery']) && isset($fresh->registered['Volume']));
+    assert(GetValue('Volume')===47 && IPS_GetVariable('Volume')['VariableAction']===$fresh->InstanceID);
+    $fresh->p['ApiSelection'] = json_encode(array_map(static fn($key)=>['option'=>$key,'active'=>false],$rows));
+    $fresh->p['ApiDiagnostics'] = false;
+    $fresh->ApplyChanges();
+    foreach ($expected as $ident) assert(!isset($fresh->registered[$ident]), $ident);
+    assert(count($calls) === $before);
+}
+$values = $savedValues4;
+// Verify static and dynamic positions, including the reserved snapshot/archive slots.
+$positions = [10,21,22,26,27,31,32,36,37,41,42,46,47];
+foreach (glob($root . '/REOCAM/*.php') as $file) {
+    preg_match_all('/RegisterVariable(?:Boolean|Integer|String|Float)\\([^\\n]+,\\s*(\\d+)\\);/', file_get_contents($file), $found);
+    foreach ($found[1] as $position) $positions[] = (int)$position;
+}
+$reflection = new ReflectionClass(Reolink::class);
+$extras = $reflection->getConstant('EXTRA_POSITIONS');
+assert(!array_diff_key($reflection->getConstant('EXTRA'),$extras));
+$positions = array_merge($positions, $extras, array_column($reflection->getConstant('NVR_SWITCHES'),3));
+assert(count($positions) === count(array_unique($positions)));
+// Baseline from beta 3.2, commit 16dc3594880fce0264dc192d4e9d8a797a57a1d7.
+$beta = json_decode('{"CameraIP":"","Username":"","Password":"","StreamType":"sub","InstanceStatus":true,"ShowMoveVariables":true,"ShowSnapshots":true,"ShowArchives":true,"ShowTestElements":false,"ShowVisitorElements":false,"EnablePolling":false,"PollingInterval":2,"EnableApiWhiteLed":true,"EnableApiEmail":true,"EnableApiPTZ":false,"EnableApiFTP":true,"EnableApiSensitivity":true,"EnableApiSiren":true,"EnableApiRecord":true,"EnableApiIR":true,"EnableApiPush":true,"EnableFirmwareVariables":true,"UseHttps":false,"EnableApiAutoTracking":false,"MaxArchiveImages":20,"MotionLightEnabled":false,"MotionLightThreshold":30,"MotionLightDelay":120,"MotionLightTarget":0,"MotionLightBrightness":0,"MotionLightUsePerson":false,"MotionLightUseAnimal":false,"MotionLightUseVehicle":false}',true,512,JSON_THROW_ON_ERROR);
+$beta['MotionLightThreshold'] = 30.0;
+$v4 = new Reolink();
+$v4->Create();
+foreach ($beta as $key=>$default) assert($v4->p[$key] === $default, $key);
+foreach (["Create","ApplyChanges","RequestAction","SetInstanceStatus","GetConfigurationForm","FirmwareCheckTimer","ProcessHookData","ResetMoveTimer","Polling","ResetApiCache","GetToken","ExecuteApiRequests","PTZ_SavePreset","PTZ_RenamePreset","PTZ_DeletePreset","PTZ_ListPresets","PTZ_GotoPresetByName","PTZ_GotoPreset","SetMdSensitivity","SetAiSensitivity","SetAutoTracking","SetAutoTrackingType","MessageSink","MotionLightTimer"] as $method) assert(method_exists($v4,$method));
+$source = file_get_contents($root . '/REOCAM/module.php') . file_get_contents($root . '/REOCAM/MotionLighting.php');
+foreach (["Person","Tier","Fahrzeug","Bewegung","Test","Besucher","Push_Besucher","IRLights","WhiteLed","Mode","Bright","EmailNotify","EmailInterval","EmailContent","PushNotify","FTPEnabled","MdDetectionArea","MdSensitivity","AiSensitivityPerson","AiSensitivityVehicle","AiSensitivityAnimal","SirenEnabled","SirenAction","RecEnabled","PTZ_HTML","AutoTracking","AutoTrackPerson","AutoTrackVehicle","AutoTrackAnimal","KameraOnline","FirmwareUpdateAvailable","FirmwareDownloadUrl","MotionLightActive"] as $ident) assert(str_contains($source,$ident));
+assert($module['id'] === '{37A9DF25-CC0D-6EAB-1E0A-18EEB0D09E99}');
+$invoke4 = static fn($fn,...$args) => (new ReflectionMethod($v4,$fn))->invoke($v4,...$args);
+$flags = array_keys(array_filter($beta, static fn($k)=>str_starts_with($k,'EnableApi') || $k==='EnableFirmwareVariables', ARRAY_FILTER_USE_KEY));
+assert(count($flags) === 11);
+for ($mask=0;$mask<2048;$mask++) {
+    foreach ($flags as $i=>$key) $v4->p[$key] = (bool)($mask & (1 << $i));
+    $snapshot = $invoke4('managedOptions');
+    foreach ($flags as $key) assert($snapshot[$key] === $v4->p[$key]);
+    assert(!$snapshot['LocalVideo'] && !$snapshot['ManualRec'] && !$snapshot['ExtendedEvents']);
+}
+$v4->p = array_replace($v4->p,$beta,['CameraIP'=>'camera.local','Username'=>'user','Password'=>'private']);
+$v4->a['ApiToken']='test';
+$v4->a['ApiTokenExpiresAt']=time()+500;
+$v4->a['ManagedOptions']=json_encode($invoke4('managedOptions'));
+assert(count($invoke4('apiGroups',$invoke4('buildApiPollingQueue'))) === 4);
+$v4->p['EnableApiAutoTracking']=$v4->p['EnableApiPTZ']=true;
+assert(count($invoke4('apiGroups',$invoke4('buildApiPollingQueue'))) === 6);
+$v4->p['EnableApiAutoTracking']=$v4->p['EnableApiPTZ']=false;
+$selection=$invoke4('selectionForm');
+assert(!$selection['loadValuesFromConfiguration'] && $selection['columns'][1]['edit']['type']==='CheckBox');
+$rows=array_column($selection['values'],null,'option');
+assert(!isset($rows['ApiDiagnostics']));
+assert(!isset($rows['ChannelInfo']) && $rows['EnableApiIR']['active'] && !$rows['ManualRec']['active']);
+$stored=array_map(static fn($row)=>['option'=>$row['option'],'active'=>$row['active']],array_reverse($selection['values']));
+$v4->p['ApiSelection']=json_encode($stored);
+assert(!$invoke4('disabledOptions',$invoke4('managedOptions')));
+$invoke4('configureExtras',[]);
+$invoke4('refreshExtras');
+assert(!$queue);
+$v4->RequestAction('ApiHelp','ManualRec');
+assert(str_contains($v4->fields['ApiDetails']['caption'],'SetManualRec'));
+$v4->p['ExperimentalNvr']=true;
+$v4->p['Channel']=2;
+$mockOnline = [['channel'=>2,'online'=>1]];
+$all=array_column($invoke4('selectionForm')['values'],'option');
+$v4->p['ApiSelection']=json_encode(array_map(static fn($key)=>['option'=>$key,'active'=>$key!=='EnableApiFTP'],$all));
+assert(!$invoke4('selected','EnableApiFTP') && $v4->p['EnableApiFTP']);
+assert(isset($invoke4('disabledOptions',$invoke4('managedOptions'))['EnableApiFTP']));
+// The registration label is for new variables only. Preserve both old defaults and custom names.
+foreach (['Video am Visu-PC', 'Eingang aufnehmen', 'Video aufzeichnen'] as $existingName) {
+    $videoName = $existingName;
+    $invoke4('configureExtras',[]);
+    $invoke4('prepareLocalVideo');
+    assert($v4->registered['LocalVideo'][1] === 'Video aufzeichnen');
+    assert(IPS_GetName('LocalVideo') === $existingName);
+}
+$html=$values['LocalVideo'];
+assert(!str_contains($html,'<h1>') && str_contains($html,'object-fit:contain') && str_contains($html,'height:100dvh'));
+assert(str_contains($html,'/proxy/45678') && str_contains($html,'captureStream'));
+assert(!str_contains($html,'getDisplayMedia') && !str_contains($html,'Video öffnen'));
+assert(!str_contains($html,'rtsp://') && !str_contains($html,'camera.local'));
+$key4=$v4->a['VideoReadKey'];
+assert(strlen($key4)===64 && str_contains($html,$key4));
+assert(str_contains($html,'/hook/reolink_'.$v4->InstanceID));
+assert($invoke4('allowVideoFrame','POST',$key4));
+assert(!$invoke4('allowVideoFrame','GET',$key4));
+assert(!$invoke4('allowVideoFrame','POST',''));
+assert(!$invoke4('allowVideoFrame','POST','wrong'));
+$jpg4="\xff\xd8\xffpreview\xff\xd9";
+$queue=[['code'=>1,'error'=>['rspCode'=>-4]],$jpg4];
+assert($invoke4('fetchSnapshot',true)===$jpg4 && !$queue);
+assert(!str_contains(end($urls),'width=') && str_contains(end($urls),'channel=2'));
+$node4 = static fn($name,$params)=>['code'=>0,'value'=>[$name=>['channel'=>2]+$params]];
+foreach ([
+    ['ManualRec','Rec','enable',0,1,true,'SetManualRec'],
+    ['Volume','AudioCfg','volume',20,55,55,'SetAudioCfg'],
+    ['RecordAudio','Enc','audio',0,1,true,'SetEnc'],
+    ['DayNight','Isp','dayNight','Auto','Black&White',2,'SetIsp'],
+    ['PowerLed','PowerLed','state','Off','On',1,'SetPowerLed'],
+    ['Guard','PtzGuard','benable',0,1,true,'SetPtzGuard']
+] as [$key,$name,$field,$old,$target,$input,$cmd]) {
+    $extra=match($key) {
+        'Guard'=>['bexistPos'=>1,'timeout'=>45],
+        'RecordAudio'=>['mainStream'=>['bitRate'=>1024]],
+        'DayNight'=>['rotation'=>1],
+        default=>[]
+    };
+    $queue=[$node4($name,[$field=>$old]+$extra),$success,$node4($name,[$field=>$target]+$extra)];
+    $v4->RequestAction($key,$input);
+    assert(!$queue && $values[$key] === $input, $key);
+    $write=$calls[count($calls)-2][0];
+    assert($write['cmd']===$cmd && $write['param'][$name]['channel']===2 && $write['param'][$name][$field]===$target);
+    if ($key==='Guard') assert($write['param'][$name]['cmdStr']==='setPos' && !isset($write['param'][$name]['bSaveCurrentPos']));
+    if ($key==='ManualRec') assert($write['param']['Rec']['duration']===600);
+    if ($key==='RecordAudio') assert($write['param']['Enc']['mainStream']['bitRate']===1024);
+}
+$queue=[$node4('Rec',['enable'=>1]),$success,$node4('Rec',['enable'=>0])];
+assert($invoke4('writeExtra','ManualRec',false) && !isset($calls[count($calls)-2][0]['param']['Rec']['duration']));
+$queue=[$node4('AudioCfg',['volume'=>20]),$success,$node4('AudioCfg',['volume'=>20])];
+assert(!$invoke4('writeExtra','Volume',35) && $values['Volume']===20);
+assert(!$invoke4('writeExtra','Volume',101));
+$queue=[['code'=>0,'value'=>['PowerLed'=>['channel'=>3,'state'=>'Off']]]];
+assert(!$invoke4('writeExtra','PowerLed',1) && !$queue);
+$queue=[$node4('PtzGuard',['bexistPos'=>0,'benable'=>0])];
+assert(!$invoke4('writeExtra','Guard',true) && !$queue);
+$queue=[$node4('WhiteLed',['mode'=>1])+['range'=>['WhiteLed'=>['mode'=>[0,1,3]]]], $success,
+    $node4('WhiteLed',['mode'=>3])+['range'=>['WhiteLed'=>['mode'=>[0,1,3]]]]];
+assert($invoke4('writeExtra','LedProgram',3));
+$queue=[['code'=>0,'value'=>['HddInfo'=>[['capacity'=>1000,'size'=>250,'mount'=>1]]]],
+    ['code'=>0,'value'=>['wifiSignal'=>3]],$node4('Battery',['batteryPercent'=>82]),
+    ['code'=>0,'value'=>['typeInfo'=>'RLC-810A','boardInfo'=>'board','firmVer'=>'3.x']],
+    ['code'=>0,'value'=>['PushCfg'=>['enable'=>1]]]];
+foreach (['Storage','Wifi','Battery','ChannelInfo','PushConfig'] as $key) assert($invoke4('readExtra',$key)!==null);
+assert(str_contains($values['Storage'],'75 %') && $values['Wifi']===3 && $values['Battery']===82);
+assert($v4->DiscoveryModels()[2]==='RLC-810A' && str_contains($values['ChannelInfo'],'3.x'));
+assert($values['PushConfig'] === true);
+$v4->p['ShowVisitorElements']=true;
+$v4->p['ShowSnapshots']=false;
+$v4->p['EventMode']='poll';
+$queue=[['code'=>0,'value'=>['channel'=>2,'md'=>['alarm_state'=>1],'visitor'=>['alarm_state'=>1],
+    'ai'=>['people'=>['support'=>1,'alarm_state'=>1]]]]];
+$v4->Polling();
+assert(!$queue && end($calls)[0]['cmd']==='GetEvents' && end($calls)[0]['param']['channel']===2);
+assert($v4->GetBuffer('Detection_POLLING_Besucher')==='1' && $v4->GetBuffer('Detection_POLLING_Bewegung')==='1');
+unset($mockOnline);
+$queue=[['cmd'=>'GetEvents','code'=>0,'value'=>['channel'=>2,'ai'=>['people'=>['alarm_state'=>0]]]],
+    ['cmd'=>'GetMdState','code'=>0,'value'=>['channel'=>2,'state'=>1]]];
+$v4->Polling();
+assert(!$queue && end($calls)[0]['cmd']==='GetMdState' && $v4->GetBuffer('Detection_POLLING_Person')==='0');
+$mdFallback = ['cmd'=>'GetMdState','code'=>0,'value'=>['channel'=>2,'state'=>0]];
+$queue=[['code'=>1],$mdFallback,$on,$mdFallback,$on];
+$v4->Polling();
+$v4->Polling();
+assert(!$queue && end($calls)[0]['cmd']==='GetAiState');
+assert($v4->GetBuffer('Detection_POLLING_Bewegung')==='0');
+assert($calls[count($calls)-2][0]['param']['channel']===2);
+
+
+$v4->p['ShowVisitorElements']=false;
+$v4->p['ShowArchives']=false;
+$v4->p['ShowSnapshots']=false;
+$v4->p['ExperimentalNvr']=false;
+$queue=[['code'=>0,'value'=>['DevInfo'=>['model'=>'Reolink Video Doorbell WiFi']]]];
+$invoke4('apiGetDevInfoCached',true);
+assert($invoke4('visitorEnabled') && isset($v4->registered['Besucher']) && $values['Push_Besucher']);
+$v4->RequestAction('Push_Besucher',false);
+$invoke4('detectDoorbell','Reolink Video Doorbell PoE');
+assert(!$values['Push_Besucher']);
+$v4->p['ExperimentalNvr']=true;
+assert(!$invoke4('visitorEnabled'));
+$queue=[['code'=>0,'value'=>['status'=>[['channel'=>2,'online'=>1,'typeInfo'=>'Video Doorbell PoE']]]]];
+$invoke4('readNvrChannels');
+assert($invoke4('visitorEnabled') && !$values['Push_Besucher']);
+$v4->p['Channel']=3;
+assert(!$invoke4('visitorEnabled'));
+$v4->RequestAction('PreviewEvents','tcp');
+assert(!isset($v4->fields['ShowTestElements']));
+$v4->p['ExperimentalNvr']=false;
+$v4->RequestAction('PreviewEvents','webhook');
+assert($v4->fields['ShowTestElements']['visible']);
+$v4->RequestAction('PreviewEvents','tcp');
+assert(!$v4->fields['ShowTestElements']['visible']);
+
+assert($upgrade->t['ApiRequestTimer'] === 5000 && !str_contains($form,'ApiInterval'));
+$header4=$elements[0]['items'][1];
+$column4=$header4['type']==='RowLayout' ? $header4['items'][1] : $header4;
+$labels4=array_column($column4['items'],'name');
+assert($labels4[0]==='DevLine1' && end($labels4)==='FirmwareCheck');
+assert(in_array('Bewegungserkennung',array_column($elements,'caption'),true));
+assert(in_array('Lichtsteuerung',array_column($elements,'caption'),true));
+assert(!in_array('Sicherheit und Intervalle',array_column($elements,'caption'),true));
+$when=strtotime('2026-06-01 04:00:10');
+assert(!$invoke4('restartDue',$when) && $upgrade->t['RebootCheck']===0);
+foreach (['daily','weekly','monthly'] as $period) {
+    $v4->p['RebootSchedule']=$period;
+    assert($invoke4('restartDue',$when) && !$invoke4('restartDue',$when+60));
+    assert($invoke4('restartDue',$when+86400)===($period==='daily'));
+}
+$v4->p['ExperimentalNvr']=true;
+assert(str_contains($invoke4('cameraRestart',true,$when),'Direktkameras') && !$queue);
+$v4->p['ExperimentalNvr']=false;
+foreach ([[],['type'=>'NVR'],['type'=>'IPC','exactType'=>'HOMEHUB'],['type'=>'IPC','exactType'=>'WIFI_NVR'],
+    ['type'=>'IPC','exactType'=>'unknown'],['type'=>'IPC','model'=>'Reolink Home Hub'],['type'=>'IPC','model'=>'RLN8-410']] as $dev4) {
+    $queue=[['code'=>0,'value'=>['DevInfo'=>$dev4]]];
+    assert(str_contains($invoke4('cameraRestart',true,$when),'abgebrochen') && !$queue);
+}
+$queue=[['code'=>0,'value'=>['DevInfo'=>['type'=>'IPC']]],['cmd'=>'Reboot','code'=>0,'value'=>['rspCode'=>200]]];
+$v4->log=[];
+assert(str_contains($invoke4('cameraRestart',false,$when),'bestätigt') && !$queue);
+assert(end($calls)===[['cmd'=>'Reboot']] && $invoke4('cameraRestart',false,$when+1)==='');
+assert(count($v4->log)===1 && $v4->log[0][0]===KL_MESSAGE && str_contains($v4->log[0][1],'Geplanter'));
+assert($invoke4('directCameraInfo',['type'=>'IPC','exactType'=>'WIFI_SOLO_IPC']));
+$devWifi=['code'=>0,'value'=>['DevInfo'=>['type'=>'IPC','exactType'=>'WIFI_SOLO_IPC','model'=>'E Series E540']]];
+$v4->a['RestartMonitor']='';
+$v4->a['LastRebootAttempt']=0;
+$v4->a['ApiToken']='test';
+$v4->a['ApiTokenExpiresAt']=time()+500;
+$queue=[$devWifi,['cmd'=>'Reboot','code'=>0,'value'=>['rspCode'=>200]]];
+$v4->log=[];
+$v4->RequestAction('RebootCamera',true);
+assert(!$queue && str_contains($v4->fields['RebootResult']['caption'],'Bitte warten'));
+$watch=$invoke4('restartState');
+assert($watch['pending'] && !$watch['offline']);
+assert(count($v4->log)===1 && $v4->log[0][0]===KL_MESSAGE && str_contains($v4->log[0][1],'Manueller'));
+$paused=clone $v4;
+$paused->p['LegacySnapshot']=true;
+$paused->p['EventMode']='tcp';
+$paused->a['FeatureCursor']=1;
+$paused->SetBuffer('PushFallback','1');
+$paused->SetBuffer('Phase','listen');
+$beforeRequests=count($urls);
+$beforeFrames=count($paused->sent);
+$paused->Maintain();
+$paused->ReceiveData('{"Buffer":"bad"}');
+$paused->Polling();
+$paused->GetToken();
+$paused->FirmwareCheckTimer();
+$paused->CheckNextFeature();
+assert((new ReflectionMethod($paused,'fetchSnapshot'))->invoke($paused)===null);
+assert((new ReflectionMethod($paused,'apiCall'))->invoke($paused,[['cmd'=>'GetDevInfo']])===null);
+assert((new ReflectionMethod($paused,'portOpen'))->invoke($paused,true)===null);
+assert($paused->a['FeatureCursor']===1 && count($urls)===$beforeRequests && count($paused->sent)===$beforeFrames);
+assert($paused->GetBuffer('Phase')==='listen' && count($paused->log)===1);
+$watch['start']=time()-35;
+$v4->a['RestartMonitor']=json_encode($watch);
+$probeErrors=[$invoke4('apiBase').'/api.cgi'=>7];
+assert($invoke4('monitorRestart',time()) && $invoke4('restartState')['offline']);
+assert(str_contains($v4->fields['RebootResult']['caption'],'Bitte warten'));
+$probeErrors=[];
+$errorsBefore = [GetValue('ApiErrors'),GetValue('ApiLastError'),$v4->a['ApiConnectionFailures'],$v4->a['ApiMinuteCounts']];
+$queue=[['code'=>1,'error'=>['rspCode'=>-6]]];
+assert($invoke4('monitorRestart',time()) && !$queue && count($v4->log)===1);
+$v4->a['LastTokenErrorTs']=0;
+$queue=[$login,'bad json'];
+assert($invoke4('monitorRestart',time()) && !$queue && count($v4->log)===1);
+assert($errorsBefore === [GetValue('ApiErrors'),GetValue('ApiLastError'),$v4->a['ApiConnectionFailures'],$v4->a['ApiMinuteCounts']]);
+$queue=[$devWifi];
+assert(!$invoke4('monitorRestart',time()) && !$queue);
+assert(str_contains($v4->fields['RebootResult']['caption'],'Wieder erreichbar am'));
+assert(str_contains($invoke4('restartForm')['items'][1]['caption'],'Sekunden'));
+assert(!$invoke4('monitorRestart',time()));
+assert(count($v4->log)===2 && $v4->log[1][0]===KL_MESSAGE && str_contains($v4->log[1][1],'Sekunden'));
+assert($v4->t['TokenRenewalTimer'] > 0 && !$invoke4('restartPending'));
+$queue=[$devWifi];
+assert($invoke4('apiCall',[['cmd'=>'GetDevInfo']])!==null && !$queue);
+$v4->a['RestartMonitor']=json_encode($watch);
+$queue=[$devWifi];
+assert(!$invoke4('monitorRestart',time()) && !$queue);
+assert(str_contains($v4->fields['RebootResult']['caption'],'Keine Unterbrechung'));
+$v4->a['RestartMonitor']=json_encode($watch);
+// The normal timer must not run regular API work in the same tick as recovery or timeout.
+$timerCam=clone $v4;
+$timerCam->log=[];
+$watchTimer=$watch;
+$watchTimer['start']=time()-295;
+$timerCam->a['RestartMonitor']=json_encode($watchTimer);
+$probeErrors=[$invoke4('apiBase').'/api.cgi'=>7];
+$oldUrlCount=count($urls);
+$timerCam->ExecuteApiRequests(true);
+assert(count($urls)===$oldUrlCount+1 && end($urls)===$invoke4('apiBase').'/api.cgi' && !$timerCam->log);
+$watchTimer['start']=time()-301;
+$timerCam->a['RestartMonitor']=json_encode($watchTimer);
+$timerCam->ExecuteApiRequests(true);
+assert(count($urls)===$oldUrlCount+1 && count($timerCam->log)===1 && $timerCam->log[0][0]===KL_WARNING);
+assert(!json_decode($timerCam->a['RestartMonitor'],true)['pending']);
+$probeErrors=[];
+$v4->log=[];
+assert(!$invoke4('monitorRestart',$watch['start']+300) && !$queue);
+assert(!$invoke4('monitorRestart',$watch['start']+305));
+assert(count($v4->log)===1 && $v4->log[0][0]===KL_WARNING && str_contains($v4->log[0][1],'5 Minuten'));
+assert(str_contains($v4->fields['RebootResult']['caption'],'nicht bestätigt'));
+echo "4.0 features and beta 3.2 compatibility checks passed\n";
