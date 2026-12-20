@@ -102,7 +102,7 @@ function IPS_GetProperty($id, $key) {
     return $installed[$key];
 }
 function IPS_GetName($id) { global $socketName, $videoName; if ($id === 'LocalVideo') return $videoName ?? 'Video am Visu-PC'; return $id === 99902 ? ($socketName ?? '') : 'Bestehender Eingang'; }
-function IPS_SetName($id,$name) { global $socketName, $videoName; if ($id === 'LocalVideo') { $videoName = $name; return true; } assert($id === 99902); $socketName = $name; return true; }
+function IPS_SetName($id,$name) { global $socketName; assert($id === 99902, 'Only the test client socket may be renamed'); $socketName = $name; return true; }
 function IPS_GetKernelRunlevel() { return KR_READY; }
 function IPS_SemaphoreEnter($name, $timeout) { return true; }
 function IPS_SemaphoreLeave($name) { global $released; $released[] = $name; }

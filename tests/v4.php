@@ -44,11 +44,13 @@ $all=array_column($invoke4('selectionForm')['values'],'option');
 $v4->p['ApiSelection']=json_encode(array_map(static fn($key)=>['option'=>$key,'active'=>$key!=='EnableApiFTP'],$all));
 assert(!$invoke4('selected','EnableApiFTP') && $v4->p['EnableApiFTP']);
 assert(isset($invoke4('disabledOptions',$invoke4('managedOptions'))['EnableApiFTP']));
-$invoke4('configureExtras',[]);
-assert($videoName==='Video aufzeichnen');
-$videoName='Eingang aufnehmen';
-$invoke4('configureExtras',[]);
-assert($videoName==='Eingang aufnehmen');
+// The registration label is for new variables only. Preserve both old defaults and custom names.
+foreach (['Video am Visu-PC', 'Eingang aufnehmen', 'Video aufzeichnen'] as $existingName) {
+    $videoName = $existingName;
+    $invoke4('configureExtras',[]);
+    assert($v4->registered['LocalVideo'][1] === 'Video aufzeichnen');
+    assert(IPS_GetName('LocalVideo') === $existingName);
+}
 $html=$values['LocalVideo'];
 assert(!str_contains($html,'<h1>') && str_contains($html,'object-fit:contain') && str_contains($html,'height:100dvh'));
 assert(str_contains($html,'/proxy/45678') && str_contains($html,'captureStream'));
