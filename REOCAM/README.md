@@ -198,7 +198,11 @@ Mit Zugangsdaten in der [Discovery](#reolink-discovery) die Kameras direkt anleg
 | 02 | 1 | Preview_02_sub |
 | 03 | 2 | Preview_03_sub |
 
-### Kamerakanal und Rekorder getrennt bedienen
+### Kamerakanal und Rekorder getrennt bedienen (experimentell)
+
+Vor dem ersten Schreibzugriff einer Sitzung prüft das Modul bei Direktkameras den Gerätetyp mit `GetDevInfo`. Erkennt es einen Rekorder oder kann es die Kamera nicht bestätigen, bleiben Schreibzugriffe gesperrt. Die Instanz wird nicht automatisch umgestellt.
+
+Vor jeder Kanaländerung prüft das Modul mit `GetChannelstatus`, ob der gespeicherte Kanal eindeutig online ist. Bei fehlender, widersprüchlicher oder negativer Rückmeldung unterbleibt der Schreibbefehl. Die Discovery zeigt für eingerichtete Kanäle den zuletzt gemeldeten Offline-Status an.
 
 Unter **API-Funktionen** die gewünschten Kamerafunktionen einschalten. Die Instanz verwendet den gespeicherten Kanal auch für Schreibbefehle. Verfügbarkeit und Rechte hängen von Kamera, Firmware und NVR-Benutzer ab. Die Schreibfunktionen wurden mit simulierten Antworten getestet, ein Praxistest am Rekorder steht aus.
 
@@ -210,9 +214,9 @@ Unter **API-Funktionen** die gewünschten Kamerafunktionen einschalten. Die Inst
 
 **Rekorderweite Änderungen** sind standardmässig gesperrt. Bei Bedarf die Freigabe unter **Rekorder · alle Kanäle** in einer Instanz dieses Rekorders einschalten und übernehmen. Die Freigabe ändert selbst keine Geräteeinstellung. Schalter erscheinen nach erfolgreicher Abfrage der jeweiligen Funktion. Andere Instanzen aktualisieren ihren Stand im nächsten Abfragezyklus.
 
-Das Modul unterscheidet bei V20 zwischen dem Hauptschalter `enable` und dem Kanalwert `scheduleEnable` mit `schedule.channel`. Bei älteren Varianten wird `schedule.enable` verwendet. Meldet die Firmware keinen passenden Kanalwert, bleibt der Kanalschalter gesperrt. Der Hauptschalter dient nie als Ersatz.
+Das Modul unterscheidet bei V20 zwischen dem Hauptschalter `enable` und dem Kanalwert `scheduleEnable` mit `schedule.channel`. Bei älteren Varianten wird `schedule.enable` verwendet. Meldet die Firmware keinen passenden Kanalwert, bleibt der Kanalschalter gesperrt. Der Hauptschalter dient nie als Ersatz. Für `SetRecV20` liest das Modul die Aufnahmeeinstellungen vor dem Schreiben neu ein, übernimmt den Zeitplan des Kanals und ändert nur `scheduleEnable`. Der Hauptschalter `enable` wird dabei nicht mitgesendet. Anschliessend prüft das Modul die Werte durch Rücklesen.
 
-**Ereignisse am NVR** — Reolink bietet [keinen zentralen NVR-Webhook](https://support.reolink.com/articles/46238508855193-Overview-of-Webhook-in-Reolink-Cameras/). Bei neuen NVR-Instanzen übernimmt Polling erst nach einem fehlgeschlagenen TCP-Verbindungsversuch. Das Intervall beträgt zunächst zwei Sekunden je Instanz. Bestehende Einstellungen bleiben erhalten. Das Modul fragt mit `GetAiState` Personen, Fahrzeuge und Tiere ab, soweit der Kanal diese unterstützt. Allgemeine Bewegung und Klingeln sind darin nicht enthalten. Sehr kurze Ereignisse können zwischen zwei Abfragen liegen. Bei neuen NVR-Instanzen versucht das Modul zuerst TCP-Push. ONVIF-Ereignisse sind nicht implementiert.
+**Ereignisse am NVR** — Reolink bietet [keinen zentralen NVR-Webhook](https://support.reolink.com/articles/46238508855193-Overview-of-Webhook-in-Reolink-Cameras/). Bei neuen NVR-Instanzen übernimmt Polling erst nach einem fehlgeschlagenen TCP-Verbindungsversuch. Das Intervall beträgt zunächst zwei Sekunden je Instanz. Bestehende Einstellungen bleiben erhalten. Beim Polling fragt das Modul zuerst `GetEvents` für den gewählten Kanal ab. Fehlen KI-Daten, fragt es `GetAiState` ab. Fehlt der Bewegungsstatus, verwendet es `GetMdState`. Klingeln lässt sich über diese beiden Ersatzbefehle nicht erkennen. Sehr kurze Ereignisse können zwischen zwei Abfragen liegen. Bei neuen NVR-Instanzen versucht das Modul zuerst TCP-Push. ONVIF-Ereignisse sind nicht implementiert.
 
 Nach dem Schalten eines NVR-Zeitplans oder Hauptschalters liest das Modul die Einstellung erneut. Bei einer Abweichung wird kein anderer Schalter als Ersatz betätigt. Für die Sirene gilt bei V20 `Audio.enable` mit `schedule.channel`.
 

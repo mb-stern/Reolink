@@ -49,7 +49,10 @@ trait ReolinkRuntime
 
     private function nvrFields(): array
     {
-        if (!$this->ReadPropertyBoolean('ExperimentalNvr')) return [];
+        if (!$this->ReadPropertyBoolean('ExperimentalNvr')) {
+            $warning = $this->GetBuffer('DirectWarning');
+            return [['type'=>'Label','name'=>'DirectWarning','caption'=>$warning,'visible'=>$warning !== '']];
+        }
         $channels = $this->isActive() ? $this->readNvrChannels() : [];
         return [
             ['type' => 'Label', 'name' => 'NvrModels',
@@ -57,17 +60,42 @@ trait ReolinkRuntime
             ['type' => 'Button', 'name' => 'NvrScan',
                 'caption' => 'Kameras am NVR suchen', 'onClick' => 'IPS_RequestAction($id, "ScanNvr", $CameraIP);'],
             ['type' => 'Label', 'name' => 'NvrResult',
-                'caption' => $channels ? 'Eine Instanz je Kamera. Kanal wählen und übernehmen.'
+                'caption' => $channels ? $this->channelNotice($channels)
                     : 'Zuerst Zugangsdaten übernehmen. Dann suchen oder Kanal manuell wählen.'],
             ['type' => 'Select', 'name' => 'Channel',
                 'caption' => 'Kamera am NVR', 'options' => $this->channelOptions($channels)],
         ];
     }
 
+    private function channelStatus(array $channels): string
+    {
+        $matches = [];
+        foreach ($channels as $entry) {
+            if (is_array($entry) && in_array($entry['channel'] ?? null, [$this->channel(), (string)$this->channel()], true)) {
+                $matches[] = $entry['online'] ?? null;
+            }
+        }
+        return match (count($matches) === 1 ? $matches[0] : null) {
+            1, '1', true => 'online', 0, '0', false => 'offline', default => 'Status unbekannt'
+        };
+    }
+
+    private function channelNotice(array $channels): string
+    {
+        $status = $this->channelStatus($channels);
+        return $this->debugChannel() . ' – ' . $status . ($status === 'online' ? '.' : '. Kanaländerungen gesperrt.');
+    }
+
+    public function DiscoveryChannelOffline(): bool
+    {
+        $cache = $this->cachedDiscoveryChannels();
+        return ($cache['offlineChannel'] ?? null) === $this->channel();
+    }
+
     private function readNvrChannels(): array
     {
         $result = $this->apiCall([['cmd' => 'GetChannelstatus', 'action' => 0, 'param' => (object)[]]], 'NVR');
-        $channels = $result[0]['value']['status'] ?? [];
+        $channels = $result[0]['value']['status'] ?? null;
         if (!is_array($channels)) return [];
         $available = [];
         $models = [];
@@ -83,7 +111,8 @@ trait ReolinkRuntime
         }
         $this->debugState('DISCOVERY', 'channels', sprintf('NVR – %d Kanäle gemeldet, %d online', count($channels), count($available)));
         $this->WriteAttributeString('DiscoveryChannelCache', json_encode([
-            'time' => time(), 'ip' => trim($this->ReadPropertyString('CameraIP')), 'channels' => $available, 'models' => $models
+            'time' => time(), 'ip' => trim($this->ReadPropertyString('CameraIP')), 'channels' => $available, 'models' => $models,
+            'offlineChannel' => $this->channelStatus($channels) === 'offline' ? $this->channel() : null
         ], JSON_INVALID_UTF8_SUBSTITUTE));
         if ($this->ReadPropertyBoolean('ExperimentalNvr')) $this->detectDoorbell($models[$this->channel()] ?? '');
         return $channels;
@@ -152,7 +181,7 @@ trait ReolinkRuntime
         $options = $this->channelOptions($channels);
         $this->UpdateFormField('Channel', 'options', json_encode($options, JSON_INVALID_UTF8_SUBSTITUTE));
         $this->UpdateFormField('NvrResult', 'caption', $channels
-            ? 'Gemeldete Kanäle stehen zuerst. Kanal auswählen und Änderungen übernehmen.'
+            ? $this->channelNotice($channels)
             : 'Keine Kanäle gemeldet. Zugang, Rechte und Firmware prüfen oder Kanal manuell wählen.');
     }
 
@@ -207,6 +236,7 @@ trait ReolinkRuntime
             if ($diagnostics) $this->SetValue('ApiLastError', '');
             $this->ResetApiCache();
             $this->WriteAttributeString('DiscoveryChannelCache', '{}');
+            foreach (['EventsRetry','DirectSession','DirectWarning'] as $key) $this->SetBuffer($key, '');
             foreach (['Person','Tier','Fahrzeug','Bewegung','Besucher','Test'] as $type) {
                 $this->WriteAttributeInteger('LastSnapshot' . $type, 0);
             }

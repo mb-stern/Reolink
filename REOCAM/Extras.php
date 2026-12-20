@@ -87,6 +87,7 @@ trait ReolinkExtras
         $seen = json_decode($this->GetBuffer('ExtraSeen'), true) ?: [];
         foreach (self::OPTIONS as $key=>[$name,$summary]) {
             if ($key === 'ChannelInfo' && !$this->ReadPropertyBoolean('ExperimentalNvr')) continue;
+            if ($key === 'ExtendedEvents' && $this->ReadPropertyBoolean('ExperimentalNvr')) continue;
             $active = $this->selected($key);
             $status = isset($seen[$key]) ? ($seen[$key] ? 'Bestätigt' : 'Offen') : '–';
             foreach (array_values(self::API_DEFS) as $index=>$def) {
@@ -161,7 +162,7 @@ trait ReolinkExtras
             $known = true;
         }
         $model = $device['model'] ?? '';
-        return $known && is_string($model) && !preg_match('/^(?:Reolink[ _-]*)?(?:RLN|NVR|Home[ _-]*Hub)/i',trim($model));
+        return $known && is_string($model) && !preg_match('/^(?:Reolink[ _-]*)?(?:RLN|NVS|RP[ _-]*PN|DVR|NVR|Home[ _-]*Hub)/i',trim($model));
     }
 
     private function restartState(): array
@@ -508,15 +509,17 @@ trait ReolinkExtras
         }
     }
 
-    private function extendedEvents(): ?array
+    private function extendedEvents(bool &$hasMotion, bool &$hasVisitor): ?array
     {
-        if (!$this->selected('ExtendedEvents') || time() < (int)$this->GetBuffer('EventsRetry')) return null;
+        $nvr = $this->ReadPropertyBoolean('ExperimentalNvr');
+        if ((!$nvr && !$this->selected('ExtendedEvents')) || time() < (int)$this->GetBuffer('EventsRetry')) return null;
         $response = $this->apiCall([['cmd'=>'GetEvents','action'=>0,'param'=>['channel'=>$this->channel()]]],'POLLING',true);
         $data = $response[0]['value'] ?? null;
         $ai = is_array($data['ai'] ?? null) ? $data['ai'] : [];
         $valid = false;
         foreach (['people','vehicle','dog_cat','other'] as $key) {
-            if (isset($ai[$key]['alarm_state']) && ($ai[$key]['support'] ?? 1) == 1) $valid = true;
+            if (in_array($ai[$key]['alarm_state'] ?? null,[0,1,'0','1',false,true],true)
+                && ($ai[$key]['support'] ?? 1) == 1) $valid = true;
             else unset($ai[$key]);
         }
         if (!isset($data['md']['alarm_state']) && !isset($data['visitor']['alarm_state']) && !$valid) {
@@ -525,17 +528,19 @@ trait ReolinkExtras
             return null;
         }
         $motion = ($data['md']['support'] ?? 1) == 1 ? ($data['md']['alarm_state'] ?? null) : null;
-        $motion ??= $ai['other']['alarm_state'] ?? null;
-        if (in_array($motion,[0,1,'0','1',false,true],true)) $this->updateDetectionState('motion',(int)$motion,'POLLING');
+        if (!$nvr) $motion ??= $ai['other']['alarm_state'] ?? null;
+        $hasMotion = in_array($motion,[0,1,'0','1',false,true],true);
+        if ($hasMotion) $this->updateDetectionState('motion',(int)$motion,'POLLING');
         $visitor = $data['visitor']['alarm_state'] ?? null;
         if ($this->visitorEnabled() && ($data['visitor']['support'] ?? 1) == 1
             && in_array($visitor,[0,1,'0','1',false,true],true)) {
+            $hasVisitor = true;
             $switch = @$this->GetIDForIdent('Push_Besucher');
             if (!$switch || GetValue($switch)) $this->updateDetectionState('visitor',(int)$visitor,'POLLING');
         }
         $seen = json_decode($this->GetBuffer('ExtraSeen'),true) ?: [];
         $seen['ExtendedEvents'] = true;
         $this->SetBuffer('ExtraSeen',json_encode($seen));
-        return $valid ? $ai : null;
+        return $valid && (!$nvr || isset($ai['people']) || isset($ai['vehicle']) || isset($ai['dog_cat'])) ? $ai : null;
     }
 }

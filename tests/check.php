@@ -30,7 +30,10 @@ function curl_errno($ch) { global $probeErrors; return $probeErrors[$ch] ?? 0; }
 function REOCAM_UsesTcpPush($id) { global $upgrade,$secondChannel; return ($id === 12345 ? $upgrade : $secondChannel)->UsesTcpPush(); }
 function curl_exec($ch) {
     if (str_ends_with($ch, '/api.cgi')) return '';
-    global $queue, $duringRequest;
+    global $queue, $duringRequest, $calls, $mockOnline;
+    if (isset($mockOnline) && (end($calls)[0]['cmd'] ?? '') === 'GetChannelstatus') {
+        return json_encode([['cmd'=>'GetChannelstatus','code'=>0,'value'=>['status'=>$mockOnline]]]);
+    }
     if (isset($duringRequest)) {
         $callback = $duringRequest;
         $duringRequest = null;
@@ -240,7 +243,7 @@ assert(count($options) === 64 && $options[0]['value'] === 2 && str_contains($opt
 assert(str_contains($options[1]['caption'], 'Hof (offline') && $r->p['Channel'] === 2);
 assert(str_ends_with($call('GetStreamURL'), '/Preview_03_sub'));
 assert($call('apiCall', [['cmd'=>'SetPushV20']]) === null && !$queue);
-$queue = [$on, 'not a JPEG', "\xff\xd8\xfftest\xff\xd9"];
+$queue = [['code'=>1],['code'=>0,'value'=>['state'=>0]],$on, 'not a JPEG', "\xff\xd8\xfftest\xff\xd9"];
 $r->Polling();
 assert(end($calls)[0]['param']['channel'] === 2);
 assert($call('fetchSnapshot') === null && $call('fetchSnapshot') !== null);
@@ -308,6 +311,7 @@ assert($r->fields['WebhookResult']['visible'] && str_contains($r->fields['Webhoo
 $r->RequestAction('PreviewEvents','poll');
 assert(!$r->fields['SendWebhook']['visible'] && !$r->fields['WebhookResult']['visible']);
 assert(!$r->fields['PushAdvice']['visible']);
+assert(str_contains(array_column($adviceFields->invoke($adviceCamera,'url'),null,'name')['PushAdvice']['caption'], 'Mit TCP-Push können mehrere Symcon-Instanzen Benachrichtigungen von derselben Kamera erhalten.'));
 assert(str_contains($directForm, 'Kamera-IP') && !str_contains($directForm, 'ScanNvr') && !str_contains($directForm, 'ExperimentalNvr'));
 $r->p['ExperimentalNvr'] = true;
 $r->ResetApiCache();
@@ -328,6 +332,7 @@ assert($call('disabledOptions', $options) === ['ShowSnapshots'=>true]);
 assert(!str_contains($form, 'SendWebhook') && !str_contains($form, 'AddCameraWebhook') && str_contains($directForm, 'AddCameraWebhook'));
 $r->RequestAction('AddCameraWebhook',true);
 assert(str_contains($r->fields['WebhookResult']['caption'], 'Direktkameras') && !$queue);
+$mockOnline = [['channel'=>2,'online'=>1]];
 // Isolate channel writes even when the NVR reports a different master state.
 $success = ['code'=>0,'value'=>['rspCode'=>200]];
 $call('registerRecorderSwitches');
@@ -347,7 +352,7 @@ foreach (['push'=>['Push','PushNotify','NvrPush'], 'record'=>['Rec','RecEnabled'
     $queue = [$current, $success, $changed];
     $r->RequestAction($local, true);
     assert(!$queue && $calls[count($calls)-2][0]['cmd'] === 'Set'.$key.'V20');
-    assert($calls[count($calls)-2][0]['param'] === [$key=>['schedule'=>['channel'=>2], 'scheduleEnable'=>1]]);
+    assert($calls[count($calls)-2][0]['param'] === [$key=>($domain === 'record' ? ['scheduleEnable'=>1, 'schedule'=>['channel'=>2]] : ['schedule'=>['channel'=>2], 'scheduleEnable'=>1])]);
     $r->RequestAction($global, false); // opt-in off: no request
     $r->p['EnableNvrWrites'] = true;
     $call('apiUpdateMappedFeature', $domain, 'test', $current['value'][$key]);
@@ -432,6 +437,26 @@ $queue = [['code'=>0, 'value'=>['MdAlarm'=>['channel'=>2,'newSens'=>['sensDef'=>
 $queue[] = ['code'=>0,'value'=>['MdAlarm'=>['channel'=>2,'newSens'=>['sensDef'=>26]]]];
 assert($r->SetMdSensitivity(25));
 assert($calls[count($calls)-2][0]['param'] === ['MdAlarm'=>['useNewSens'=>1,'newSens'=>['sensDef'=>26],'channel'=>2]]);
+unset($mockOnline);
+// Require a single online channel, even when a previous request found it online.
+foreach ([[['channel'=>2,'online'=>0]], [['channel'=>2]], [['channel'=>1,'online'=>1]],
+          [['channel'=>2,'online'=>1],['channel'=>2,'online'=>0]], []] as $statuses) {
+    $queue = [['cmd'=>'GetChannelstatus','code'=>0,'value'=>['status'=>$statuses]]];
+    assert($call('apiCall', [['cmd'=>'PtzCtrl','param'=>['channel'=>2,'op'=>'Left']]]) === null);
+    assert(!$queue && end($calls)[0]['cmd'] === 'GetChannelstatus');
+    assert($r->DiscoveryChannelOffline() === ($statuses === [['channel'=>2,'online'=>0]]));
+    assert(str_contains($r->fields['NvrResult']['caption'],'gesperrt'));
+}
+$call('apiVersionSet','record','v20');
+$rec = ['enable'=>0,'scheduleEnable'=>0,'schedule'=>['channel'=>2,'table'=>['MD'=>str_repeat('1',168)]],'preRecord'=>1];
+$recAfter = array_replace($rec,['scheduleEnable'=>1]);
+$queue = [['code'=>0,'value'=>['Rec'=>$rec]], ['cmd'=>'GetChannelstatus','code'=>0,'value'=>['status'=>[['channel'=>'2','online'=>'1']]]],
+    $success,['code'=>0,'value'=>['Rec'=>$recAfter]]];
+assert($call('writeNvrSchedule','record','RecEnabled',true) && !$queue);
+$recRequest = $calls[count($calls)-2][0];
+assert($recRequest['cmd']==='SetRecV20' && $recRequest['param']['Rec'] === array_diff_key($recAfter,['enable'=>0]));
+$recRequest['param']['Rec']['preRecord']=0;
+assert(!$call('nvrCommandAllowed',$recRequest,false,$rec));
 // A mismatched camera must not update the selected channel.
 $queue = [['code'=>0, 'value'=>['channel'=>1]]];
 assert($call('apiCall', [['cmd'=>'GetAiState', 'param'=>['channel'=>0]]]) === null);
@@ -444,7 +469,15 @@ $r->a['MdAlarmScopeBackup'] = 'preserved';
 $call('configureRuntime');
 assert($r->a['MdAlarmScopeBackup'] === 'preserved');
 $ok = ['code'=>0, 'value'=>['rspCode'=>200]];
-$queue = [$login, $ok, $ok];
+$queue = [$login, ['cmd'=>'GetDevInfo','code'=>0,'value'=>['DevInfo'=>['type'=>'NVR','model'=>'RLN8-410']]]];
+$call('apiVersionSet', 'push', 'v20');
+assert(!$call('apiWritePushPayloads', true) && !$queue && end($calls)[0]['cmd']==='GetDevInfo');
+assert($r->fields['DirectWarning']['visible'] && !$r->p['ExperimentalNvr']);
+foreach ([['type'=>'IPC','model'=>'NVS16'],['type'=>'IPC','model'=>'RP-PN8'],[]] as $unknown) {
+    $queue = [['cmd'=>'GetDevInfo','code'=>0,'value'=>['DevInfo'=>$unknown]]];
+    assert(!$call('apiWritePushPayloads', true) && !$queue);
+}
+$queue = [['cmd'=>'GetDevInfo','code'=>0,'value'=>['DevInfo'=>['type'=>'IPC']]], $ok, $ok];
 $call('apiVersionSet', 'push', 'v20');
 assert($call('apiWritePushPayloads', true));
 assert(end($calls)[0]['param'] === ['Push'=>['enable'=>1]]);
@@ -616,11 +649,12 @@ assert($rowsFor([$ip=>$nvr], [])[0]['connection'] === 'NVR einrichten');
 assert($rowsFor([$ip=>$nvr], [])[0]['create']['configuration']['EnablePolling']);
 assert($rowsFor([$ip=>$nvr], [])[0]['model'] === 'RLN8-410');
 $known = [77=> $nvr + ['models'=>[1=>'Duo 2 WiFi',2=>'RLC-810A'], 'channel'=>0, 'channels'=>[0=>'A', 1=>'B', 2=>'C']],
-          78=> $nvr + ['channel'=>2, 'channels'=>[]]];
+          78=> $nvr + ['channel'=>2, 'channels'=>[], 'offline'=>true]];
 foreach ([[$ip=>$nvr], []] as $devices) {
     $rows = $rowsFor($devices, $known);
     assert(array_column($rows, 'model') === ['–','RLC-810A','Duo 2 WiFi']);
     assert($rows[0]['connection'] === 'Über NVR · Kanal 01');
+    assert(str_contains($rows[1]['state'],'Kanal offline'));
     assert($rows[1]['create']['configuration']['Channel'] === 2);
     assert($rows[2]['connection'] === 'Über NVR · Kanal 02');
     foreach ($rows as $row) assert(!isset($row['parent']) && !isset($row['expanded']));

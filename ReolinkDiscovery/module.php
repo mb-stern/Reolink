@@ -248,7 +248,13 @@ class ReolinkDeviceSearch extends IPSModuleStrict
                     // Use the saved property while the camera module reloads.
                 }
             }
-            $known[$id] = ['models' => is_array($models) ? $models : [], 'ip' => $ip, 'configuredIP' => $configuredIP, 'key' => (string)IPS_GetProperty($id, 'DiscoveryKey'),
+            $offline = false;
+            if ($nvr && function_exists('REOCAM_DiscoveryChannelOffline')) {
+                try { $offline = REOCAM_DiscoveryChannelOffline($id); } catch (Throwable $e) {
+                    // Module reload. Unknown does not mean offline.
+                }
+            }
+            $known[$id] = ['offline' => $offline, 'models' => is_array($models) ? $models : [], 'ip' => $ip, 'configuredIP' => $configuredIP, 'key' => (string)IPS_GetProperty($id, 'DiscoveryKey'),
                 'https' => $https, 'verifyTLS' => (bool)IPS_GetProperty($id, 'VerifyTLS'),
                 'name' => IPS_GetName($id), 'nvr' => $nvr, 'channel' => $nvr ? (int)IPS_GetProperty($id, 'Channel') : 0,
                 'channels' => is_array($channels) ? $channels : []];
@@ -356,7 +362,7 @@ class ReolinkDeviceSearch extends IPSModuleStrict
         if ($model === '–') $model = $this->modelName($saved['broadcastModel'] ?? '');
         return ['model' => $model, 'communication' => !empty($saved['https']) ? 'HTTPS' : 'HTTP',
             'name' => $saved['name'], 'address' => $saved['ip'] === $ip ? $ip : $ip . ' (neu)', 'instanceID' => $id,
-            'state' => 'Eingerichtet · ' . $state,
+            'state' => 'Eingerichtet · ' . (!empty($saved['offline']) ? 'Kanal offline · ' : '') . $state,
             'kind' => 'Kamera',
             'connection' => $saved['nvr'] ? sprintf('Über NVR · Kanal %02d', $saved['channel'] + 1) : 'Direkt',
             'create' => ['moduleID' => self::CAMERA, 'configuration' => [

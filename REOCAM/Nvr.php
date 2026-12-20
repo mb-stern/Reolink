@@ -2,6 +2,48 @@
 
 trait ReolinkNvr
 {
+    private function cameraSession(string $token): string
+    {
+        return hash('sha256', $this->apiBase() . '|' . $token);
+    }
+
+    private function rememberCameraType(string $token, array $info): void
+    {
+        $confirmed = $this->directCameraInfo($info);
+        $this->SetBuffer('DirectSession', $confirmed ? $this->cameraSession($token) : '');
+        $warning = $confirmed ? '' :
+            'Direktkamera nicht bestätigt. Schreibzugriffe gesperrt. Bei einem Rekorder den NVR-Kanal über Discovery einrichten.';
+        if ($warning !== $this->GetBuffer('DirectWarning')) {
+            $this->SetBuffer('DirectWarning', $warning);
+            $this->UpdateFormField('DirectWarning', 'caption', $warning);
+            $this->UpdateFormField('DirectWarning', 'visible', !$confirmed);
+        }
+    }
+
+    private function cameraWriteAllowed(bool $nvr): bool
+    {
+        if ($nvr) {
+            $status = $this->channelStatus($this->readNvrChannels());
+            if ($status === 'online') {
+                $this->UpdateFormField('NvrResult', 'caption', $this->debugChannel() . ' – online.');
+                return true;
+            }
+            $message = $this->debugChannel() . ' – ' . $status . '. Kanaländerung gesperrt.';
+            $this->UpdateFormField('NvrResult', 'caption', $message);
+        } else {
+            if ($this->GetBuffer('DirectSession') !== $this->cameraSession($this->ReadAttributeString('ApiToken'))) {
+                $this->apiCall([['cmd'=>'GetDevInfo']], 'DEVICE-CHECK', true);
+            }
+            if ($this->GetBuffer('DirectSession') === $this->cameraSession($this->ReadAttributeString('ApiToken'))) return true;
+            $message = $this->GetBuffer('DirectWarning') ?: 'Gerätetyp unbekannt. Schreibzugriff gesperrt.';
+            $this->SetBuffer('DirectWarning', $message);
+            $this->UpdateFormField('DirectWarning', 'caption', $message);
+            $this->UpdateFormField('DirectWarning', 'visible', true);
+        }
+        $this->dbg('NVR', $message);
+        return false;
+    }
+
     // V20 uses separate master switches and per-channel scheduleEnable fields.
     private const NVR_SWITCHES = [
         'email'  => ['EmailNotify', 'NvrEmail', 'E-Mail', 300],
@@ -116,6 +158,12 @@ trait ReolinkNvr
                 return false;
             }
             $data = ['schedule' => ['channel' => $this->channel()]];
+            if ($v20 && $domain === 'record') {
+                // Preserve the recorder's channel settings, never send the master switch.
+                $data = $node;
+                unset($data['enable']);
+                $data['schedule']['channel'] = $this->channel();
+            }
             if (!$v20) $data['schedule']['enable'] = (int)(bool)$value;
             else $data[$domain === 'alarm' ? 'enable' : 'scheduleEnable'] = (int)(bool)$value;
         } elseif ($ident === (self::NVR_SWITCHES[$domain][1] ?? null) && $v20
@@ -130,7 +178,8 @@ trait ReolinkNvr
         $def = self::API_DEFS[$domain];
         $cmd = $def[$v20 ? 'setV20' : 'setLegacy'];
         $result = $this->apiCall([['cmd' => $cmd, 'action' => $def['actionSet'], 'param' => [$name => $data]]],
-            $global ? 'NVR-MASTER' : 'NVR-CHANNEL', false, $global);
+            $global ? 'NVR-MASTER' : 'NVR-CHANNEL', false, $global,
+            !$global && $v20 && $domain === 'record' ? $node : null);
         if ($result === null) return false;
 
         // A recorder can acknowledge a partial setting without applying it.
@@ -158,7 +207,7 @@ trait ReolinkNvr
         return $actual !== null && $this->apiConvertReadValue($actual, $cfg['type']) === (int)$value;
     }
 
-    private function nvrCommandAllowed(array $request, bool $global): bool
+    private function nvrCommandAllowed(array $request, bool $global, ?array $recordSource = null): bool
     {
         $cmd = $request['cmd'] ?? '';
         if (str_starts_with($cmd, 'Get')) return !$global;
@@ -175,6 +224,14 @@ trait ReolinkNvr
                 return $domain === 'email' && in_array(array_keys($node), [['interval'], ['intervalSec'], ['textType','attachmentType'], ['attachment']], true);
             }
             if (($node['schedule']['channel'] ?? null) !== $this->channel()) return false;
+            if ($cmd === 'SetRecV20' && $recordSource !== null) {
+                if ($this->nvrChannelValue('record', $recordSource) === null
+                    || !in_array($node['scheduleEnable'] ?? null, [0, 1], true)) return false;
+                unset($recordSource['enable']);
+                $recordSource['schedule']['channel'] = $this->channel();
+                $recordSource['scheduleEnable'] = $node['scheduleEnable'];
+                return $node === $recordSource;
+            }
             if ($cmd === $def['setLegacy']) return count($node) === 1 && count($node['schedule']) === 2
                 && in_array($node['schedule']['enable'] ?? null, [0, 1], true);
             return count($node) === 2 && count($node['schedule']) === 1

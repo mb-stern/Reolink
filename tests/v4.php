@@ -124,6 +124,7 @@ $v4->RequestAction('ApiHelp','ManualRec');
 assert(str_contains($v4->fields['ApiDetails']['caption'],'SetManualRec'));
 $v4->p['ExperimentalNvr']=true;
 $v4->p['Channel']=2;
+$mockOnline = [['channel'=>2,'online'=>1]];
 $all=array_column($invoke4('selectionForm')['values'],'option');
 $v4->p['ApiSelection']=json_encode(array_map(static fn($key)=>['option'=>$key,'active'=>$key!=='EnableApiFTP'],$all));
 assert(!$invoke4('selected','EnableApiFTP') && $v4->p['EnableApiFTP']);
@@ -203,10 +204,18 @@ $queue=[['code'=>0,'value'=>['channel'=>2,'md'=>['alarm_state'=>1],'visitor'=>['
 $v4->Polling();
 assert(!$queue && end($calls)[0]['cmd']==='GetEvents' && end($calls)[0]['param']['channel']===2);
 assert($v4->GetBuffer('Detection_POLLING_Besucher')==='1' && $v4->GetBuffer('Detection_POLLING_Bewegung')==='1');
-$queue=[['code'=>1],$on,$on];
+unset($mockOnline);
+$queue=[['cmd'=>'GetEvents','code'=>0,'value'=>['channel'=>2,'ai'=>['people'=>['alarm_state'=>0]]]],
+    ['cmd'=>'GetMdState','code'=>0,'value'=>['channel'=>2,'state'=>1]]];
+$v4->Polling();
+assert(!$queue && end($calls)[0]['cmd']==='GetMdState' && $v4->GetBuffer('Detection_POLLING_Person')==='0');
+$mdFallback = ['cmd'=>'GetMdState','code'=>0,'value'=>['channel'=>2,'state'=>0]];
+$queue=[['code'=>1],$mdFallback,$on,$mdFallback,$on];
 $v4->Polling();
 $v4->Polling();
 assert(!$queue && end($calls)[0]['cmd']==='GetAiState');
+assert($v4->GetBuffer('Detection_POLLING_Bewegung')==='0');
+assert($calls[count($calls)-2][0]['param']['channel']===2);
 
 
 $v4->p['ShowVisitorElements']=false;

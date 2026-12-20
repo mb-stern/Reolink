@@ -32,7 +32,7 @@ trait ReolinkEvents
             ['type'=>'Select', 'name'=>'EventMode', 'caption'=>'Ereignisempfang', 'options'=>$options,
                 'onChange'=>'IPS_RequestAction($id, "PreviewEvents", $EventMode);'],
             ['type'=>'Label', 'name'=>'PushAdvice', 'visible'=>$this->recommendTcpPush($mode),
-                'caption'=>"Port 9000 ist erreichbar. Empfohlen ist ein Wechsel auf TCP-Push.\nBei gleichem Kamerabenutzer können mehrere Instanzen in diesem Symcon-System die Verbindung teilen."],
+                'caption'=>"Port 9000 ist erreichbar. Empfohlen ist ein Wechsel auf TCP-Push.\nMit TCP-Push können mehrere Symcon-Instanzen Benachrichtigungen von derselben Kamera erhalten."],
             ...$this->eventDetails($mode, $nvr, $url)
         ];
     }

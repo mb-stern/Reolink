@@ -271,6 +271,7 @@ trait ReolinkApi
                 $this->WriteAttributeString('ApiTransport', json_encode(['host'=>$httpsHost, 'https'=>true]));
                 $this->debugState('API', 'transport', $this->transportLabel());
             }
+            $this->SetBuffer('DirectSession', '');
             $this->WriteAttributeString("ApiToken", $token);
             $this->recordApi($start, true, true);
             $lease = filter_var($responseData[0]['value']['Token']['leaseTime'] ?? null, FILTER_VALIDATE_INT,
@@ -661,19 +662,21 @@ trait ReolinkApi
             && time() < $this->ReadAttributeInteger("ApiTokenExpiresAt");
     }
 
-    private function apiCall(array $cmdPayload, string $topic = 'API', bool $suppressError = false, bool $recorderWide = false): ?array
+    private function apiCall(array $cmdPayload, string $topic = 'API', bool $suppressError = false, bool $recorderWide = false, ?array $recordSource = null): ?array
     {
         if (!$this->isActive()) {
             return null;
         }
         $nvr = $this->ReadPropertyBoolean('ExperimentalNvr');
         if ($recorderWide && (!$nvr || count($cmdPayload) !== 1)) return null;
+        $write = false;
         foreach ($cmdPayload as &$request) {
+            if (!str_starts_with($request['cmd'] ?? '', 'Get')) $write = true;
             if (($request['cmd'] ?? '') === 'GetAlarm') {
                 $request['param'] = ['Alarm'=>['channel'=>$this->channel(), 'type'=>'md']];
             }
             if (is_array($request['param'] ?? null)) $this->applyChannel($request['param']);
-            if ($nvr && !$this->nvrCommandAllowed($request, $recorderWide)) {
+            if ($nvr && !$this->nvrCommandAllowed($request, $recorderWide, $recordSource)) {
                 $this->dbg('NVR', 'Befehl ohne eindeutigen Geltungsbereich gesperrt', $request['cmd'] ?? '');
                 return null;
             }
@@ -684,7 +687,11 @@ trait ReolinkApi
         $commands = implode(', ', array_column($cmdPayload, 'cmd'));
         for ($attempt = 0; $attempt < 2; $attempt++) {
             if (!$restartProbe && $this->restartPending()) return null;
+            // These checks only issue Get commands. Repeat after a renewed login.
+            if ($write && !$recorderWide && !$this->cameraWriteAllowed($nvr)) return null;
             $token = $this->ReadAttributeString('ApiToken');
+            if ($write && ($token === '' || $this->restartPending()
+                || (!$nvr && $this->GetBuffer('DirectSession') !== $this->cameraSession($token)))) return null;
             $url = $this->apiBase() . '/api.cgi?token=' . rawurlencode($token);
             $start = microtime(true);
             $http = 0;
@@ -724,6 +731,10 @@ trait ReolinkApi
                     $code = (int)($item['code'] ?? -1);
                     $rsp = (int)($item['error']['rspCode'] ?? $item['value']['rspCode'] ?? ($code === 0 ? 200 : 0));
                     $success = $code === 0 && $rsp === 200 && ($batch || $ok);
+                    if ($success && $name === 'GetDevInfo' && !$nvr) {
+                        $info = $item['value']['DevInfo'] ?? [];
+                        $this->rememberCameraType($token, is_array($info) ? $info : []);
+                    }
                     $result = match (true) {
                         $success => 'erfolgreich',
                         !$item => 'Antwort fehlt',

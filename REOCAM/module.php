@@ -1720,12 +1720,28 @@ class Reolink extends IPSModuleStrict
     private function pollAiState(): void
     {
         $this->checkTimerGeneration();
-        $aiState = $this->extendedEvents();
+        $hasMotion = $hasVisitor = false;
+        $aiState = $this->extendedEvents($hasMotion, $hasVisitor);
+        $motionSource = $hasMotion || $hasVisitor ? 'GetEvents' : '';
+        if (!$hasMotion && $this->ReadPropertyBoolean('ExperimentalNvr')) {
+            $md = $this->apiCall([['cmd'=>'GetMdState','action'=>0,'param'=>['channel'=>$this->channel()]]], 'POLLING', true);
+            $state = $md[0]['value']['state'] ?? null;
+            if (in_array($state, [0,1,'0','1',false,true], true)) {
+                $this->updateDetectionState('motion', (int)$state, 'POLLING');
+                $motionSource = 'GetMdState';
+            }
+        }
         $cmd = 'GetEvents';
         if ($aiState === null) {
             $cmd = 'GetAiState';
             $response = $this->apiCall([['cmd'=>$cmd,'action'=>0,'param'=>['channel'=>0]]], 'POLLING');
             $aiState = $response[0]['value'] ?? null;
+        }
+        if (!is_array($aiState) && $motionSource !== '') {
+            $cmd = $motionSource;
+            $aiState = [];
+        } elseif ($motionSource !== '' && $cmd !== $motionSource) {
+            $cmd .= ' + ' . $motionSource;
         }
         if (!is_array($aiState)) {
             if ($this->eventMode() === 'poll') $this->confirmReceipt('Polling ohne gültige Antwort. Kanal und Berechtigungen prüfen.');
