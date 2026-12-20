@@ -423,8 +423,12 @@ trait ReolinkTcp
             $row['seen'] = time();
             $this->SetBuffer('HandshakeTimeouts', '');
             $this->SetBuffer('SessionFailed', '');
-            foreach (['people','vehicle','dog_cat','motion','visitor'] as $type) {
+            $row['state'] = [];
+            foreach (self::PUSH_DETECTIONS as $type => $_) {
                 $active = in_array($type, $types, true);
+                // A partial report must not clear alarms from the missing field.
+                $hasField = in_array($type, ['motion','visitor'], true) ? isset($event->status) : isset($event->AItype);
+                if (!$active && !$hasField) continue;
                 if ($active) $row['positive'][$type] = microtime(true);
                 $row['state'][$type] = (int)$active;
             }

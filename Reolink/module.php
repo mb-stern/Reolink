@@ -1514,6 +1514,8 @@ class Reolink extends IPSModuleStrict
         $timerName = $ident . "_Reset";
         if (!in_array($ident, ['Person','Tier','Fahrzeug','Bewegung','Besucher','Test'], true)) return;
         $this->SetTimerInterval($timerName, 0);
+        // A reset queued before TCP took over must not end a live alarm.
+        if ($this->GetBuffer('PushDue_' . $ident) !== '') return;
         if (@$this->GetIDForIdent($ident)) {
             $this->SetValue($ident, false);
             $this->dbg('TIMER', $this->debugChannel() . " – $ident nach Nachlauf zurückgesetzt");
@@ -1776,6 +1778,18 @@ class Reolink extends IPSModuleStrict
         $newValue     = ($state == 1);
 
         $timerName = $ident . "_Reset";
+        if ($source === 'TCP') {
+            $due = 'PushDue_' . $ident;
+            if (!$newValue || $this->GetBuffer($due) === '') {
+                $this->SetBuffer($due, $newValue ? (string)(time() + self::PUSH_CHECK_SECONDS) : '');
+            }
+            $this->SetTimerInterval($timerName, 0);
+            if ($currentValue !== $newValue) $this->SetValue($ident, $newValue);
+            if ($snapshots !== null && $newValue && $old !== '1' && $this->ReadPropertyBoolean('ShowSnapshots')) {
+                $snapshots |= self::PUSH_IMAGES[$ident];
+            }
+            return;
+        }
         if ($newValue) {
             // Bei andauernder Erkennung erst nach dem letzten positiven Poll zurücksetzen.
             $seconds = max($this->ReadPropertyInteger('MotionHold'), 2 * $this->ReadPropertyInteger('PollingInterval') + 1);
@@ -1785,12 +1799,7 @@ class Reolink extends IPSModuleStrict
             return;
         }
         if ($currentValue !== $newValue) $this->SetValue($ident, $newValue);
-        if ($snapshots !== null) {
-            // Only the camera reports the end of an alarm. The hold timer controls the display.
-            if ($newValue && $old !== '1' && $this->ReadPropertyBoolean('ShowSnapshots')) {
-                $snapshots |= self::PUSH_IMAGES[$ident];
-            }
-        } elseif ($newValue && !$currentValue && $this->ReadPropertyBoolean("ShowSnapshots")) {
+        if ($newValue && !$currentValue && $this->ReadPropertyBoolean("ShowSnapshots")) {
             $this->CreateSnapshotAtPosition($ident, IPS_GetObject($variableID)['ObjectPosition'] + 1);
         }
     }
