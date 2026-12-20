@@ -501,6 +501,8 @@ $queue = [$zoomResult];
 $call('CreateOrUpdatePTZHtml');
 $htmlPtz = GetValue('PTZ_HTML');
 assert(str_contains($htmlPtz,'id="ptz-msg"') && str_contains($htmlPtz,'body: JSON.stringify(payload)'));
+assert(str_contains($htmlPtz,'new URL(path, candidate)') && str_contains($htmlPtz,'mode: "cors"'));
+assert(str_contains($htmlPtz,'!window.isSecureContext') && !str_contains($htmlPtz,'{$localHook}'));
 assert(!str_contains($htmlPtz,'X-Reolink-PTZ') && !str_contains($htmlPtz,'Gesendet'));
 assert(str_contains($htmlPtz, 'ptzKey: "' . $r->a['PtzKey'] . '"'));
 $queue = [$success,$success];

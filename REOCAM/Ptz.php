@@ -15,6 +15,7 @@ trait ReolinkPtz
         
         $hook = $this->ReadAttributeString("CurrentHook");
         $ptzKey = $this->ReadAttributeString('PtzKey');
+        $localHook = $this->BuildWebhookFullUrl($hook);
        
         $presets = [];
         if (!$reloadPresets) {
@@ -95,7 +96,21 @@ trait ReolinkPtz
     </div>
     <script>
     (function(){
-    var base = "{$hook}";
+    // A data: or blob: document may have no usable base for a relative hook URL.
+    function hookUrl(){
+        var path = "{$hook}";
+        var frame = window.location;
+        for (var candidate of [frame.origin, document.baseURI, frame.ancestorOrigins && frame.ancestorOrigins[0]]) {
+            if (!candidate || !(candidate.startsWith("http://") || candidate.startsWith("https://"))) continue;
+            return new URL(path, candidate).href;
+        }
+        // Only use the local Symcon address for opaque, non-secure embedded views.
+        var local = new URL("{$localHook}");
+        if (!window.isSecureContext && window.parent !== window &&
+            (!document.referrer || document.referrer.startsWith(local.origin + "/"))) return local.href;
+        return null;
+    }
+    var base = hookUrl();
     var wrap = document.getElementById("ptz-wrap");
     var msg  = document.getElementById("ptz-msg");
     var nameIn   = document.getElementById("ptz-new-name");
@@ -106,13 +121,16 @@ trait ReolinkPtz
         msg.textContent = text;
     }
     function call(op, extra){
-        // A sandboxed HTMLBox has an opaque origin. Keep the key out of URLs and avoid a preflight.
+        if (!base) {
+            show("Symcon-Adresse in der Visu fehlt. PTZ wurde nicht gesendet.", false);
+            return Promise.resolve(false);
+        }
+        // The frame can be sandboxed even if its URL names the same host.
         var payload = Object.assign({}, extra || {}, {ptz: op, ptzKey: "{$ptzKey}"});
         show("Sende …", true);
         return fetch(base, {
             method: "POST", body: JSON.stringify(payload),
-            mode: window.origin === "null" ? "cors" : "same-origin",
-            credentials: window.origin === "null" ? "omit" : "same-origin",
+            mode: "cors", credentials: "same-origin",
             redirect: "error", cache: "no-store"
         }).then(async function(r){
             if (r.status === 403) { show("PTZ-Zugriff abgelehnt. Visu neu laden.", false); return false; }
@@ -125,7 +143,8 @@ trait ReolinkPtz
             show("OK", true);
             return true;
         }).catch(function(){
-            show("Symcon-WebHook nicht erreichbar. Visu neu laden.", false);
+            // A failed response can still mean the camera moved. Never resend automatically.
+            show("Keine PTZ-Bestätigung von " + new URL(base).host + ". Browserzugriff auf das lokale Netzwerk prüfen.", false);
             return false;
         });
     }

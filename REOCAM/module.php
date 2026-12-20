@@ -1433,10 +1433,11 @@ class Reolink extends IPSModuleStrict
         $ptz = $data['ptz'] ?? $_POST['ptz'] ?? $_GET['ptz'] ?? null;
         if ($ptz !== null) {
             header('Cache-Control: no-store');
+            // The HTMLBox sends no cross-origin cookies. Each command still requires the PTZ key.
             if (($_SERVER['HTTP_ORIGIN'] ?? '') === 'null') {
-                header('Access-Control-Allow-Origin: null');
+                header('Access-Control-Allow-Origin: *');
             }
-            $this->dbg('PTZ', 'Steuerbefehl an Symcon übermittelt');
+            $this->dbg('PTZ', 'Steuerbefehl empfangen');
         }
         if (!$this->authorizedHook($ptz !== null, $data['ptzKey'] ?? null)) {
             $this->debugState($ptz === null ? 'WEBHOOK' : 'PTZ', 'auth', 'Eingang verworfen – Authentifizierung fehlgeschlagen');
