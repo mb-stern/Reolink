@@ -198,35 +198,10 @@ trait ReolinkApi
         return 'Letzter Prüflauf um ' . date('H:i:s', $last) . '.';
     }
 
-    private function featureCells(array $rows): array
+    private function refreshFeatureProgress(): void
     {
-        // Explicit allowlist: never send the editable checkbox, row or list back to the form.
-        $columns = array_flip(['status','version','readCmd','writeCmd','interval']);
-        return array_map(static fn($row) => array_intersect_key($row, $columns), $rows);
-    }
-
-    private function refreshFeatureTable(): void
-    {
-        $progress = $this->featureProgress();
-        if ($progress !== $this->GetBuffer('FeatureProgressText')) {
-            $this->UpdateFormField('FeatureProgress', 'caption', $progress);
-            $this->SetBuffer('FeatureProgressText', $progress);
-        }
-        $before = json_decode($this->GetBuffer('FeatureCells'), true);
-        if (!$before) return;
-        $cells = $this->featureCells($this->selectionRows());
-        // A change from direct camera to NVR changes row indices. Wait for the rebuilt form.
-        if (array_keys($cells) !== array_keys($before) || $cells === $before) return;
-        $index = 0;
-        foreach ($cells as $key => $row) {
-            foreach ($row as $column => $value) {
-                if ($value !== ($before[$key][$column] ?? null)) {
-                    $this->UpdateFormField('ApiSelection', "values.$index.$column", $value);
-                }
-            }
-            ++$index;
-        }
-        $this->SetBuffer('FeatureCells', json_encode($cells));
+        // Keep the property-bound list untouched while the form is open.
+        $this->UpdateFormField('FeatureProgress', 'caption', $this->featureProgress());
     }
 
     // One missing feature per tick. Share the regular API lock, but never wait for it.
@@ -285,7 +260,7 @@ trait ReolinkApi
                 $this->WriteAttributeInteger('FeatureCursor', $index + 1);
                 $this->SetTimerInterval('FeatureCheck', 1000);
             }
-            $this->refreshFeatureTable();
+            $this->refreshFeatureProgress();
         } catch (ReolinkTimerExpired $e) {
             throw $e;
         } catch (Throwable $e) {
@@ -640,9 +615,12 @@ trait ReolinkApi
                 $this->WriteAttributeInteger('DevInfoLastRefresh', $now);
             }
 
+            $checking = $this->GetBuffer('InitialReads') || in_array(0, json_decode($this->GetBuffer('PollDue'), true) ?: [], true);
             $this->pollScheduled(time());
-            $this->checkTimerGeneration();
-            $this->refreshFeatureTable();
+            if ($checking) {
+                $this->checkTimerGeneration();
+                $this->refreshFeatureProgress();
+            }
 
         } finally {
             if (function_exists('IPS_SemaphoreLeave')) {

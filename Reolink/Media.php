@@ -4,6 +4,26 @@ trait ReolinkMedia
 {
     private const PUSH_IMAGES = ['Person'=>1, 'Fahrzeug'=>2, 'Tier'=>4, 'Bewegung'=>8, 'Besucher'=>16];
 
+    private const SNAPSHOT_TYPES = [
+        'Person'=>'Personen', 'Tier'=>'Tiere', 'Fahrzeug'=>'Fahrzeuge', 'Bewegung'=>'Allgemeine Bewegung'
+    ];
+
+    private function snapshotEnabled(string $ident): bool
+    {
+        return $this->ReadPropertyBoolean('ShowSnapshots')
+            && (!isset(self::SNAPSHOT_TYPES[$ident]) || $this->ReadPropertyBoolean('Capture' . $ident));
+    }
+
+    private function snapshotOptions(): array
+    {
+        $items = [];
+        foreach (self::SNAPSHOT_TYPES as $ident => $caption) {
+            $items[] = ['type'=>'CheckBox','name'=>'Capture' . $ident,'caption'=>$caption];
+        }
+        return ['type'=>'RowLayout','name'=>'SnapshotTypes','visible'=>$this->ReadPropertyBoolean('ShowSnapshots'),
+            'items'=>$items];
+    }
+
     private function startPushSnapshot(int $mask): void
     {
         $id = (int)$this->InstanceID;
@@ -23,7 +43,7 @@ trait ReolinkMedia
         $image = null;
         $saved = [];
         foreach (self::PUSH_IMAGES as $ident => $bit) {
-            if (!($mask & $bit) || ($ident === 'Besucher' && !$this->visitorEnabled())) continue;
+            if (!($mask & $bit) || !$this->snapshotEnabled($ident) || ($ident === 'Besucher' && !$this->visitorEnabled())) continue;
             $id = @$this->GetIDForIdent($ident);
             if (!$id) continue;
             $attr = 'LastSnapshot' . $ident;
@@ -52,7 +72,7 @@ trait ReolinkMedia
 
     private function CreateSnapshotAtPosition(string $booleanIdent, int $position): void
     {
-        if (!$this->ReadPropertyBoolean('ShowSnapshots')) return;
+        if (!$this->snapshotEnabled($booleanIdent)) return;
         if ($booleanIdent === 'Test' && !$this->ReadPropertyBoolean('ShowTestElements')) return;
         if ($booleanIdent === 'Besucher' && !$this->visitorEnabled()) return;
         $lock = 'REOCAM_' . $this->InstanceID . '_Snapshot_' . $booleanIdent;
@@ -112,6 +132,7 @@ trait ReolinkMedia
     private function CreateOrUpdateArchives()
     {
         foreach (["Person","Tier","Fahrzeug","Bewegung","Besucher","Test"] as $cat) {
+            if (isset(self::SNAPSHOT_TYPES[$cat]) && !$this->ReadPropertyBoolean('Capture' . $cat)) continue;
             if ($cat === 'Test' && !$this->ReadPropertyBoolean('ShowTestElements')) continue;
             if ($cat === 'Besucher' && !$this->visitorEnabled()) continue;
             $this->CreateOrGetArchiveCategory($cat);

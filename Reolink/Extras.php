@@ -99,7 +99,6 @@ trait ReolinkExtras
     private function selectionForm(): array
     {
         $rows = $this->selectionRows();
-        $this->SetBuffer('FeatureCells', json_encode($this->featureCells($rows)));
         foreach ($rows as $key=>$_) unset($rows[$key]['details']);
         return ['type'=>'List','name'=>'ApiSelection','rowCount'=>10,'add'=>false,'delete'=>false,
             'loadValuesFromConfiguration'=>false,

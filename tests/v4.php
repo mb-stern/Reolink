@@ -262,7 +262,7 @@ $ledAnswers = [
     $node4('IrLights',['state'=>'Auto']) + ['cmd'=>'GetIrLights']
 ];
 $now4 = time();
-// Live first pass for slow tasks, including a saved selection and an unsaved checkbox edit.
+// The first pass must leave the open selection list untouched.
 $live = clone $scheduled;
 $liveCall = static fn($method,...$args) => (new ReflectionMethod($live,$method))->invoke($live,...$args);
 $liveKeys = ['DayNight','Storage','Wifi','Guard'];
@@ -288,16 +288,12 @@ $liveAnswers = [[
 ]];
 $queue = $liveAnswers;
 $liveCall('pollScheduled',$now4);
-$liveCall('refreshFeatureTable');
+$liveCall('refreshFeatureProgress');
 assert(!$queue && count(end($calls))===4);
-foreach ($live->fields['ApiSelection'] as $path=>$value) {
-    assert(preg_match('/^values\\.(\\d+)\\.(status|version|readCmd|writeCmd|interval)$/D',$path,$match)===1);
-    $formRows[$match[1]][$match[2]]=$value;
-}
-foreach ($liveKeys as $key) assert($formRows[$liveIndices[$key]]['status']==='Bestätigt',$key);
+assert(!isset($live->fields['ApiSelection']));
 assert(!$formRows[$liveIndices['Wifi']]['active'] && $liveCall('selected','Wifi'));
-$live->fields=[];
-$liveCall('refreshFeatureTable');
+$live->RequestAction('ApiHelp','Wifi');
+assert(str_contains($live->fields['ApiDetails']['caption'],'Bestätigt'));
 assert(!isset($live->fields['ApiSelection']));
 $live->buffers=[];
 foreach ($liveKeys as $key) assert($liveCall('selectionRows')[$key]['status']==='Bestätigt');

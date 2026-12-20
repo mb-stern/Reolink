@@ -129,7 +129,7 @@ function IPS_SemaphoreEnter($name, $timeout) {
     return empty($busyLocks[$name]);
 }
 function IPS_SemaphoreLeave($name) { global $released; $released[] = $name; }
-function GetValue($id) { global $values; return $values[$id === 42 ? 'Person' : $id] ?? false; }
+function GetValue($id) { global $values; return $values[[42=>'Person',43=>'Tier',44=>'Fahrzeug'][$id] ?? $id] ?? false; }
 function IPS_GetVariable($id) { global $actions; return ['VariableAction'=>$actions[$id] ?? 0]; }
 function IPS_GetObject($id) { global $hidden; return ['ObjectPosition'=>20,'ObjectIsHidden'=>$hidden[$id] ?? false]; }
 function IPS_SetHidden($id, $state) { global $hidden; $hidden[$id] = $state; }
@@ -157,7 +157,7 @@ class IPSModuleStrict
     public function EnableAction($ident) { global $actions; $actions[$ident] = $this->InstanceID; }
     public function DisableAction($ident) { global $actions; $actions[$ident] = 0; }
     public function GetStatus() { return 102; }
-    public function GetIDForIdent($k) { if (isset($this->registered[$k])) return $k; if ($k === 'StreamURL') return 45678; if ($k === 'Person') return 42; return in_array($k, ['Person','ApiLastSuccess','ApiOnline','ApiErrors','ApiLatency','KameraOnline','IRLights','WhiteLed','NvrPush','NvrFTP','NvrRecord','NvrEmail','EmailNotify','FTPEnabled','PushNotify','RecEnabled','EmailInterval','EmailContent','SirenEnabled']) ? $k : false; }
+    public function GetIDForIdent($k) { if (isset($this->registered[$k])) return ['Tier'=>43,'Fahrzeug'=>44][$k] ?? $k; if ($k === 'StreamURL') return 45678; if ($k === 'Person') return 42; return in_array($k, ['Person','ApiLastSuccess','ApiOnline','ApiErrors','ApiLatency','KameraOnline','IRLights','WhiteLed','NvrPush','NvrFTP','NvrRecord','NvrEmail','EmailNotify','FTPEnabled','PushNotify','RecEnabled','EmailInterval','EmailContent','SirenEnabled']) ? $k : false; }
     public function SetTimerInterval($k, $v) { assert(isset($this->timers[$k])); $this->t[$k] = $v; }
     public function SendDebug($k, $msg, $f) { assert($f === 0); $this->debug[] = $k . ' | ' . $msg; }
     public array $log = [];
@@ -236,6 +236,26 @@ $call('debugState','TEST','health','stabil');
 assert(count(array_keys($r->debug,'TEST | stabil',true)) === 1);
 $r->ResetMoveTimer('Person');
 assert(!GetValue('Person'));
+$capture = clone $r;
+$opts = new ReflectionMethod($capture,'snapshotOptions');
+assert(!$opts->invoke($capture)['visible']);
+$capture->RequestAction('PreviewSnapshots',true);
+assert($capture->fields['SnapshotTypes']['visible'] && !$capture->p['ShowSnapshots']);
+$capture->p['ShowSnapshots'] = true;
+$allowed = new ReflectionMethod($capture,'snapshotEnabled');
+foreach (['Person','Tier','Fahrzeug','Bewegung'] as $type) {
+    assert($allowed->invoke($capture,$type));
+    $capture->p['Capture'.$type] = false;
+    assert(!$allowed->invoke($capture,$type));
+}
+assert($allowed->invoke($capture,'Besucher') && $allowed->invoke($capture,'Test'));
+$beforeImages = count($calls);
+(new ReflectionMethod($capture,'ProcessAllData'))->invoke($capture,['alarm'=>['type'=>'PEOPLE']]);
+assert(GetValue('Person') && count($calls)===$beforeImages);
+$capture->ResetMoveTimer('Person');
+(new ReflectionMethod($capture,'updateDetectionState'))->invoke($capture,'people',1,'POLLING');
+assert(GetValue('Person') && count($calls)===$beforeImages);
+$capture->ResetMoveTimer('Person');
 $r->p['WebhookSecret'] = 'key';
 assert(!$call('authorizedHook', false));
 $_SERVER['HTTP_X_REOLINK_KEY'] = 'key';

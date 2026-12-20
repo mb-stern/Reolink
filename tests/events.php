@@ -355,6 +355,22 @@ $receiver->p['ShowSnapshots'] = true;
 // A lost end report must not block the next session's first motion.
 $deliver($alarm(0,'none'));
 assert(count($snapshotJobs) === 2);
+// Disabled sources still update state, but never start a JPEG request.
+$receiver->registered['Tier'] = $receiver->registered['Fahrzeug'] = true;
+$receiver->p['CaptureBewegung'] = false;
+$snapshotJobs = [];
+$deliver($alarm(0,'none','none') . $alarm(0,'none'));
+assert(!$snapshotJobs && $values['Bewegung']);
+$receiver->PushSnapshot(8); // disabled after the worker was queued
+$deliver($alarm(0,'people,dog_cat,vehicle'));
+assert(count($snapshotJobs)===1 && str_contains($snapshotJobs[0],'REOCAM_PushSnapshot(12345, 7)'));
+foreach (['Person','Tier','Fahrzeug'] as $type) $receiver->p['Capture'.$type] = false;
+$receiver->p['CaptureBewegung'] = true;
+$deliver($alarm(0,'none','none') . $alarm(0,'people,dog_cat,vehicle'));
+assert(!$receiver->GetBuffer('PushQueue'));
+assert(count($snapshotJobs)===2 && str_contains($snapshotJobs[1],'REOCAM_PushSnapshot(12345, 8)'));
+assert($values['Person'] && $values['Tier'] && $values['Fahrzeug']);
+unset($receiver->registered['Tier'],$receiver->registered['Fahrzeug']);
 $receiver->p = $originalPushProps;
 unset($receiver->registered['Bewegung']);
 $refresh = new ReflectionMethod($receiver,'refreshPushSocket');

@@ -287,6 +287,9 @@ class Reolink extends IPSModuleStrict
         // Sichtbarkeit / UI
         $this->RegisterPropertyBoolean("ShowMoveVariables", true);
         $this->RegisterPropertyBoolean("ShowSnapshots", true);
+        foreach (self::SNAPSHOT_TYPES as $ident => $_) {
+            $this->RegisterPropertyBoolean('Capture' . $ident, true);
+        }
         $this->RegisterPropertyBoolean("ShowArchives", true);
         $this->RegisterPropertyBoolean("ShowTestElements", false);
         $this->RegisterPropertyBoolean("ShowVisitorElements", false);
@@ -601,6 +604,9 @@ class Reolink extends IPSModuleStrict
         }
 
         switch ($Ident) {
+            case 'PreviewSnapshots':
+                $this->UpdateFormField('SnapshotTypes', 'visible', (bool)$Value);
+                return;
             case 'PreviewEvents':
                 $this->previewEvents((string)$Value);
                 return;
@@ -656,7 +662,7 @@ class Reolink extends IPSModuleStrict
             case "ResetApiCache":
                 $this->ResetApiCache();
                 $this->scheduleFeatureCheck();
-                $this->refreshFeatureTable();
+                $this->refreshFeatureProgress();
                 break;
 
             case "Push_Besucher":
@@ -815,7 +821,7 @@ class Reolink extends IPSModuleStrict
                         ['type'=>'CheckBox','name'=>'ApiTechnical','caption'=>'Technische Details anzeigen','value'=>false,
                             'onChange'=>'IPS_RequestAction($id, "ApiTechnical", $ApiTechnical);'],
                         $this->selectionForm(),
-                        ['type'=>'Label','name'=>'ApiDetails','caption'=>'Für weitere Informationen auf den Funktionsnamen klicken.'],
+                        ['type'=>'Label','name'=>'ApiDetails','caption'=>'Für den aktuellen Prüfstatus auf den Funktionsnamen klicken.'],
                         ['type'=>'ExpansionPanel','caption'=>'API-Prüfung und Einstellungen','items'=>[
                             ['type'=>'Button','caption'=>'API-Cache zurücksetzen und neu prüfen',
                                 'onClick'=>'IPS_RequestAction($id, "ResetApiCache", true);'],
@@ -850,8 +856,10 @@ class Reolink extends IPSModuleStrict
                         [
                             'type'    => 'CheckBox',
                             'name'    => 'ShowSnapshots',
-                            'caption' => 'Schnappschüsse anzeigen'
+                            'caption' => 'Schnappschüsse anzeigen',
+                            'onChange' => 'IPS_RequestAction($id, "PreviewSnapshots", $ShowSnapshots);'
                         ],
+                        $this->snapshotOptions(),
                         [
                             'type'    => 'CheckBox',
                             'name'    => 'ShowArchives',
@@ -1766,7 +1774,6 @@ class Reolink extends IPSModuleStrict
             $motion = $alarm(['alarm_state'=>$read('GetMdState')['state'] ?? null]);
             if ($motion !== null) $sources[] = 'GetMdState';
         }
-        if ($motion !== null) $this->updateDetectionState('motion', $motion, 'POLLING');
         if ($visitor !== null && $this->visitorEnabled()) {
             $switch = @$this->GetIDForIdent('Push_Besucher');
             if (!$switch || GetValue($switch)) $this->updateDetectionState('visitor', $visitor, 'POLLING');
@@ -1784,6 +1791,7 @@ class Reolink extends IPSModuleStrict
         if ($this->eventMode() === 'poll') $this->confirmReceipt("Polling bestätigt. $cmd empfangen.");
         $this->debugState('POLLING', 'health', $this->debugChannel() . " – $cmd empfangen");
         foreach ($ai as $type => $state) $this->updateDetectionState($type, $state, 'POLLING');
+        if ($motion !== null) $this->updateDetectionState('motion', $motion, 'POLLING');
     }
 
     private function updateDetectionState(string $type, int $state, string $source, ?int &$snapshots = null): void
@@ -1815,7 +1823,7 @@ class Reolink extends IPSModuleStrict
             }
             $this->SetTimerInterval($timerName, 0);
             if ($currentValue !== $newValue) $this->SetValue($ident, $newValue);
-            if ($snapshots !== null && $newValue && $old !== '1' && $this->ReadPropertyBoolean('ShowSnapshots')) {
+            if ($snapshots !== null && $newValue && $old !== '1' && $this->snapshotEnabled($ident)) {
                 $snapshots |= self::PUSH_IMAGES[$ident];
             }
             return;
@@ -1829,7 +1837,7 @@ class Reolink extends IPSModuleStrict
             return;
         }
         if ($currentValue !== $newValue) $this->SetValue($ident, $newValue);
-        if ($newValue && !$currentValue && $this->ReadPropertyBoolean("ShowSnapshots")) {
+        if ($newValue && !$currentValue && $this->snapshotEnabled($ident)) {
             $this->CreateSnapshotAtPosition($ident, IPS_GetObject($variableID)['ObjectPosition'] + 1);
         }
     }
