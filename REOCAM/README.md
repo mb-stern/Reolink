@@ -125,7 +125,7 @@ Bei neuen Instanzen sind alle Einträge unter **API-Funktionen** ausgeschaltet. 
 
 Neue Objekte erhalten feste Positionen. Gerätestatus und Stream stehen im Bereich 10–19, Bewegungserkennung und Bilder bei 20–49, Kamerafunktionen bei 200–299, NVR-Schalter bei 300–399 und die API-Diagnose bei 400–408. Vorhandene Positionen bleiben erhalten.
 
-Das Modul legt die zusätzlichen Gerätevariablen nach einer verwertbaren Leseantwort an. Eine fehlende Antwort wird nach fünf Minuten erneut geprüft. Schreibbefehle werden zurückgelesen. Die Verfügbarkeit hängt von Gerät, Firmware und Benutzerrechten ab.
+Beim Übernehmen legt das Modul die ausgewählten API-Variablen sofort an und entfernt abgewählte Variablen. Auch bei einer nicht erreichbaren Kamera ist die Auswahl damit sofort sichtbar. Die zusätzlichen Gerätefunktionen werden erst nach einer gültigen Antwort bedienbar. Eine fehlende Antwort wird nach fünf Minuten erneut geprüft. Schreibbefehle werden zurückgelesen. Die Verfügbarkeit hängt von Gerät, Firmware und Benutzerrechten ab.
 
 | Funktion | Bedeutung |
 |---|---|

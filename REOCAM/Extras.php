@@ -275,6 +275,33 @@ trait ReolinkExtras
         }
     }
 
+    private function registerExtraVariable(string $key, array $modes = []): void
+    {
+        $type = self::EXTRA[$key][4];
+        $host = in_array($key, ['Storage','Wifi','PushConfig'], true);
+        $name = self::OPTIONS[$key][0];
+        if ($host && $this->ReadPropertyBoolean('ExperimentalNvr')) $name = 'NVR · ' . $name;
+        if ($key === 'Wifi') $name .= ' · Signalwert';
+        if ($key === 'ChannelInfo') $name .= ' · Gerätedaten';
+        if ($type === 'bool') $this->RegisterVariableBoolean($key,$name,'~Switch',self::EXTRA_POSITIONS[$key]);
+        elseif ($type === 'text') $this->RegisterVariableString($key,$name,'',self::EXTRA_POSITIONS[$key]);
+        else {
+            $profile = $type === 'percent' ? '~Intensity.100' : '';
+            if (isset(self::ENUMS[$type])) {
+                $profile = 'REOCAM.' . $key;
+                if ($modes) $profile .= '.' . implode('', $modes);
+                if (!IPS_VariableProfileExists($profile)) {
+                    IPS_CreateVariableProfile($profile,1);
+                    foreach (array_values(self::ENUMS[$type]) as $i=>$label) {
+                        if ($modes && !in_array($i,$modes,true)) continue;
+                        IPS_SetVariableProfileAssociation($profile,$i,$label,'',-1);
+                    }
+                }
+            }
+            $this->RegisterVariableInteger($key,$name,$profile,self::EXTRA_POSITIONS[$key]);
+        }
+    }
+
     private function configureExtras(array $disabled): void
     {
         $this->SetBuffer('ApiRoundStart','');
@@ -284,24 +311,36 @@ trait ReolinkExtras
         $this->SetBuffer('EventsRetry','0');
         $this->SetBuffer('ChannelDetails','');
         foreach (self::EXTRA as $key=>$def) {
-            if (isset($disabled[$key])) $this->UnregisterVariableIfExists($key);
+            if ($this->selected($key)) {
+                // Existing variables keep their value and confirmed action across unrelated changes.
+                if (!@$this->GetIDForIdent($key)) {
+                    $this->registerExtraVariable($key);
+                    if ($def[3] !== null) $this->DisableAction($key);
+                }
+            } elseif (isset($disabled[$key])) {
+                $this->UnregisterVariableIfExists($key);
+            }
         }
         if ($this->selected('LocalVideo')) {
             $this->RegisterVariableString('LocalVideo','Video aufzeichnen','~HTMLBox',252);
-            $key = $this->ReadAttributeString('VideoReadKey');
-            if ($key === '') {
-                $key = bin2hex(random_bytes(32));
-                $this->WriteAttributeString('VideoReadKey', $key);
-            }
-            $this->SetValueIfChanged('LocalVideo', strtr(file_get_contents(__DIR__ . '/LocalVideo.html'), [
-                '__MEDIA_ID__' => (string)(int)$this->GetIDForIdent('StreamURL'),
-                '__INSTANCE_ID__' => (string)(int)$this->InstanceID,
-                '__VIDEO_KEY__' => $key
-            ]));
         } elseif (isset($disabled['LocalVideo'])) {
             $this->WriteAttributeString('VideoReadKey', '');
             $this->UnregisterVariableIfExists('LocalVideo');
         }
+    }
+
+    private function prepareLocalVideo(): void
+    {
+        $key = $this->ReadAttributeString('VideoReadKey');
+        if ($key === '') {
+            $key = bin2hex(random_bytes(32));
+            $this->WriteAttributeString('VideoReadKey', $key);
+        }
+        $this->SetValueIfChanged('LocalVideo', strtr(file_get_contents(__DIR__ . '/LocalVideo.html'), [
+            '__MEDIA_ID__' => (string)(int)$this->GetIDForIdent('StreamURL'),
+            '__INSTANCE_ID__' => (string)(int)$this->InstanceID,
+            '__VIDEO_KEY__' => $key
+        ]));
     }
 
     private function allowVideoFrame(string $method, string $provided): bool
@@ -437,29 +476,9 @@ trait ReolinkExtras
             $this->SetBuffer('ChannelDetails',json_encode(['channel'=>$this->channel(),'ip'=>$this->ReadPropertyString('CameraIP'),
                 'model'=>is_string($node['typeInfo'] ?? null) ? trim(strip_tags($node['typeInfo'])) : '']));
         }
-        $name = self::OPTIONS[$key][0];
-        if ($host && $this->ReadPropertyBoolean('ExperimentalNvr')) $name = 'NVR · ' . $name;
-        if ($key === 'Wifi') $name .= ' · Signalwert';
-        if ($key === 'ChannelInfo') $name .= ' · Gerätedaten';
-        if (!@$this->GetIDForIdent($key) || $key === 'LedProgram') {
-            if ($type === 'bool') $this->RegisterVariableBoolean($key,$name,'~Switch',self::EXTRA_POSITIONS[$key]);
-            elseif ($type === 'text') $this->RegisterVariableString($key,$name,'',self::EXTRA_POSITIONS[$key]);
-            else {
-                $profile = $type === 'percent' ? '~Intensity.100' : '';
-                if (isset(self::ENUMS[$type])) {
-                    $profile = 'REOCAM.' . $key;
-                    if ($modes) $profile .= '.' . implode('', $modes);
-                    if (!IPS_VariableProfileExists($profile)) {
-                        IPS_CreateVariableProfile($profile,1);
-                        foreach (array_values(self::ENUMS[$type]) as $i=>$label) {
-                            if ($modes && !in_array($i,$modes,true)) continue;
-                            IPS_SetVariableProfileAssociation($profile,$i,$label,'',-1);
-                        }
-                    }
-                }
-                $this->RegisterVariableInteger($key,$name,$profile,self::EXTRA_POSITIONS[$key]);
-            }
-        }
+        // A response from an earlier selection must never recreate a removed variable.
+        if (!$this->selected($key) || !@$this->GetIDForIdent($key)) return null;
+        if ($key === 'LedProgram') $this->registerExtraVariable($key, $modes);
         if ($write !== null) {
             $canWrite = $key !== 'Guard' || ($node['bexistPos'] ?? 0) == 1;
             $enabled = IPS_GetVariable($this->GetIDForIdent($key))['VariableAction'] === $this->InstanceID;

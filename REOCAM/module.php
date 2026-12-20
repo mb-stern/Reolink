@@ -461,7 +461,23 @@ class Reolink extends IPSModuleStrict
         $this->stopFeatureCheck();
 
         $enabled = $this->ReadPropertyBoolean("InstanceStatus");
+        $options = $this->managedOptions();
+        $disabled = $this->disabledOptions($options);
+        // Create the selected objects before any network access, even with no camera response.
+        $syncApi = $enabled || json_decode($this->ReadPropertyString('ApiSelection'), true)
+            || array_intersect_key($disabled, self::OPTIONS);
+        if ($syncApi) {
+            $this->CreateOrUpdateApiVariablesUnified($disabled);
+            $this->configureExtras($disabled);
+        }
         if (!$enabled) {
+            $this->configureDiagnosticVariables($options['ApiDiagnostics']);
+            if ($syncApi) {
+                // Leave motion and media changes pending until activation.
+                $previous = json_decode($this->ReadAttributeString('ManagedOptions'), true);
+                $saved = array_intersect_key($options, self::OPTIONS + ['ApiDiagnostics'=>true]);
+                $this->WriteAttributeString('ManagedOptions', json_encode($saved + (is_array($previous) ? $previous : [])));
+            }
             $this->ApplyMotionLighting();
             $this->SetValueIfChanged('ApiOnline', false);
             $this->SetStatus(104);
@@ -479,13 +495,12 @@ class Reolink extends IPSModuleStrict
 
         $this->SetStatus(102);
 
-        $options = $this->managedOptions();
-        $disabled = $this->disabledOptions($options);
         $this->checkTransport();
         $this->configureRuntime();
         $this->scheduleFeatureCheck();
 
         $this->CreateOrUpdateStream("StreamURL", "Kamera Stream");
+        if ($options['LocalVideo']) $this->prepareLocalVideo();
         if ($options['ShowMoveVariables']) { $this->CreateMoveVariables(); } elseif (isset($disabled['ShowMoveVariables'])) { $this->RemoveMoveVariables(); }
         $this->ApplyMotionLighting();
         if (isset($disabled['ShowSnapshots'])) { $this->RemoveSnapshots(); }
@@ -498,8 +513,6 @@ class Reolink extends IPSModuleStrict
             $this->SetTimerInterval('RebootCheck', 60000);
         }
 
-        $this->CreateOrUpdateApiVariablesUnified($disabled);
-        $this->configureExtras($disabled);
         $this->WriteAttributeString('ManagedOptions', json_encode($options));
 
         $this->SetTimerInterval("ApiRequestTimer", 5000);
@@ -2003,7 +2016,7 @@ class Reolink extends IPSModuleStrict
         }
 
         // -------- Kamera online --------
-        if (!@$this->GetIDForIdent('KameraOnline')) {
+        if ($this->ReadPropertyBoolean('InstanceStatus') && !@$this->GetIDForIdent('KameraOnline')) {
             $this->RegisterVariableBoolean('KameraOnline', 'Kamera online', '~Alert.Reversed', 11);
             $this->SetValue('KameraOnline', false);
         }

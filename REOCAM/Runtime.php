@@ -193,23 +193,8 @@ trait ReolinkRuntime
         return $channel;
     }
 
-    private function configureRuntime(): void
+    private function configureDiagnosticVariables(bool $diagnostics): void
     {
-        // Re-evaluate all old fallback decisions once, even on development
-        // installations that already have a recent connection hash.
-        if ($this->ReadAttributeString('ManagedOptions') === '{}') {
-            $this->WriteAttributeString('ApiVersionCache', '{}');
-            $this->WriteAttributeInteger('LastFeatureCheck', 0);
-        }
-        if ($this->ReadAttributeString('PtzKey') === '') {
-            $this->WriteAttributeString('PtzKey', bin2hex(random_bytes(32)));
-        }
-        $hash = hash_hmac('sha256', serialize([
-            $this->ReadPropertyString('CameraIP'), $this->ReadPropertyString('Username'),
-            $this->ReadPropertyString('Password'), $this->ReadPropertyBoolean('ExperimentalNvr'), $this->channel(),
-            $this->UsesHttps(), $this->ReadPropertyBoolean('VerifyTLS')
-        ]), $this->ReadAttributeString('PtzKey'));
-        $diagnostics = $this->ReadPropertyBoolean('ApiDiagnostics');
         if ($diagnostics) {
             $this->RegisterVariableBoolean('ApiOnline', 'Kamera-API erreichbar', '~Alert.Reversed', 400);
             $this->RegisterVariableInteger('ApiLastSuccess', 'Letzter API-Erfolg', '~UnixTimestamp', 401);
@@ -229,6 +214,26 @@ trait ReolinkRuntime
             }
             $this->WriteAttributeString('ApiMinuteCounts', '{}');
         }
+    }
+
+    private function configureRuntime(): void
+    {
+        // Re-evaluate all old fallback decisions once, even on development
+        // installations that already have a recent connection hash.
+        if ($this->ReadAttributeString('ManagedOptions') === '{}') {
+            $this->WriteAttributeString('ApiVersionCache', '{}');
+            $this->WriteAttributeInteger('LastFeatureCheck', 0);
+        }
+        if ($this->ReadAttributeString('PtzKey') === '') {
+            $this->WriteAttributeString('PtzKey', bin2hex(random_bytes(32)));
+        }
+        $hash = hash_hmac('sha256', serialize([
+            $this->ReadPropertyString('CameraIP'), $this->ReadPropertyString('Username'),
+            $this->ReadPropertyString('Password'), $this->ReadPropertyBoolean('ExperimentalNvr'), $this->channel(),
+            $this->UsesHttps(), $this->ReadPropertyBoolean('VerifyTLS')
+        ]), $this->ReadAttributeString('PtzKey'));
+        $diagnostics = $this->ReadPropertyBoolean('ApiDiagnostics');
+        $this->configureDiagnosticVariables($diagnostics);
         if ($this->ReadAttributeString('ConnectionHash') !== $hash) {
             $this->WriteAttributeString('ApiMinuteCounts', '{}');
             $this->WriteAttributeInteger('ApiConnectionFailures', 0);

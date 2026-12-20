@@ -1,9 +1,21 @@
 <?php
 // Simulate an empty object tree rather than the existing installation in check.php.
 $savedValues4 = $values;
+// The very first failed login must already see the newly selected variables.
+$offlineCamera = clone $upgrade;
+$offlineCamera->a['ApiToken'] = '';
+$offlineCamera->a['ApiTokenExpiresAt'] = 0;
+$offlineCamera->p['ApiSelection'] = '[{"option":"Volume","active":true},{"option":"Storage","active":true}]';
+$duringRequest = static function () use ($offlineCamera) {
+    assert(isset($offlineCamera->registered['Volume'], $offlineCamera->registered['Storage']));
+};
+$queue = ['invalid response'];
+$offlineCamera->ApplyChanges();
+assert(!$queue && !isset($duringRequest) && isset($offlineCamera->registered['Volume'], $offlineCamera->registered['Storage']));
 foreach (['manual', 'discovery', 'nvr'] as $origin) {
     $fresh = new class extends Reolink {
         public function GetIDForIdent($ident) { return isset($this->registered[$ident]) ? $ident : false; }
+        public function SetStatus($status) { assert($status === ($this->p['InstanceStatus'] ? 102 : 104)); }
         public function UnregisterVariable($ident) { unset($this->registered[$ident]); }
         public function SetValue($ident, $value) {
             assert(isset($this->registered[$ident]), $ident);
@@ -69,6 +81,30 @@ foreach (['manual', 'discovery', 'nvr'] as $origin) {
     $runFresh('configureRuntime');
     assert(!array_intersect_key($fresh->registered,array_flip(['ApiOnline','ApiLastError','ApiErrors60m'])));
     assert($runFresh('buildApiPollingQueue') === ['FTP']);
+
+    // Apply the entire table with no live connection, then deselect everything.
+    $fresh->p['InstanceStatus'] = false;
+    $rows = array_column($runFresh('selectionForm')['values'],'option');
+    $before = count($calls);
+    $fresh->p['ApiSelection'] = json_encode(array_map(static fn($key)=>['option'=>$key,'active'=>true],$rows));
+    $fresh->p['ApiDiagnostics'] = true;
+    $fresh->ApplyChanges();
+    $expected = ['IRLights','WhiteLed','FTPEnabled','PTZ_HTML','FirmwareDownloadUrl','LocalVideo','ApiOnline',
+        'LedProgram','PushConfig','ManualRec','Volume','RecordAudio','DayNight','PowerLed','Storage','Wifi','Battery','Guard'];
+    if ($origin === 'nvr') $expected[] = 'ChannelInfo';
+    foreach ($expected as $ident) assert(isset($fresh->registered[$ident]), $ident);
+    assert(!IPS_GetVariable('Volume')['VariableAction']);
+    $fresh->SetValue('Volume', 47);
+    $fresh->EnableAction('Volume');
+    $fresh->p['ApiSelection'] = json_encode(array_map(static fn($key)=>['option'=>$key,'active'=>$key!=='Battery'],$rows));
+    $fresh->ApplyChanges();
+    assert(!isset($fresh->registered['Battery']) && isset($fresh->registered['Volume']));
+    assert(GetValue('Volume')===47 && IPS_GetVariable('Volume')['VariableAction']===$fresh->InstanceID);
+    $fresh->p['ApiSelection'] = json_encode(array_map(static fn($key)=>['option'=>$key,'active'=>false],$rows));
+    $fresh->p['ApiDiagnostics'] = false;
+    $fresh->ApplyChanges();
+    foreach ($expected as $ident) assert(!isset($fresh->registered[$ident]), $ident);
+    assert(count($calls) === $before);
 }
 $values = $savedValues4;
 // Verify static and dynamic positions, including the reserved snapshot/archive slots.
@@ -133,6 +169,7 @@ assert(isset($invoke4('disabledOptions',$invoke4('managedOptions'))['EnableApiFT
 foreach (['Video am Visu-PC', 'Eingang aufnehmen', 'Video aufzeichnen'] as $existingName) {
     $videoName = $existingName;
     $invoke4('configureExtras',[]);
+    $invoke4('prepareLocalVideo');
     assert($v4->registered['LocalVideo'][1] === 'Video aufzeichnen');
     assert(IPS_GetName('LocalVideo') === $existingName);
 }
