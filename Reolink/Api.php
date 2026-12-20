@@ -72,7 +72,13 @@ trait ReolinkApi
         unset($cache['blocked']);
         $this->WriteAttributeString('ReadSupport',json_encode($cache));
         $this->clearApiChecks();
+        $this->WriteAttributeInteger('DevInfoLastRefresh', 0);
         $this->dbg('API','Cache manuell gelöscht');
+    }
+
+    private function storeFeatureResult(string $key, string $value): void
+    {
+        if ($this->ReadAttributeString($key) !== $value) $this->WriteAttributeString($key, $value);
     }
 
     private function clearApiChecks(): void
@@ -81,9 +87,9 @@ trait ReolinkApi
         $this->WriteAttributeInteger('LastFeatureCheck', 0);
         $this->WriteAttributeString('ApiVersionCache', '{}');
         $this->WriteAttributeString('ApiCache', '{}');
-        $this->SetBuffer('FeatureErrors','{}');
-        foreach (['PushCfgRetry','PushCfgSource','LedReadOnly'] as $buffer) $this->SetBuffer($buffer,'');
-        $this->SetBuffer('ExtraSeen','{}');
+        $this->storeFeatureResult('FeatureErrors','{}');
+        foreach (['PushCfgRetry','PushCfgSource','LedReadOnly'] as $key) $this->storeFeatureResult($key,'');
+        $this->storeFeatureResult('ExtraSeen','{}');
         $this->WriteAttributeString('AbilityCache', '');
         $this->SetBuffer('EventsRetry','0');
         $this->resetPollSchedule();
@@ -184,16 +190,43 @@ trait ReolinkApi
     {
         if ($this->ReadAttributeInteger('FeatureCursor') > 0) return 'API-Funktionen werden im Hintergrund geprüft …';
         if (!$this->isActive()) return 'Prüfung pausiert. Instanz ist inaktiv.';
+        if ($this->GetBuffer('InitialReads') || in_array(0, json_decode($this->GetBuffer('PollDue'), true) ?: [], true)) {
+            return 'Aktivierte API-Funktionen werden geprüft …';
+        }
         $last = $this->ReadAttributeInteger('LastFeatureCheck');
         if ($last === 0) return 'Prüfung startet nach der Verbindung mit der Kamera.';
         return 'Letzter Prüflauf um ' . date('H:i:s', $last) . '.';
     }
 
+    private function featureCells(array $rows): array
+    {
+        // Explicit allowlist: never send the editable checkbox, row or list back to the form.
+        $columns = array_flip(['status','version','readCmd','writeCmd','interval']);
+        return array_map(static fn($row) => array_intersect_key($row, $columns), $rows);
+    }
+
     private function refreshFeatureTable(): void
     {
-        // Replacing values here would discard pending checkbox edits in every open form.
-        $hint = $this->ReadAttributeInteger('FeatureCursor') ? '' : ' Aktuelle Ergebnisse per Zeilenklick oder beim erneuten Öffnen.';
-        $this->UpdateFormField('FeatureProgress', 'caption', $this->featureProgress() . $hint);
+        $progress = $this->featureProgress();
+        if ($progress !== $this->GetBuffer('FeatureProgressText')) {
+            $this->UpdateFormField('FeatureProgress', 'caption', $progress);
+            $this->SetBuffer('FeatureProgressText', $progress);
+        }
+        $before = json_decode($this->GetBuffer('FeatureCells'), true);
+        if (!$before) return;
+        $cells = $this->featureCells($this->selectionRows());
+        // A change from direct camera to NVR changes row indices. Wait for the rebuilt form.
+        if (array_keys($cells) !== array_keys($before) || $cells === $before) return;
+        $index = 0;
+        foreach ($cells as $key => $row) {
+            foreach ($row as $column => $value) {
+                if ($value !== ($before[$key][$column] ?? null)) {
+                    $this->UpdateFormField('ApiSelection', "values.$index.$column", $value);
+                }
+            }
+            ++$index;
+        }
+        $this->SetBuffer('FeatureCells', json_encode($cells));
     }
 
     // One missing feature per tick. Share the regular API lock, but never wait for it.
@@ -412,8 +445,15 @@ trait ReolinkApi
         };
     }
 
+    private function beginFeatureSweep(): void
+    {
+        // Use normal batched reads and the existing load budget, once per connection.
+        $this->SetBuffer('InitialReads', '1');
+    }
+
     private function resetPollSchedule(): void
     {
+        $this->beginFeatureSweep();
         $this->SetBuffer('PollDue', '{}');
         $this->SetBuffer('PollLoad', '{}');
     }
@@ -503,11 +543,18 @@ trait ReolinkApi
         $load = json_decode($this->GetBuffer('PollLoad'), true) ?: [];
         if (($load['next'] ?? 0) > $now || $this->pushHasPriority()) return;
         $tasks = $this->buildApiPollingQueue();
+        if ($this->GetBuffer('InitialReads') === '1') {
+            $this->SetBuffer('InitialReads', '');
+            $this->SetBuffer('PollDue', json_encode(array_fill_keys($tasks, 0)));
+        }
         $due = json_decode($this->GetBuffer('PollDue'), true) ?: [];
         $due = array_intersect_key($due, array_flip($tasks)) + array_fill_keys($tasks, $now);
         $budget = [4,2,1][$load['level'] ?? 0];
         $groups = $this->scheduledGroups($tasks, $due, $now, $budget);
-        if (!$groups) return;
+        if (!$groups) {
+            if (!$tasks) $this->SetBuffer('PollDue', '{}');
+            return;
+        }
         $started = microtime(true);
         $this->pollSample = ['requests'=>0, 'peak'=>0, 'failed'=>false, 'budget'=>$budget];
         try {
@@ -594,6 +641,8 @@ trait ReolinkApi
             }
 
             $this->pollScheduled(time());
+            $this->checkTimerGeneration();
+            $this->refreshFeatureTable();
 
         } finally {
             if (function_exists('IPS_SemaphoreLeave')) {
@@ -990,7 +1039,7 @@ trait ReolinkApi
 
     private function rememberReadErrors(array $requests, array $answers, bool $batch, bool $ok): void
     {
-        $errors = json_decode($this->GetBuffer('FeatureErrors'),true) ?: [];
+        $errors = json_decode($this->ReadAttributeString('FeatureErrors'),true) ?: [];
         $before = $errors;
         $byCommand = $batch ? array_column($answers,null,'cmd') : [];
         foreach ($requests as $index=>$request) {
@@ -1006,10 +1055,10 @@ trait ReolinkApi
             $errors[$cmd] = $this->explicitUnsupported($answer) ? 'Nicht unterstützt' : 'Abfrage fehlgeschlagen';
             if ($cmd === 'GetPushCfg' && !$this->ReadPropertyBoolean('ExperimentalNvr')
                 && ($errors[$cmd] === 'Nicht unterstützt' || ($answer['error']['rspCode'] ?? null) === -9)) {
-                $this->SetBuffer('PushCfgRetry',(string)(time()+300));
+                $this->storeFeatureResult('PushCfgRetry',(string)(time()+300));
             }
         }
-        if ($before !== $errors) $this->SetBuffer('FeatureErrors',json_encode($errors));
+        if ($before !== $errors) $this->storeFeatureResult('FeatureErrors',json_encode($errors));
     }
 
     // Nur erfolgreiche Leseantworten speichern. Keine zusätzlichen Kameraabrufe beim Öffnen des Formulars.

@@ -326,6 +326,9 @@ class Reolink extends IPSModuleStrict
         $this->RegisterAttributeInteger("ExecLastTs", 0);
         $this->RegisterAttributeString('ApiVersionCache', '{}');
         $this->RegisterAttributeString('ApiCache', '{}');
+        foreach (['ExtraSeen','FeatureErrors','PushCfgSource','PushCfgRetry','LedReadOnly'] as $key) {
+            $this->RegisterAttributeString($key, '');
+        }
         $this->RegisterAttributeString('ReadSupport', '{}');
         $this->RegisterAttributeInteger('FeatureCursor', 0);
         $this->RegisterAttributeInteger('LastFeatureCheck', 0);
@@ -812,7 +815,7 @@ class Reolink extends IPSModuleStrict
                         ['type'=>'CheckBox','name'=>'ApiTechnical','caption'=>'Technische Details anzeigen','value'=>false,
                             'onChange'=>'IPS_RequestAction($id, "ApiTechnical", $ApiTechnical);'],
                         $this->selectionForm(),
-                        ['type'=>'Label','name'=>'ApiDetails','caption'=>'Für den aktuellen Prüfstatus auf den Funktionsnamen klicken.'],
+                        ['type'=>'Label','name'=>'ApiDetails','caption'=>'Für weitere Informationen auf den Funktionsnamen klicken.'],
                         ['type'=>'ExpansionPanel','caption'=>'API-Prüfung und Einstellungen','items'=>[
                             ['type'=>'Button','caption'=>'API-Cache zurücksetzen und neu prüfen',
                                 'onClick'=>'IPS_RequestAction($id, "ResetApiCache", true);'],

@@ -262,6 +262,66 @@ $ledAnswers = [
     $node4('IrLights',['state'=>'Auto']) + ['cmd'=>'GetIrLights']
 ];
 $now4 = time();
+// Live first pass for slow tasks, including a saved selection and an unsaved checkbox edit.
+$live = clone $scheduled;
+$liveCall = static fn($method,...$args) => (new ReflectionMethod($live,$method))->invoke($live,...$args);
+$liveKeys = ['DayNight','Storage','Wifi','Guard'];
+$live->p['BatchSize'] = 5;
+$live->p['ApiSelection'] = json_encode(array_map(static fn($key)=>['option'=>$key,'active'=>in_array($key,$liveKeys,true)],$all));
+$live->fields = [];
+$live->p['ApiDiagnostics']=true;
+$liveCall('configureRuntime');
+$liveCall('clearApiChecks');
+$live->a['ApiToken']='SECRET';
+$live->a['ApiTokenExpiresAt']=time()+600;
+$live->SetBuffer('InitialReads','');
+$live->SetBuffer('PollDue',json_encode(array_fill_keys($liveKeys,$now4+600)));
+$formRows = $liveCall('selectionForm')['values'];
+$liveIndices = array_flip(array_column($formRows,'option'));
+$formRows[$liveIndices['Wifi']]['active'] = false;
+$liveCall('beginFeatureSweep');
+$liveAnswers = [[
+    ['cmd'=>'GetHddInfo','code'=>0,'value'=>['HddInfo'=>[['capacity'=>1000,'size'=>250,'mount'=>1]]]],
+    $node4('PtzGuard',['benable'=>0,'bexistPos'=>1])+['cmd'=>'GetPtzGuard'],
+    ['cmd'=>'GetWifiSignal','code'=>0,'value'=>['wifiSignal'=>3]],
+    $node4('Isp',['dayNight'=>'Auto'])+['cmd'=>'GetIsp']
+]];
+$queue = $liveAnswers;
+$liveCall('pollScheduled',$now4);
+$liveCall('refreshFeatureTable');
+assert(!$queue && count(end($calls))===4);
+foreach ($live->fields['ApiSelection'] as $path=>$value) {
+    assert(preg_match('/^values\\.(\\d+)\\.(status|version|readCmd|writeCmd|interval)$/D',$path,$match)===1);
+    $formRows[$match[1]][$match[2]]=$value;
+}
+foreach ($liveKeys as $key) assert($formRows[$liveIndices[$key]]['status']==='Bestätigt',$key);
+assert(!$formRows[$liveIndices['Wifi']]['active'] && $liveCall('selected','Wifi'));
+$live->fields=[];
+$liveCall('refreshFeatureTable');
+assert(!isset($live->fields['ApiSelection']));
+$live->buffers=[];
+foreach ($liveKeys as $key) assert($liveCall('selectionRows')[$key]['status']==='Bestätigt');
+$live->a['ApiConnectionFailures']=3;
+$liveCall('updateApiDiagnostics',true,true);
+assert($live->GetBuffer('InitialReads')==='1');
+$live->SetBuffer('PollDue',json_encode(array_fill_keys($liveKeys,$now4+600)));
+$live->SetBuffer('PushQueue',"pending\n");
+$liveCall('pollScheduled',$now4+5);
+assert($live->GetBuffer('InitialReads')==='1');
+$live->SetBuffer('PushQueue','');
+$live->a['BatchRetry']=0;
+$live->a['ApiToken']='SECRET';
+$live->a['ApiTokenExpiresAt']=time()+600;
+$queue = $liveAnswers;
+$liveCall('pollScheduled',$now4+5);
+assert(!$queue && !$live->GetBuffer('InitialReads'));
+$afterSweep=json_decode($live->GetBuffer('PollDue'),true);
+foreach (['Storage'=>600,'Wifi'=>120,'DayNight'=>30,'Guard'=>30] as $key=>$seconds)
+    assert($afterSweep[$key]===$now4+5+$seconds);
+$liveCall('pollScheduled',$now4+10);
+$live->p['Channel']=3;
+$liveCall('configureRuntime');
+assert($liveCall('selectionRows')['Storage']['status']==='Noch nicht geprüft');
 $before4 = count($calls);
 $queue = [$ledAnswers,$node4('AudioCfg',['volume'=>34])];
 $poll('pollScheduled',$now4);
@@ -354,7 +414,7 @@ assert(substr_count(implode("\n",$scheduled->debug),'V20-Rückfall erfolgreich')
 $queue=[['cmd'=>'GetPushV20','code'=>0,'value'=>['Push'=>['enable'=>0]]]];
 $poll('pollGroup',['Push']);
 assert(substr_count(implode("\n",$scheduled->debug),'V20-Rückfall erfolgreich')===1);
-$scheduled->SetBuffer('PushCfgRetry','');
+$scheduled->WriteAttributeString('PushCfgRetry','');
 $queue=[['code'=>0,'value'=>['PushCfg'=>['enable'=>false]]]];
 $poll('pollGroup',['PushConfig']);
 assert($values['PushConfig']===false && $poll('selectionRows')['PushConfig']['readCmd']==='GetPushCfg');

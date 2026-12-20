@@ -301,6 +301,7 @@ trait ReolinkRuntime
             if ($success !== null || $reachable) {
                 $previous = $this->ReadAttributeInteger('ApiConnectionFailures');
                 $failures = $reachable ? 0 : min(3, $previous + 1);
+                if ($previous >= 3 && $reachable) $this->beginFeatureSweep();
                 if ($previous !== $failures) $this->WriteAttributeInteger('ApiConnectionFailures', $failures);
                 if ($success) $this->SetBuffer('LastApiSuccess', (string)$now);
                 if ($reachable) $this->SetValueIfChanged('KameraOnline', true);
@@ -401,7 +402,7 @@ trait ReolinkRuntime
         if ($batch && array_diff_key($tasks, $byCommand)) {
             $this->WriteAttributeInteger('BatchRetry', time() + 600);
         }
-        $seen = json_decode($this->GetBuffer('ExtraSeen'),true) ?: [];
+        $seen = json_decode($this->ReadAttributeString('ExtraSeen'),true) ?: [];
         foreach ($tasks as $cmd => $task) {
             $answer = $batch ? ($byCommand[$cmd] ?? null) : ($answers[0] ?? null);
             if (!$answer && $batch) continue; // Missing replies stay due for a single read.
@@ -426,7 +427,7 @@ trait ReolinkRuntime
             }
             $result[$task] = $node !== null && $this->apiUpdateMappedFeature($domain, $task, $node);
         }
-        $this->SetBuffer('ExtraSeen', json_encode($seen));
+        $this->storeFeatureResult('ExtraSeen', json_encode($seen));
         return $result;
     }
 }

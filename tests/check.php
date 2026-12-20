@@ -656,9 +656,9 @@ foreach ([['not supported','Nicht unterstützt'],['login failed','Abfrage fehlge
     assert($call('selectionRows')['Battery']['status']===$expected);
     $r->RequestAction('ApiHelp','Battery');
     assert(str_contains($r->fields['ApiDetails']['caption'],$expected));
-    assert(!str_contains($r->GetBuffer('FeatureErrors'),'login failed'));
+    assert(!str_contains($r->ReadAttributeString('FeatureErrors'),'login failed'));
 }
-$r->SetBuffer('ExtraSeen',json_encode(['Battery'=>true]));
+$r->WriteAttributeString('ExtraSeen',json_encode(['Battery'=>true]));
 $call('rememberReadErrors',[['cmd'=>'GetBatteryInfo']],[['code'=>0,'value'=>['Battery'=>['batteryPercent'=>90]]]],false,true);
 assert($call('selectionRows')['Battery']['status']==='Bestätigt');
 $r->p['InstanceStatus'] = false;

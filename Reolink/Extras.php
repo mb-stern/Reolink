@@ -99,6 +99,7 @@ trait ReolinkExtras
     private function selectionForm(): array
     {
         $rows = $this->selectionRows();
+        $this->SetBuffer('FeatureCells', json_encode($this->featureCells($rows)));
         foreach ($rows as $key=>$_) unset($rows[$key]['details']);
         return ['type'=>'List','name'=>'ApiSelection','rowCount'=>10,'add'=>false,'delete'=>false,
             'loadValuesFromConfiguration'=>false,
@@ -109,8 +110,8 @@ trait ReolinkExtras
     {
         $ability = $this->apiGetAbilityCached(true);
         $seen = json_decode($this->ReadAttributeString('ApiCache'), true) ?: [];
-        $extra = json_decode($this->GetBuffer('ExtraSeen'), true) ?: [];
-        $errors = json_decode($this->GetBuffer('FeatureErrors'), true) ?: [];
+        $extra = json_decode($this->ReadAttributeString('ExtraSeen'), true) ?: [];
+        $errors = json_decode($this->ReadAttributeString('FeatureErrors'), true) ?: [];
         $nvr = $this->ReadPropertyBoolean('ExperimentalNvr');
         $parts = [];
         foreach ($this->featureDefinitions() as $domain=>$def) {
@@ -139,14 +140,14 @@ trait ReolinkExtras
         }
         foreach (self::EXTRA as $key=>[$cmd,,,$write]) {
             $variant = 'Standard';
-            if ($key === 'PushConfig' && $this->usePushFallback() && $this->GetBuffer('PushCfgSource') !== '') {
+            if ($key === 'PushConfig' && $this->usePushFallback() && $this->ReadAttributeString('PushCfgSource') !== '') {
                 $cmd = 'GetPushV20';
                 $variant = 'V20 (Ersatz)';
-                $extra[$key] = $this->GetBuffer('PushCfgSource') === 'GetPushV20';
+                $extra[$key] = $this->ReadAttributeString('PushCfgSource') === 'GetPushV20';
             }
             $status = $errors[$cmd] ?? (isset($extra[$key])
                 ? ($extra[$key] ? 'Bestätigt' : 'Daten fehlen') : 'Noch nicht geprüft');
-            if ($key === 'LedProgram' && $status === 'Bestätigt' && $this->GetBuffer('LedReadOnly') === '1') {
+            if ($key === 'LedProgram' && $status === 'Bestätigt' && $this->ReadAttributeString('LedReadOnly') === '1') {
                 $status = 'Nur lesbar';
                 $write = null;
             }
@@ -524,7 +525,7 @@ trait ReolinkExtras
     private function usePushFallback(): bool
     {
         return !$this->ReadPropertyBoolean('ExperimentalNvr')
-            && ($this->commandBlocked('GetPushCfg') || (int)$this->GetBuffer('PushCfgRetry') > time())
+            && ($this->commandBlocked('GetPushCfg') || (int)$this->ReadAttributeString('PushCfgRetry') > time())
             && !$this->commandBlocked('GetPushV20')
             && (!$this->selected('EnableApiPush') || $this->apiVersionGet('push') === 'v20');
     }
@@ -561,21 +562,21 @@ trait ReolinkExtras
                     $node = ['enable'=>$data['enable']];
                 }
             }
-            $lastSource = $this->GetBuffer('PushCfgSource');
+            $lastSource = $this->ReadAttributeString('PushCfgSource');
             if (!is_array($node) || !in_array($node['enable'] ?? null,[0,1,'0','1',false,true],true)) {
-                $this->SetBuffer('PushCfgSource', $cmd === 'GetPushV20' ? 'missing' : '');
+                $this->storeFeatureResult('PushCfgSource', $cmd === 'GetPushV20' ? 'missing' : '');
                 if ($cmd === 'GetPushCfg' && !$this->ReadPropertyBoolean('ExperimentalNvr') && isset($result[0])) {
-                    $this->SetBuffer('PushCfgRetry', (string)(time()+300));
+                    $this->storeFeatureResult('PushCfgRetry', (string)(time()+300));
                 }
                 $this->debugState('API','push-field',"$cmd – geräteweiter Push-Schalter fehlt");
                 return null;
             }
             if ($cmd === 'GetPushV20') {
                 if ($lastSource !== $cmd) $this->dbg('API','Push-Status – V20-Rückfall erfolgreich · GetPushV20 liefert den Hauptschalter');
-                $this->SetBuffer('PushCfgSource', $cmd);
+                $this->storeFeatureResult('PushCfgSource', $cmd);
             } else {
-                $this->SetBuffer('PushCfgSource','');
-                $this->SetBuffer('PushCfgRetry','');
+                $this->storeFeatureResult('PushCfgSource','');
+                $this->storeFeatureResult('PushCfgRetry','');
             }
             $node = ['enable'=>$node['enable']];
         }
@@ -590,7 +591,7 @@ trait ReolinkExtras
             $modes = $this->ledModes($range['WhiteLed']['mode'] ?? $range['mode'] ?? null);
             if (count($modes) < 2 || !in_array($mode,$modes,true)) $modes = [];
             $node['_supported'] = $modes;
-            $this->SetBuffer('LedReadOnly', $modes ? '' : '1');
+            $this->storeFeatureResult('LedReadOnly', $modes ? '' : '1');
             if (!$modes) {
                 if ($mode === null && ($id = @$this->GetIDForIdent($key)) && IPS_GetVariable($id)['VariableAction'] === $this->InstanceID) {
                     $this->DisableAction($key);
