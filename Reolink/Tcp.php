@@ -1,7 +1,7 @@
 <?php
 
 // The camera receives the native Client Socket data directly.
-// Protocol reference: reolink_aio/baichuan (commands 1, 31, 33, 93, 580).
+// Protocol reference: reolink_aio/baichuan (including floodlight 291 and siren 547).
 trait ReolinkTcp
 {
     private const CAMERA = '{37A9DF25-CC0D-6EAB-1E0A-18EEB0D09E99}';
@@ -294,7 +294,7 @@ trait ReolinkTcp
             if ($offset > $h['size']) { $this->dbg('TCP', 'Ungültige Paketlänge'); $this->resetSession(60); return; }
             $body = substr($data, $len + $offset, $h['size'] - $offset);
             // Log once per complete frame, including unknown commands and rejected requests.
-            $this->debugTcpFrame($h, $body, $h['cmd'] === 580 && $offset ? substr($data, $len, $offset) : '');
+            $this->debugTcpFrame($h, $body, $offset && in_array($h['cmd'], [78,79,291,547,580], true) ? substr($data, $len, $offset) : '');
             $data = substr($data, $len + $h['size']);
             if ($len === 24 && !in_array($h['code'], [200,201,300], true)) {
                 if (in_array($h['cmd'], [1,31,93], true)) {
@@ -316,14 +316,20 @@ trait ReolinkTcp
         $id = $header['cmd'];
         $label = match ($id) {
             1 => 'Anmeldung', 31 => 'Ereignisabonnement', 33 => 'Ereignis',
-            93 => 'Verbindungsprüfung', 580 => 'Konfigurationsänderung',
+            78 => 'Bildeinstellungen', 79 => 'Serielle Schnittstelle',
+            93 => 'Verbindungsprüfung', 291 => 'LED-Scheinwerfer',
+            547 => 'Sirenenstatus', 580 => 'Konfigurationsänderung',
             default => 'Unbekannter Befehl'
         };
         $message = "Empfangen · ID $id · $label";
-        if ($id === 580) {
+        if (in_array($id, [78,79,291,547,580], true)) {
             // Diagnostics must not change the session, schedule reads or expose arbitrary XML.
             try {
-                $message .= $this->configChangeDetails($body, $extension, $header['id'] & 255);
+                $offset = $header['id'] & 255;
+                if ($id === 580) $message .= $this->configChangeDetails($body, $extension, $offset);
+                elseif (in_array($header['code'], [200,201,300], true)) {
+                    $message .= $this->tcpStatusDetails($id, $body, $extension, $offset);
+                } else $message .= ' · Reolink-Code ' . $header['code'];
             } catch (Throwable) {
                 $message .= ' · Details nicht lesbar';
             }
@@ -341,6 +347,50 @@ trait ReolinkTcp
             if ($xml !== null) return $xml;
         }
         return $this->parseXml($this->loginEncoding($data, $offset)) ?? $this->parseXml(trim($data));
+    }
+
+    private function tcpStatusDetails(int $id, string $body, string $extension, int $offset): string
+    {
+        $xml = $this->configMessageXml($body, $offset);
+        if ($xml === null) return ' · Details nicht lesbar';
+        // The floodlight list container varies by model. Keep each status with its own channel.
+        $path = match ($id) {
+            78 => '//VideoInput', 79 => '//Serial', 291 => '//*[status]', 547 => '//SirenStatus'
+        };
+        $nodes = $xml->xpath($path) ?: [];
+        if (!$nodes) return ' · Keine passenden Daten';
+        $fallback = $extension !== '' && count($nodes) === 1
+            ? ($this->configMessageXml($extension, $offset)?->xpath('//channelId | //channel') ?: []) : [];
+        $details = [];
+        foreach (array_slice($nodes, 0, 64) as $node) {
+            $channels = $node->xpath('./channelId | ./channel') ?: $fallback;
+            $channel = count($channels) === 1 ? trim((string)$channels[0]) : '';
+            $label = preg_match('/^[0-9]{1,2}$/D', $channel) && (int)$channel <= 63
+                ? sprintf('API-Kanal %d (Kanal %02d)', $channel, (int)$channel + 1)
+                : 'Kanal nicht eindeutig gemeldet';
+            $values = [];
+            if ($id === 291 || $id === 547) {
+                $status = count($node->status) === 1 ? trim((string)$node->status) : '';
+                $values[] = match ($status) {
+                    '0'=>'AUS (0)', '1'=>'EIN (1)',
+                    default=>preg_match('/^-?[0-9]{1,5}$/D', $status) ? "Status $status" : 'Status nicht eindeutig'
+                };
+            } else {
+                $fields = $id === 78
+                    ? ['bright'=>'Helligkeit','contrast'=>'Kontrast','saturation'=>'Sättigung','hue'=>'Farbton']
+                    : ['baudRate'=>'Baudrate','stopBit'=>'Stoppbits','controlAddress'=>'Steueradresse'];
+                foreach ($fields as $field=>$name) {
+                    $raw = trim((string)$node->{$field});
+                    if (preg_match('/^-?[0-9]{1,7}$/D', $raw)) $values[] = "$name $raw";
+                }
+                if ($id === 79) {
+                    $protocol = strtoupper(trim((string)$node->controlProtocol));
+                    if (in_array($protocol, ['PELCO_D','PELCO_P','NONE'], true)) $values[] = "Protokoll $protocol";
+                }
+            }
+            $details[] = $label . ' · ' . ($values ? implode(', ', $values) : 'Keine lesbaren Werte');
+        }
+        return ' · ' . implode(' | ', $details);
     }
 
     private function configChangeDetails(string $body, string $extension, int $offset): string
