@@ -147,12 +147,12 @@ class IPSModuleStrict
     public function UpdateFormField($k, $field, $value) { $this->fields[$k][$field] = $value; }
 }
 $root = dirname(__DIR__);
-foreach (['library.json','REOCAM/module.json','REOCAM/locale.json'] as $file) {
+foreach (['library.json','Reolink/module.json','Reolink/locale.json'] as $file) {
     $json[$file] = json_decode(file_get_contents("$root/$file"), true, 512, JSON_THROW_ON_ERROR);
 }
-$module = $json['REOCAM/module.json'];
+$module = $json['Reolink/module.json'];
 assert($module['type'] === 3 && $module['prefix'] === 'REOCAM' && $module['name'] === 'Reolink');
-require "$root/REOCAM/module.php";
+require "$root/Reolink/module.php";
 $r = new Reolink();
 $r->Create();
 $r->p['ApiDiagnostics'] = json_decode($r->Migrate('{"configuration":{},"attributes":{}}'),true)['configuration']['ApiDiagnostics'];

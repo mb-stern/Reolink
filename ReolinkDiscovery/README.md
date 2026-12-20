@@ -1,6 +1,6 @@
 # Reolink Discovery
 
-[Kamera einrichten](../REOCAM/README.md) · [Versionsverlauf](../README.md#versionsverlauf)
+[Kamera einrichten](../Reolink/README.md) · [Versionsverlauf](../README.md#versionsverlauf)
 
 **Bitte zuerst eine Instanz „Reolink Discovery“ anlegen.** Eine Instanz genügt für alle erreichbaren Kameras und Rekorder im lokalen Netz.
 
@@ -8,7 +8,7 @@
 
 In der Symcon-Gerätesuche **Reolink Discovery** öffnen und **Aktualisieren** wählen. Die Suche funktioniert ohne ONVIF und ohne Anmeldung. Bei Direktkameras können die Zugangsdaten auch später in der Kamera-Instanz ergänzt werden.
 
-Für [Kameras über einen NVR](../REOCAM/README.md#nvr-und-kamerasuche-experimentell) die Zugangsdaten des Rekorders verwenden. Die NVR-Unterstützung ist experimentell.
+Für [Kameras über einen NVR](../Reolink/README.md#nvr-und-kamerasuche-experimentell) die Zugangsdaten des Rekorders verwenden. Die NVR-Unterstützung ist experimentell.
 
 ## Kameras mit Zugangsdaten anlegen
 
@@ -29,4 +29,4 @@ Für [Kameras über einen NVR](../REOCAM/README.md#nvr-und-kamerasuche-experimen
 - **Wiedererkennung** — Bei Neuanlage über die native Suche speichert das Modul einen Hash aus der gemeldeten Kennung, ersatzweise der MAC-Adresse. Bei einer IP-Änderung die Adresse manuell prüfen und korrigieren. Ältere und manuell erstellte Instanzen werden über ihre IP zugeordnet. Am NVR zählt zusätzlich der Kanal. Ein Kameratausch am selben Anschluss ändert diese Zuordnung nicht.
 - **Grenzen** — Die Suche verwendet das [lokale Reolink-Protokoll](https://github.com/xannor/ha_reolink_discovery) mit UDP 2000 und Antwortport 3000. Der Port muss frei sein. Broadcasts erreichen in der Regel nur das eigene Netz. Schlafende Geräte, andere Firmwarevarianten oder Geräte ohne verwertbare Kennung können fehlen. Die Geräteangaben sind keine authentifizierten Identitätsnachweise.
 
-[Netzwerk und erforderliche Kameradienste](../REOCAM/README.md#2-voraussetzungen)
+[Netzwerk und erforderliche Kameradienste](../Reolink/README.md#2-voraussetzungen)

@@ -22,11 +22,11 @@ Bestehende Instanzen behalten beim Update ihre Einstellungen. Der Wechsel auf TC
 [Versionsverlauf](https://github.com/mb-stern/Reolink/blob/beta/README.md#versionsverlauf)
 
 - [Reolink Discovery](https://github.com/mb-stern/Reolink/blob/beta/ReolinkDiscovery/README.md) – Geräte ohne ONVIF suchen und vorhandene Instanzen zuordnen.
-- [Kamerafunktionen](https://github.com/mb-stern/Reolink/blob/beta/REOCAM/README.md#optionale-funktionen) – API-Funktionen und Variablen auswählen.
-- [NVR einrichten](https://github.com/mb-stern/Reolink/blob/beta/REOCAM/README.md#nvr-und-kamerasuche-experimentell) – Kamerakanäle und Rekordereinstellungen getrennt steuern.
-- [Ereignisempfang](https://github.com/mb-stern/Reolink/blob/beta/REOCAM/README.md#tcp-push) – TCP-Push, Webhook und Polling einrichten.
-- [Video aufzeichnen](https://github.com/mb-stern/Reolink/blob/beta/REOCAM/README.md#videospeicher) – Clips auf dem Visu-PC speichern.
-- [Lichtsteuerung](https://github.com/mb-stern/Reolink/blob/beta/REOCAM/README.md#9-lichtsteuerung) – Licht abhängig von Erkennung und Helligkeit schalten.
+- [Kamerafunktionen](https://github.com/mb-stern/Reolink/blob/development/Reolink/README.md#optionale-funktionen) – API-Funktionen und Variablen auswählen.
+- [NVR einrichten](https://github.com/mb-stern/Reolink/blob/development/Reolink/README.md#nvr-und-kamerasuche-experimentell) – Kamerakanäle und Rekordereinstellungen getrennt steuern.
+- [Ereignisempfang](https://github.com/mb-stern/Reolink/blob/development/Reolink/README.md#tcp-push) – TCP-Push, Webhook und Polling einrichten.
+- [Video aufzeichnen](https://github.com/mb-stern/Reolink/blob/development/Reolink/README.md#videospeicher) – Clips auf dem Visu-PC speichern.
+- [Lichtsteuerung](https://github.com/mb-stern/Reolink/blob/development/Reolink/README.md#9-lichtsteuerung) – Licht abhängig von Erkennung und Helligkeit schalten.
 
 ## Versionsverlauf
 
@@ -152,4 +152,4 @@ php -n -d zend.assertions=1 -d assert.exception=1 tests/check.php
 node tests/video.cjs
 ```
 
-[Lizenz](https://github.com/mb-stern/Reolink/blob/beta/REOCAM/README.md#10-lizenz)
+[Lizenz](https://github.com/mb-stern/Reolink/blob/development/Reolink/README.md#10-lizenz)
