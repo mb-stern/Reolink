@@ -274,6 +274,7 @@ class Reolink extends IPSModuleStrict
         $this->CreateMotionLighting();
         $this->registerRuntime();
         $this->RegisterPropertyString('ApiSelection','[]');
+        $this->RegisterPropertyBoolean('ApiDiagnostics', false);
         $this->RegisterAttributeString('ApiDefaults', '');
 
         // Basis
@@ -364,12 +365,40 @@ class Reolink extends IPSModuleStrict
 
     }
 
+    public function Migrate(string $JSONData): string
+    {
+        parent::Migrate($JSONData);
+        $data = json_decode($JSONData);
+        if (!is_object($data)) return '';
+        if (($data->configuration ?? []) === []) $data->configuration = new stdClass();
+        $config = $data->configuration;
+        if (!is_object($config) || property_exists($config, 'ApiDiagnostics')) return '';
+
+        // Older releases used a table row, or always registered diagnostics.
+        $stored = $data->attributes->ManagedOptions ?? '{}';
+        $options = is_string($stored) ? json_decode($stored, true) : (array)$stored;
+        $enabled = $options['ApiDiagnostics'] ?? (bool)@$this->GetIDForIdent('ApiOnline');
+        $storedRows = $config->ApiSelection ?? '[]';
+        $rows = is_string($storedRows) ? json_decode($storedRows) : $storedRows;
+        if (is_array($rows)) {
+            foreach ($rows as $index => $row) {
+                if (($row->option ?? '') !== 'ApiDiagnostics' || !is_bool($row->active ?? null)) continue;
+                $enabled = $row->active;
+                unset($rows[$index]);
+                $config->ApiSelection = json_encode(array_values($rows));
+                break;
+            }
+        }
+        $config->ApiDiagnostics = (bool)$enabled;
+        return json_encode($data);
+    }
+
     // On upgrade there is no baseline. Only an explicit on -> off transition
     // may remove previously managed objects, never a reload of the same options.
     private function managedOptions(): array
     {
         $options = [];
-        foreach (['ShowMoveVariables','ShowSnapshots','ShowArchives','ShowTestElements','ShowVisitorElements','ExperimentalNvr'] as $key) {
+        foreach (['ShowMoveVariables','ShowSnapshots','ShowArchives','ShowTestElements','ShowVisitorElements','ExperimentalNvr','ApiDiagnostics'] as $key) {
             $options[$key] = $this->ReadPropertyBoolean($key);
         }
         foreach (self::OPTIONS as $key=>$details) $options[$key] = $this->selected($key);
@@ -764,7 +793,8 @@ class Reolink extends IPSModuleStrict
                             $this->apiFeatureList(),
                             $this->runtimeForm(),
                             ['type'=>'Label','caption'=>'Bestätigt = erfolgreich gelesen. Gemeldet = Geräteangabe. Offen = noch ungeklärt.']
-                        ]]
+                        ]],
+                        ['type'=>'CheckBox','name'=>'ApiDiagnostics','caption'=>'API-Diagnose']
                     ]
                 ],
                 [

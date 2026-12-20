@@ -121,7 +121,7 @@ Das Modul kann direkt über den **IP-Symcon Module Store** installiert werden.
 
 ### Optionale Funktionen
 
-Bei neuen Instanzen sind alle Einträge unter **API-Funktionen** ausgeschaltet. Das gilt auch für die Discovery und NVR-Kanäle. Die gewünschten Einträge aktivieren und übernehmen. Bestehende Instanzen behalten ihre Auswahl. Mit **API-Diagnose** lassen sich die neun Diagnosevariablen ein- und ausschalten. Beim Ausschalten werden diese Variablen entfernt. Die interne Verbindungsüberwachung bleibt aktiv.
+Bei neuen Instanzen sind alle Einträge unter **API-Funktionen** ausgeschaltet. Das gilt auch für die Discovery und NVR-Kanäle. Die gewünschten Einträge aktivieren und übernehmen. Bestehende Instanzen behalten ihre Auswahl. Der separate Schalter **API-Diagnose** direkt unter **Technische Details** steuert die neun Diagnosevariablen. Beim Ausschalten werden diese Variablen entfernt. Die interne Verbindungsüberwachung bleibt aktiv.
 
 Neue Objekte erhalten feste Positionen. Gerätestatus und Stream stehen im Bereich 10–19, Bewegungserkennung und Bilder bei 20–49, Kamerafunktionen bei 200–299, NVR-Schalter bei 300–399 und die API-Diagnose bei 400–408. Vorhandene Positionen bleiben erhalten.
 
@@ -241,7 +241,7 @@ Gleichbleibende Zustandsmeldungen werden für fünf Minuten zusammengefasst. Die
 
 ### Technische Einstellungen
 
-Bei Bedarf unter **API-Funktionen → Technische Details → Erweiterte Einstellungen** öffnen.
+Für den normalen Betrieb reichen die Standardwerte. Unter **API-Funktionen → Technische Details → Erweiterte Einstellungen** lassen sich bei Bedarf die Zertifikatsprüfung, der Webhook-Schlüssel, die Kompatibilität mit älterer Firmware, die Anzahl gebündelter Lesebefehle sowie die Nachlaufzeit und die Bildsperre anpassen.
 
 - **Alarm-Webhooks** bleiben bei leerem Schlüssel aus Kompatibilitätsgründen offen. Einen langen zufälligen Schlüssel hinterlegen und denselben Wert als Header `X-Reolink-Key` oder URL-codiert als `?key=…` an den angezeigten Pfad anhängen. Header bevorzugen, da URLs in Protokollen landen können. Den Hook nur über vertrauenswürdige Netze oder einen abgesicherten HTTPS-Zugang bereitstellen.
 - **PTZ** verwendet einen eigenen zufälligen Schlüssel, den die HTML-Steuerung mit POST im Header `X-Reolink-PTZ` übermittelt. Alte GET-Aufrufe sind gesperrt. Lesezugriff auf das PTZ-HTML nur berechtigten Personen geben.

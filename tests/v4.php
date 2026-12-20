@@ -22,7 +22,7 @@ foreach (['manual', 'discovery', 'nvr'] as $origin) {
     // A prior release already has a stream or saved options, even for Discovery cameras.
     $fresh->registered['StreamURL'] = ['StreamURL'];
     assert($runFresh('usesLegacyApiDefaults') && $runFresh('selected','EnableApiIR'));
-    assert(!$runFresh('selected','ApiDiagnostics'));
+    assert(!$fresh->p['ApiDiagnostics']);
     unset($fresh->registered['StreamURL']);
     $fresh->a['ManagedOptions'] = '{"EnableApiIR":true}';
     assert($runFresh('usesLegacyApiDefaults'));
@@ -36,7 +36,20 @@ foreach (['manual', 'discovery', 'nvr'] as $origin) {
     assert($fresh->a['ApiConnectionFailures'] === 3 && $fresh->a['ApiMinuteCounts'] === '{}');
     $runFresh('recordApi',microtime(true),true,true);
     assert($fresh->a['ApiConnectionFailures'] === 0);
-    $fresh->p['ApiSelection'] = '[{"option":"ApiDiagnostics","active":true}]';
+    // Preserve explicit legacy choices independently of previous defaults, including false.
+    foreach ([true,false] as $enabled) {
+        $other = ['option'=>'EnableApiFTP','active'=>true];
+        $legacy = ['configuration'=>['ApiSelection'=>json_encode([['option'=>'ApiDiagnostics','active'=>$enabled],$other]),'BatchSize'=>2],
+            'attributes'=>['ManagedOptions'=>json_encode(['ApiDiagnostics'=>!$enabled])]];
+        $migrated = $fresh->Migrate(json_encode($legacy));
+        $result = json_decode($migrated,true,512,JSON_THROW_ON_ERROR);
+        assert($result['configuration']['ApiDiagnostics'] === $enabled);
+        assert(json_decode($result['configuration']['ApiSelection'],true) === [$other]);
+        assert($result['configuration']['BatchSize'] === 2 && $result['attributes'] === $legacy['attributes']);
+        assert($fresh->Migrate($migrated) === '');
+    }
+    assert(!json_decode($fresh->Migrate('{"configuration":{},"attributes":{}}'),true)['configuration']['ApiDiagnostics']);
+    $fresh->p['ApiDiagnostics'] = true;
     $runFresh('configureRuntime');
     $positions = [];
     foreach ($fresh->registered as $ident=>$args) {
@@ -49,9 +62,10 @@ foreach (['manual', 'discovery', 'nvr'] as $origin) {
     $runFresh('recordApi',microtime(true),false,true,'GetFtpV20 – Test');
     $oldErrors = GetValue('ApiErrors');
     $runFresh('configureRuntime');
-    assert($runFresh('selected','ApiDiagnostics') && GetValue('ApiErrors') === $oldErrors);
+    $auto = json_decode($fresh->Migrate('{"configuration":{},"attributes":{}}'),true);
+    assert($auto['configuration']['ApiDiagnostics'] && GetValue('ApiErrors') === $oldErrors);
     assert($runFresh('buildApiPollingQueue') === ['FTP']);
-    $fresh->p['ApiSelection'] = '[{"option":"ApiDiagnostics","active":false},{"option":"EnableApiFTP","active":true}]';
+    $fresh->p['ApiDiagnostics'] = false;
     $runFresh('configureRuntime');
     assert(!array_intersect_key($fresh->registered,array_flip(['ApiOnline','ApiLastError','ApiErrors60m'])));
     assert($runFresh('buildApiPollingQueue') === ['FTP']);
@@ -98,7 +112,7 @@ $v4->p['EnableApiAutoTracking']=$v4->p['EnableApiPTZ']=false;
 $selection=$invoke4('selectionForm');
 assert(!$selection['loadValuesFromConfiguration'] && $selection['columns'][1]['edit']['type']==='CheckBox');
 $rows=array_column($selection['values'],null,'option');
-assert($rows['ApiDiagnostics']['active']); // Previous development installations already have ApiOnline.
+assert(!isset($rows['ApiDiagnostics']));
 assert(!isset($rows['ChannelInfo']) && $rows['EnableApiIR']['active'] && !$rows['ManualRec']['active']);
 $stored=array_map(static fn($row)=>['option'=>$row['option'],'active'=>$row['active']],array_reverse($selection['values']));
 $v4->p['ApiSelection']=json_encode($stored);

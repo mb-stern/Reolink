@@ -180,7 +180,7 @@ trait ReolinkRuntime
             $this->ReadPropertyString('Password'), $this->ReadPropertyBoolean('ExperimentalNvr'), $this->channel(),
             $this->UsesHttps(), $this->ReadPropertyBoolean('VerifyTLS')
         ]), $this->ReadAttributeString('PtzKey'));
-        $diagnostics = $this->selected('ApiDiagnostics');
+        $diagnostics = $this->ReadPropertyBoolean('ApiDiagnostics');
         if ($diagnostics) {
             $this->RegisterVariableBoolean('ApiOnline', 'Kamera-API erreichbar', '~Alert.Reversed', 400);
             $this->RegisterVariableInteger('ApiLastSuccess', 'Letzter API-Erfolg', '~UnixTimestamp', 401);
@@ -193,7 +193,7 @@ trait ReolinkRuntime
             $this->RegisterVariableString('ApiLastError', 'Letzter API-Fehler', '', 407);
             $this->SetValueIfChanged('ApiOnline', $this->ReadAttributeInteger('ApiConnectionFailures') < 3);
         } elseif (@$this->GetIDForIdent('ApiOnline')) {
-            // An existing set defaults to enabled until explicitly unchecked in the table.
+            // Existing diagnostic sets are enabled by Migrate until explicitly switched off.
             foreach (['ApiOnline','ApiLastSuccess','ApiLatency','ApiErrors','ApiSuccess60m','ApiErrors60m',
                       'ApiRejected60m','ApiRate60m','ApiLastError'] as $ident) {
                 $this->UnregisterVariableIfExists($ident);

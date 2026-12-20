@@ -14,7 +14,6 @@ trait ReolinkExtras
         'EnableApiRecord'=>['Aufzeichnung','Aufnahme nach Zeitplan','Schaltet die in Reolink konfigurierte Aufzeichnung für Kamera oder Kanal.'],
         'EnableApiAutoTracking'=>['Auto-Tracking','Objekten automatisch folgen','Verfolgung und verfügbare Objektarten bei kompatiblen Kameras.'],
         'EnableApiPTZ'=>['PTZ und Zoom','Kamera bewegen und ausrichten','Schwenken, Neigen, Zoom und gespeicherte Positionen der Kamera.'],
-        'ApiDiagnostics'=>['API-Diagnose','Erreichbarkeit, Fehler und Erfolgsquote','Legt die Diagnosevariablen für die Kamera-API an. Die Statistik umfasst die letzten 60 Minuten. Die Verbindungsüberwachung läuft auch ohne diese Variablen.'],
         'EnableFirmwareVariables'=>['Firmware','Versionsinformationen anzeigen','Bei einem NVR beziehen sich diese Angaben auf den Rekorder.'],
         'LedProgram'=>['Lichtprogramme','Weitere Scheinwerfermodi','Zeigt nur ausdrücklich gemeldete Betriebsarten. Der bisherige LED-Schalter bleibt erhalten.'],
         'PushConfig'=>['Push-Status','App-Push am Gerät prüfen','Liest den geräteweiten Push-Status. Ändert weder Benachrichtigungen noch den Ereignisempfang.'],
@@ -78,7 +77,6 @@ trait ReolinkExtras
         foreach (is_array($rows) ? $rows : [] as $row) {
             if (($row['option'] ?? null) === $key && is_bool($row['active'] ?? null)) return $row['active'];
         }
-        if ($key === 'ApiDiagnostics') return (bool)@$this->GetIDForIdent('ApiOnline');
         return str_starts_with($key, 'Enable') && $this->usesLegacyApiDefaults() && $this->ReadPropertyBoolean($key);
     }
 

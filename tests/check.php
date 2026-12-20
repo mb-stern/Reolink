@@ -119,6 +119,7 @@ class IPSModuleStrict
     public function SendDataToParent($s) { $this->sent[] = hex2bin(json_decode($s,true)['Buffer']); }
     public function Create(): void {}
     public function ApplyChanges(): void {}
+    public function Migrate(string $JSONData): string { return ''; }
     public function SetStatus($status) { assert($status === 102); }
     public function __call($method, $args) {
         [$name, $value] = array_pad($args, 2, null);
@@ -149,6 +150,8 @@ assert($module['type'] === 3 && $module['prefix'] === 'REOCAM' && $module['name'
 require "$root/REOCAM/module.php";
 $r = new Reolink();
 $r->Create();
+$r->p['ApiDiagnostics'] = json_decode($r->Migrate('{"configuration":{},"attributes":{}}'),true)['configuration']['ApiDiagnostics'];
+assert($r->p['ApiDiagnostics']);
 foreach ($r->timers as $script) {
     assert(preg_match('/REOCAM_(\w+)\(/', $script, $match) && is_callable([$r, $match[1]]));
 }
@@ -260,6 +263,9 @@ $elements = json_decode($form, true, 512, JSON_THROW_ON_ERROR)['elements'];
 assert(!in_array('ApiFeatureMatrix', array_column($elements, 'name'), true));
 $panel = array_column($elements, null, 'caption')['API-Funktionen'];
 $details = array_column($panel['items'],null,'caption')['Technische Details'];
+$afterDetails = $panel['items'][array_search($details,$panel['items'],true) + 1];
+assert($afterDetails['type'] === 'CheckBox' && $afterDetails['name'] === 'ApiDiagnostics');
+assert(!in_array('ApiDiagnostics', array_column($panel['items'][0]['values'],'option'), true));
 $list = array_column($details['items'],null,'name')['ApiFeatureMatrix'];
 $rows = array_column($list['values'], null, 'label');
 assert($rows['IR-Beleuchtung']['supported'] === 'Bestätigt' && $rows['IR-Beleuchtung']['version'] === 'Standard');
@@ -773,6 +779,8 @@ assert($inherited['UseHttps'] && $inherited['VerifyTLS'] && $inherited['Channel'
 // stream replacement, property write or camera SET is permitted by these mocks.
 $upgrade = new Reolink();
 $upgrade->Create();
+$upgrade->p['ApiDiagnostics'] = json_decode($upgrade->Migrate('{"configuration":{},"attributes":{}}'),true)['configuration']['ApiDiagnostics'];
+assert($upgrade->p['ApiDiagnostics']);
 assert(!$upgrade->p['EnableTcpPush'] && !$upgrade->p['EnablePolling'] && $upgrade->p['PollingInterval'] === 2);
 foreach ($upgrade->p as $key=>$default) {
     if (str_starts_with($key, 'Enable') || str_starts_with($key, 'Show')) $upgrade->p[$key] = false;
