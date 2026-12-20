@@ -261,13 +261,14 @@ trait ReolinkRuntime
         if ($diagnostics) $this->updateApiDiagnostics();
     }
 
-    private function authorizedHook(bool $ptz): bool
+    private function authorizedHook(bool $ptz, mixed $bodyKey = null): bool
     {
         if ($ptz) {
             $key = $this->ReadAttributeString('PtzKey');
+            $provided = $bodyKey ?? $_SERVER['HTTP_X_REOLINK_PTZ'] ?? '';
             return $this->selected('EnableApiPTZ') && $key !== ''
                 && ($_SERVER['REQUEST_METHOD'] ?? '') === 'POST'
-                && hash_equals($key, $_SERVER['HTTP_X_REOLINK_PTZ'] ?? '');
+                && is_string($provided) && hash_equals($key, $provided);
         }
         $expected = $this->ReadPropertyString('WebhookSecret');
         $provided = $_SERVER['HTTP_X_REOLINK_KEY'] ?? $_GET['key'] ?? '';

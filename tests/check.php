@@ -26,6 +26,7 @@ function curl_setopt_array($ch, $a) {
     }
     $calls[] = json_decode($a[CURLOPT_POSTFIELDS] ?? '[]', true);
 }
+function IPS_Sleep($milliseconds) { assert(in_array($milliseconds,[60,160,250],true)); }
 function curl_errno($ch) { global $probeErrors; return $probeErrors[$ch] ?? 0; }
 function REOCAM_UsesTcpPush($id) { global $upgrade,$secondChannel; return ($id === 12345 ? $upgrade : $secondChannel)->UsesTcpPush(); }
 function curl_exec($ch) {
@@ -220,6 +221,11 @@ assert(!$call('authorizedHook', false));
 $_SERVER['HTTP_X_REOLINK_KEY'] = 'key';
 assert($call('authorizedHook', false) && !$call('authorizedHook', true));
 $r->p['EnableApiPTZ'] = true;
+$_SERVER['REQUEST_METHOD'] = 'POST';
+assert($call('authorizedHook', true, $r->a['PtzKey']));
+assert(!$call('authorizedHook', true, ['invalid']) && !$call('authorizedHook', true, 'wrong'));
+$_SERVER['REQUEST_METHOD'] = 'GET';
+assert(!$call('authorizedHook', true, $r->a['PtzKey']));
 $_SERVER['REQUEST_METHOD'] = 'POST';
 $_SERVER['HTTP_X_REOLINK_PTZ'] = $r->a['PtzKey'];
 assert($call('authorizedHook', true));
@@ -487,6 +493,25 @@ assert(end($calls)[0]['param'] === ['Push'=>['schedule'=>['channel'=>0, 'enable'
 assert(!$queue);
 $queue = [['code'=>0,'value'=>['rspCode'=>500]]];
 assert(!$call('apiWritePushPayloads', true));
+// HTMLBox: the request key travels in the body, not a custom request header.
+$r->registered['PTZ_HTML'] = ['PTZ_HTML'];
+$r->a['PtzPresetsCache'] = '[{"id":1,"name":"Test"}]';
+$zoomResult = ['code'=>0,'value'=>['ZoomFocus'=>['zoom'=>['pos'=>4]]]];
+$queue = [$zoomResult];
+$call('CreateOrUpdatePTZHtml');
+$htmlPtz = GetValue('PTZ_HTML');
+assert(str_contains($htmlPtz,'id="ptz-msg"') && str_contains($htmlPtz,'body: JSON.stringify(payload)'));
+assert(!str_contains($htmlPtz,'X-Reolink-PTZ') && !str_contains($htmlPtz,'Gesendet'));
+assert(str_contains($htmlPtz, 'ptzKey: "' . $r->a['PtzKey'] . '"'));
+$queue = [$success,$success];
+assert($call('HandlePtzCommand','left') && !$queue);
+assert($calls[count($calls)-2][0]['param'] === ['channel'=>0,'op'=>'Left','speed'=>5]);
+assert(end($calls)[0]['param'] === ['channel'=>0,'op'=>'Stop']);
+$_REQUEST['pos'] = 7;
+$queue = [$zoomResult,$success];
+assert($call('HandlePtzCommand','zoompos') && !$queue);
+assert(end($calls)[0]['param']['ZoomFocus']['pos'] === 7);
+unset($_REQUEST['pos']);
 foreach (['email'=>['Email','EmailNotify'], 'ftp'=>['Ftp','FTPEnabled'],
           'record'=>['Rec','RecEnabled'], 'alarm'=>['Audio','SirenEnabled']] as $domain=>[$key,$ident]) {
     foreach (['v20','legacy'] as $variant) {

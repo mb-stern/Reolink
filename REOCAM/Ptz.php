@@ -81,6 +81,7 @@ trait ReolinkPtz
     <button data-dir="right" class="dir right" title="Rechts" aria-label="Rechts">▶</button>
     <button data-dir="down" class="dir down" title="Runter" aria-label="Runter">▼</button>
     </div>
+    <div id="ptz-msg" role="status" aria-live="polite" style="text-align:center;min-height:1.5em"></div>
     <div class="section-title">Zoom</div>
     <div class="zoomline" style="margin:6px 0 12px; text-align:center;">
     <input type="range" id="ptz-zoom" min="{$zMin}" max="{$zMax}" step="1" value="{$zPos}" style="width:220px;">
@@ -105,18 +106,28 @@ trait ReolinkPtz
         msg.textContent = text;
     }
     function call(op, extra){
-        var qs = new URLSearchParams(extra || {});
-        qs.set("ptz", op);
-    return fetch(base, { method: "POST", body: qs, headers: {"X-Reolink-PTZ": "{$ptzKey}"}, credentials: "same-origin", cache: "no-store" })
-        .then(function(r){ return r.text().catch(function(){ return ""; }); })
-        .then(function(t){
-            var body = (t || "").trim().toUpperCase();
-            var ok = (body === "OK");
-            if (ok) { show("OK", true); return true; }
-            if ((t || "").trim() === "") { show("Gesendet", true); return true; }
-            show("Fehler: " + (t || ""), false); return false;
-        })
-        .catch(function(){ show("Gesendet", true); return true; });
+        // A sandboxed HTMLBox has an opaque origin. Keep the key out of URLs and avoid a preflight.
+        var payload = Object.assign({}, extra || {}, {ptz: op, ptzKey: "{$ptzKey}"});
+        show("Sende …", true);
+        return fetch(base, {
+            method: "POST", body: JSON.stringify(payload),
+            mode: window.origin === "null" ? "cors" : "same-origin",
+            credentials: window.origin === "null" ? "omit" : "same-origin",
+            redirect: "error", cache: "no-store"
+        }).then(async function(r){
+            if (r.status === 403) { show("PTZ-Zugriff abgelehnt. Visu neu laden.", false); return false; }
+            if (r.status === 204) { show("Kamera inaktiv oder im Neustart.", false); return false; }
+            if (!r.ok) { show("PTZ-Aufruf fehlgeschlagen (HTTP " + r.status + ").", false); return false; }
+            if ((await r.text()).trim() !== "OK") {
+                show("PTZ-Befehl nicht bestätigt. Symcon-Debug prüfen.", false);
+                return false;
+            }
+            show("OK", true);
+            return true;
+        }).catch(function(){
+            show("Symcon-WebHook nicht erreichbar. Visu neu laden.", false);
+            return false;
+        });
     }
     function calcNextId(){
         var rows = wrap.querySelectorAll(".preset-row[data-preset]");
@@ -169,6 +180,7 @@ trait ReolinkPtz
     });
     })();
     </script>
+    </div>
     HTML;
 
         $this->setHtmlIfChanged("PTZ_HTML", $html);
@@ -233,8 +245,6 @@ trait ReolinkPtz
             case 'zoompos':
                 if (!isset($_REQUEST['pos'])) { $this->dbg("PTZ","pos fehlt"); return false; }
                 $pos = (int)$_REQUEST['pos'];
-                $info = $this->getZoomInfo();
-                if (is_array($info)) $pos = max($info['min'], min($info['max'], $pos));
                 $ok = $this->setZoomPos($pos);
                 $this->dbg("PTZ", "Zoomposition", ['pos'=>$pos, 'ok'=>$ok]);
                 return $ok;
@@ -308,7 +318,7 @@ trait ReolinkPtz
 
         if ($isMove) {
             IPS_Sleep($pulseMs);
-            $this->postCmdDual('PtzCtrl', ['channel'=>0, 'op'=>'Stop'], 'PtzCtrl', /*suppress*/ true);
+            return $this->postCmdDual('PtzCtrl', ['channel'=>0, 'op'=>'Stop'], 'PtzCtrl', true) !== null;
         }
         return true;
     }
@@ -429,7 +439,7 @@ trait ReolinkPtz
                 if (is_array($res) && (($res[0]['code'] ?? -1) === 0)) {
                     $ok = $okAny = true;
                     IPS_Sleep($pulseMs);
-                    $this->postCmdDual('PtzCtrl', ['channel'=>0, 'op'=>'Stop'], 'PtzCtrl', /*suppress*/ true);
+                    if (!$this->postCmdDual('PtzCtrl', ['channel'=>0, 'op'=>'Stop'], 'PtzCtrl', true)) return false;
                     break;
                 }
             }

@@ -1431,18 +1431,27 @@ class Reolink extends IPSModuleStrict
         }
         $data = json_decode($raw, true);
         $ptz = $data['ptz'] ?? $_POST['ptz'] ?? $_GET['ptz'] ?? null;
-        if (!$this->authorizedHook($ptz !== null)) {
+        if ($ptz !== null) {
+            header('Cache-Control: no-store');
+            if (($_SERVER['HTTP_ORIGIN'] ?? '') === 'null') {
+                header('Access-Control-Allow-Origin: null');
+            }
+            $this->dbg('PTZ', 'Steuerbefehl an Symcon übermittelt');
+        }
+        if (!$this->authorizedHook($ptz !== null, $data['ptzKey'] ?? null)) {
             $this->debugState($ptz === null ? 'WEBHOOK' : 'PTZ', 'auth', 'Eingang verworfen – Authentifizierung fehlgeschlagen');
             header('HTTP/1.1 403 Forbidden');
             return;
         }
         if (is_string($ptz)) {
-            foreach (['id', 'name', 'step'] as $field) {
+            foreach (['id', 'name', 'step', 'pos'] as $field) {
                 $value = $data[$field] ?? $_POST[$field] ?? $_GET[$field] ?? null;
                 $_REQUEST[$field] = is_scalar($value) ? $value : null;
             }
             header('Content-Type: text/plain; charset=utf-8');
-            echo $this->HandlePtzCommand($ptz) ? 'OK' : 'ERROR';
+            $ok = $this->HandlePtzCommand($ptz);
+            $this->dbg('PTZ', $this->debugChannel() . ($ok ? ' – Steuerbefehl bestätigt' : ' – Steuerbefehl nicht bestätigt'));
+            echo $ok ? 'OK' : 'ERROR';
             return;
         }
         if ($ptz === null && is_array($data)) {
