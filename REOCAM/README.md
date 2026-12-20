@@ -142,7 +142,9 @@ Das Modul legt die zusätzlichen Gerätevariablen nach einer verwertbaren Lesean
 
 Bei Direktkameras startet **Kamera jetzt neu starten** nach Rückfrage die Kamera an der gespeicherten Adresse neu. Livebild und laufende Aufnahmen werden unterbrochen. Der automatische Neustart ist standardmässig ausgeschaltet. Für einen monatlichen Neustart **Monatlich am 1.** und die gewünschte volle Stunde wählen, zum Beispiel 04:00 Uhr. Alternativ stehen täglich und wöchentlich am Montag zur Auswahl. Massgeblich ist die lokale Uhrzeit von Symcon. Verpasste Termine werden nicht nachgeholt.
 
-Nach einem bestätigten Neustart zeigt das Formular eine Warteanzeige. Symcon prüft im Fünf-Sekunden-Takt bis zu fünf Minuten lang die Erreichbarkeit der Kamera-API. Nach einer erkannten Unterbrechung zeigt das Formular Datum, Uhrzeit und die Zeit vom bestätigten Neustartbefehl bis zur erfolgreichen Geräteabfrage. Ohne beobachtete Unterbrechung meldet es nur die Erreichbarkeit. Livebild und Ereignisempfang können später bereit sein.
+Nach einem bestätigten Neustart pausiert die Kamera-Instanz reguläre API-Abfragen, TCP-Push, Polling, Webhooks, Schnappschüsse sowie die Token- und Firmwareprüfung. Der API-Timer prüft alle fünf Sekunden die Erreichbarkeit. Sobald der Webdienst antwortet, bestätigt eine angemeldete Geräteabfrage die Rückkehr. Diese Prüfungen zählen nicht zur API-Statistik. Livebild und Ereignisempfang können später bereit sein.
+
+Das Modul protokolliert den Start und die bestätigte Rückkehr mit Dauer. War keine Unterbrechung messbar, steht das ebenfalls in der Abschlussmeldung. Fehlt die Bestätigung nach fünf Minuten, meldet das Modul einmalig eine Warnung. Danach läuft die normale Überwachung wieder. Der eigenständige Symcon Client Socket kann Verbindungswechsel separat protokollieren.
 
 Vor jedem Neustart muss die Kamera über die API erreichbar sein und sich als Direktkamera (IPC) melden. Das Konto braucht die Berechtigung zum Neustart. Bei einer komplett blockierten Kamera kann Symcon den Neustart nicht auslösen. Für NVR-Kanäle ist diese Funktion gesperrt, da der HTTP-Befehl das gesamte Gerät betrifft.
 

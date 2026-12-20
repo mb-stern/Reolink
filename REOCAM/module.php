@@ -870,6 +870,7 @@ class Reolink extends IPSModuleStrict
     // 1) Reiner Check: holt README, parst, vergleicht -> gibt Info-Array zurück (oder null bei Fehler)
     private function FirmwareCheck(array $dev): ?array
     {
+        if ($this->restartPending()) return null;
         $firm = trim((string)($dev['firmVer'] ?? ''));
         $this->dbg('FW', 'firmVer', ['firmVer' => $firm]);
 
@@ -1123,6 +1124,7 @@ class Reolink extends IPSModuleStrict
 
     public function FirmwareCheckTimer(): void
     {
+        if ($this->restartPending()) return;
         if (!$this->isActive() || !$this->selected('EnableFirmwareVariables')) {
             $this->SetTimerInterval('FirmwareCheckTimer', 0);
             return;
@@ -1394,7 +1396,7 @@ class Reolink extends IPSModuleStrict
 
     public function ProcessHookData(): void
     {
-        if (!$this->ReadPropertyBoolean("InstanceStatus") || $this->GetStatus() !== 102) {
+        if (!$this->ReadPropertyBoolean("InstanceStatus") || $this->GetStatus() !== 102 || $this->restartPending()) {
             while (ob_get_level() > 0) { @ob_end_clean(); }
             header('HTTP/1.1 204 No Content');
             return;
@@ -1700,6 +1702,7 @@ class Reolink extends IPSModuleStrict
 
     private function pollEvents(): void
     {
+        if ($this->restartPending()) return;
         if (!$this->isActive() || !in_array($this->eventMode(), ['poll','tcp'], true)) {
             $this->SetTimerInterval("PollingTimer", 0);
             return;

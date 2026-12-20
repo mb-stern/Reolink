@@ -119,6 +119,7 @@ trait ReolinkApi
 
     private function checkFeatureTick(): void
     {
+        if ($this->restartPending()) return;
         $lock = "REOCAM_{$this->InstanceID}_Exec";
         if (!IPS_SemaphoreEnter($lock, 0)) return;
         try {
@@ -182,8 +183,9 @@ trait ReolinkApi
         $this->runApiTimer(fn() => $this->renewApiToken());
     }
 
-    private function renewApiToken(?string $httpsHost = null): void
+    private function renewApiToken(?string $httpsHost = null, bool $restartProbe = false): void
     {
+        if (!$restartProbe && $this->restartPending()) return;
         if (!$this->isActive()) {
             $this->dbg('TOKEN', 'Abgebrochen: Instanz inaktiv');
             $this->SetTimerInterval("TokenRenewalTimer", 0);
@@ -207,6 +209,7 @@ trait ReolinkApi
 
         try {
             $this->checkTimerGeneration();
+            if (!$restartProbe && $this->restartPending()) return;
             $this->WriteAttributeBoolean("TokenRefreshing", true);
             $current = $this->ReadAttributeString('ApiToken');
             if ($httpsHost === null && $current !== '' && $current !== $previousToken && $this->ReadAttributeInteger('ApiTokenExpiresAt') > time()) return;
@@ -243,7 +246,7 @@ trait ReolinkApi
                 curl_close($ch);
                 $this->recordApi($start, false, false, "Login – cURL-Fehler $err");
                 $this->dbg('TOKEN', 'cURL-Fehler', $err);
-                $this->LogMessage("Reolink/TOKEN: cURL-Fehler beim Login: $err", KL_ERROR);
+                if (!$this->restartPending()) $this->LogMessage("Reolink/TOKEN: cURL-Fehler beim Login: $err", KL_ERROR);
                 if ($httpsHost === null) $this->WriteAttributeInteger('LastTokenErrorTs', time());
                 return;
             }
@@ -257,7 +260,7 @@ trait ReolinkApi
                 $denied = in_array($http, [401, 403], true) || ($responseData[0]['code'] ?? 0) !== 0;
                 $this->recordApi($start, false, true, "Login – HTTP $http, rspCode=$code", $denied);
                 $this->dbg('TOKEN', "Anmeldung fehlgeschlagen (HTTP $http, rspCode=$code)");
-                $this->LogMessage("Reolink/TOKEN: Ungültige Login-Antwort (rspCode=$code)", KL_ERROR);
+                if (!$this->restartPending()) $this->LogMessage("Reolink/TOKEN: Ungültige Login-Antwort (rspCode=$code)", KL_ERROR);
                 if ($httpsHost === null) $this->WriteAttributeInteger('LastTokenErrorTs', time());
                 return;
             }
@@ -358,7 +361,10 @@ trait ReolinkApi
             }
             $this->WriteAttributeInteger('ExecLastTs', $now);
             if ($this->GetBuffer('ApiStatsMinute') !== (string)intdiv($now, 60) && @$this->GetIDForIdent('ApiOnline')) $this->updateApiDiagnostics();
-            if ($this->monitorRestart($now)) return;
+            if ($this->restartPending()) {
+                $this->monitorRestart($now);
+                return;
+            }
             $wasOffline = $this->ReadAttributeInteger('ApiConnectionFailures') >= 3;
             $this->UpdateOnlineStatus();
             if (!$this->apiEnsureToken()) return;
@@ -422,6 +428,7 @@ trait ReolinkApi
 
     private function probeTransport(string $scheme, string $host, bool $verify): array
     {
+        if ($this->restartPending()) return [0, -1];
         $ch = curl_init($scheme . '://' . $host . '/api.cgi');
         curl_setopt_array($ch, [
             CURLOPT_NOBODY => true, CURLOPT_RETURNTRANSFER => true, CURLOPT_FOLLOWLOCATION => false,
@@ -588,7 +595,7 @@ trait ReolinkApi
             $this->dbg('API', "$commands – cURL-Fehler $errno");
             curl_close($ch);
 
-            if (!$suppressError) {
+            if (!$suppressError && !$this->restartPending()) {
                 $this->LogMessage("Reolink/$topic – cURL-Fehler $errno", KL_ERROR);
             }
             return null;
@@ -624,8 +631,9 @@ trait ReolinkApi
         return $data;
     }
 
-    private function apiEnsureToken(): bool
+    private function apiEnsureToken(bool $restartProbe = false): bool
     {
+        if (!$restartProbe && $this->restartPending()) return false;
         if (!$this->isActive()) {
             return false;
         }
@@ -645,7 +653,8 @@ trait ReolinkApi
                 return false;
             }
 
-            $this->GetToken();
+            if ($restartProbe) $this->renewApiToken(null, true);
+            else $this->GetToken();
         }
 
         return $this->ReadAttributeString("ApiToken") !== ""
@@ -670,9 +679,11 @@ trait ReolinkApi
             }
         }
         unset($request);
-        if (!$this->apiEnsureToken()) return null;
+        $restartProbe = $topic === 'REBOOT-PROBE' && $cmdPayload === [['cmd'=>'GetDevInfo']];
+        if (!$this->apiEnsureToken($restartProbe)) return null;
         $commands = implode(', ', array_column($cmdPayload, 'cmd'));
         for ($attempt = 0; $attempt < 2; $attempt++) {
+            if (!$restartProbe && $this->restartPending()) return null;
             $token = $this->ReadAttributeString('ApiToken');
             $url = $this->apiBase() . '/api.cgi?token=' . rawurlencode($token);
             $start = microtime(true);
@@ -736,7 +747,7 @@ trait ReolinkApi
                 return ($ok || $batch) ? $response : null;
             }
             $this->invalidateToken($token);
-            if ($attempt || !$this->apiEnsureToken()) break;
+            if ($attempt || !$this->apiEnsureToken($restartProbe)) break;
         }
         return null;
     }

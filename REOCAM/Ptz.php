@@ -288,7 +288,7 @@ trait ReolinkPtz
                 return $resp;
             }
         }
-        if (!$suppress) {
+        if (!$suppress && !$this->restartPending()) {
             $this->dbg("PTZ", "Befehlsvarianten fehlgeschlagen", ['cmd'=>$cmd]);
             $this->LogMessage("Reolink/PTZ: Befehl fehlgeschlagen {$cmd}", KL_ERROR);
         }

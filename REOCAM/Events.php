@@ -160,6 +160,7 @@ trait ReolinkEvents
 
     private function portOpen(bool $refresh = false): ?bool
     {
+        if ($this->restartPending()) return null;
         $host = trim($this->ReadPropertyString('CameraIP'));
         if (!$this->isActive() || $host === '' || $this->ReadPropertyString('Username') === ''
             || $this->ReadPropertyString('Password') === '') return null;

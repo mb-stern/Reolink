@@ -242,6 +242,7 @@ trait ReolinkRuntime
     // Count each HTTP request once, including batches and individual retries.
     private function recordApi(float $start, bool $success, bool $reachable, string $error = '', bool $rejected = false): void
     {
+        if ($this->restartPending()) return;
         $this->updateApiDiagnostics($success, $reachable, $error, $rejected, (int)round((microtime(true) - $start) * 1000));
     }
 

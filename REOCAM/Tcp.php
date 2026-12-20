@@ -84,7 +84,7 @@ trait ReolinkTcp
 
     public function Maintain(): void
     {
-        if (!$this->isActive()) return;
+        if (!$this->isActive() || $this->restartPending()) return;
         if (!$this->UsesTcpPush()) {
             if ($this->newSetup() && $this->ReadPropertyString('EventMode') === 'default') {
                 $this->checkConnection($this->ReadPropertyString('CameraIP'), true);
@@ -92,7 +92,7 @@ trait ReolinkTcp
             return;
         }
         $this->locked(function () {
-            if (!$this->isActive() || !$this->UsesTcpPush()) return;
+            if (!$this->isActive() || $this->restartPending() || !$this->UsesTcpPush()) return;
             try {
                 $ready = $this->attachSocket() && $this->validSocket();
             } catch (Throwable $e) {
@@ -172,6 +172,7 @@ trait ReolinkTcp
 
     private function sendFrame(int $cmd, string $body = '', bool $challenge = false): void
     {
+        if ($this->restartPending()) return;
         $seq = ((int)$this->GetBuffer('Seq') + 1) & 0xffffff;
         $this->SetBuffer('Seq', (string)$seq);
         $id = ($seq << 8) | ($cmd === 31 ? 251 : 250);
@@ -191,6 +192,7 @@ trait ReolinkTcp
 
     public function ReceiveData(string $JSONString): string
     {
+        if ($this->restartPending()) return '';
         $hex = json_decode($JSONString, true)['Buffer'] ?? '';
         $this->locked(function () use ($hex) {
             if ($this->GetBuffer('Phase') === '' || !$this->validSocket()) return;

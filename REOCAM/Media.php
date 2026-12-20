@@ -193,6 +193,7 @@ trait ReolinkMedia
         $legacy = $this->ReadPropertyBoolean('LegacySnapshot');
         $compact = $video && $this->GetBuffer('VideoNativeSize') === '1';
         for ($attempt = 0; $attempt < 2; $attempt++) {
+            if ($this->restartPending()) return null;
             $params = ['cmd' => 'Snap', 'channel' => $this->channel(), 'rs' => bin2hex(random_bytes(8)),
                 'width' => 1024, 'height' => 768];
             if ($compact) unset($params['width'], $params['height']);

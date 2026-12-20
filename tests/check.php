@@ -2,7 +2,7 @@
 // Run with php -n -d zend.assertions=1 -d assert.exception=1 tests/check.php
 if ((int)ini_get('zend.assertions') !== 1) throw new RuntimeException('Enable assertions');
 error_reporting(E_ALL);
-const CURLM_OK = 0, KR_READY = 1, KL_ERROR = 1, IPS_KERNELMESSAGE = 10001, CURLINFO_RESPONSE_CODE = 99;
+const CURLM_OK = 0, KR_READY = 1, KL_ERROR = 1, KL_MESSAGE = 10201, KL_WARNING = 10204, IPS_KERNELMESSAGE = 10001, CURLINFO_RESPONSE_CODE = 99;
 foreach (explode(' ', 'SSL_VERIFYPEER SSL_VERIFYHOST RETURNTRANSFER HTTPHEADER POST POSTFIELDS CONNECTTIMEOUT TIMEOUT NOBODY FOLLOWLOCATION PROXY CONNECTTIMEOUT_MS TIMEOUT_MS WRITEFUNCTION') as $i => $k) {
     define("CURLOPT_" . $k, $i);
 }
@@ -137,7 +137,8 @@ class IPSModuleStrict
     public function GetIDForIdent($k) { if (isset($this->registered[$k])) return $k; if ($k === 'StreamURL') return 45678; if ($k === 'Person') return 42; return in_array($k, ['Person','ApiLastSuccess','ApiOnline','ApiErrors','ApiLatency','KameraOnline','IRLights','WhiteLed','NvrPush','NvrFTP','NvrRecord','NvrEmail','EmailNotify','FTPEnabled','PushNotify','RecEnabled','EmailInterval','EmailContent','SirenEnabled']) ? $k : false; }
     public function SetTimerInterval($k, $v) { assert(isset($this->timers[$k])); $this->t[$k] = $v; }
     public function SendDebug($k, $msg, $f) { assert($f === 0); $this->debug[] = $k . ' | ' . $msg; }
-    public function LogMessage($msg, $f) { $this->debug[] = $msg; }
+    public array $log = [];
+    public function LogMessage($msg, $f) { $this->log[] = [$f,$msg]; $this->debug[] = $msg; }
     public function SetValue($k, $x) { global $values; $values[$k] = $x; }
     public function UpdateFormField($k, $field, $value) { $this->fields[$k][$field] = $value; }
 }

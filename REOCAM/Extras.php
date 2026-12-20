@@ -171,15 +171,21 @@ trait ReolinkExtras
             && !$this->ReadPropertyBoolean('ExperimentalNvr') ? $state : [];
     }
 
+    private function restartPending(): bool
+    {
+        return !empty($this->restartState()['pending']);
+    }
+
     // Reuse the locked API timer. Never send credentials while the web service is down.
     private function monitorRestart(int $now): bool
     {
         $state = $this->restartState();
         if (empty($state['pending'])) return false;
         $elapsed = $now - $state['start'];
-        if ($elapsed >= 300 || $elapsed < 0) {
+        $timeout = $elapsed >= 300 || $elapsed < 0;
+        if ($timeout) {
             $state['pending'] = false;
-            $state['message'] = 'Erreichbarkeit nach Neustart nicht bestätigt. Bitte Kamera prüfen.';
+            $state['message'] = 'Erreichbarkeit 5 Minuten nach dem Kamera-Neustart nicht bestätigt. Bitte Kamera prüfen.';
         } else {
             $ch = curl_init($this->apiBase().'/api.cgi');
             $verify = $this->ReadPropertyBoolean('VerifyTLS');
@@ -197,23 +203,30 @@ trait ReolinkExtras
                 // The restart probe checks the web server, not the authenticated API.
                 $this->SetValueIfChanged('KameraOnline',false);
             } elseif ($state['offline'] || $elapsed >= 20) {
-                $answer = $this->apiCall([['cmd'=>'GetDevInfo']], 'REBOOT', true);
+                $answer = $this->apiCall([['cmd'=>'GetDevInfo']], 'REBOOT-PROBE', true);
                 $dev = $answer[0]['value']['DevInfo'] ?? null;
                 if (is_array($dev) && $this->directCameraInfo($dev)) {
                     $state['pending'] = false;
                     $at = time();
                     $state['message'] = $state['offline']
                         ? sprintf('Wieder erreichbar am %s nach %d Sekunden.',date('d.m.Y H:i:s',$at),$at-$state['start'])
-                        : 'API erreichbar am '.date('d.m.Y H:i:s',$at).'. Keine Unterbrechung gemessen.';
+                        : sprintf('API erreichbar am %s nach %d Sekunden. Keine Unterbrechung gemessen.',date('d.m.Y H:i:s',$at),$at-$state['start']);
                 }
             }
             if ($state['pending']) $state['message'] = 'Bitte warten, bis die Kamera wieder erreichbar ist … ('.$elapsed.' s)';
         }
         $this->checkTimerGeneration();
-        if (($this->restartState()['start'] ?? null) === $state['start']) {
+        $current = $this->restartState();
+        if (!empty($current['pending']) && $current['start'] === $state['start']) {
             $this->WriteAttributeString('RestartMonitor',json_encode($state));
             $this->UpdateFormField('RebootResult','caption',$state['message']);
-            if (!$state['pending']) $this->dbg('REBOOT',$state['message']);
+            if (!$state['pending']) {
+                $this->LogMessage($state['message'], $timeout ? KL_WARNING : KL_MESSAGE);
+                $this->dbg('REBOOT',$state['message']);
+                if (!$timeout) $this->SetValueIfChanged('KameraOnline', true);
+                $this->SetBuffer('ApiRoundStart', '');
+                $this->SetBuffer('PushStart', (string)microtime(true));
+            }
         }
         return $state['pending'];
     }
@@ -251,6 +264,10 @@ trait ReolinkExtras
             $this->WriteAttributeString('RestartMonitor',json_encode([
                 'host'=>$host,'start'=>time(),'pending'=>true,'offline'=>false,'message'=>$message
             ]));
+            $this->SetTimerInterval('TokenRenewalTimer', 0);
+            $this->resetSession();
+            foreach (['Receiver','SocketMiss','HandshakeTimeouts','PushFallback','NextPoll'] as $key) $this->SetBuffer($key, '');
+            $this->LogMessage($manual ? 'Manueller Kamera-Neustart gestartet.' : 'Geplanter Kamera-Neustart gestartet.', KL_MESSAGE);
             return $message;
         } finally {
             IPS_SemaphoreLeave($lock);
